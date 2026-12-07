@@ -8,6 +8,7 @@
 # See LICENSE for license information
 #
 # ===----------------------------------------------------------------------=== #
+import threading
 from pathlib import Path
 
 import pytest
@@ -67,27 +68,14 @@ class FakeConfig:
         self._values[key] = value
 
 
-def _noise(cutoff_hz=None, seconds=4.0):
-    """Music-like noise, its highs cut above cutoff_hz like an encoder does."""
-    import numpy as np
-
-    rate = 44100
-    count = int(rate * seconds)
-    spec = np.fft.rfft(np.random.default_rng(1).standard_normal(count))
-    freqs = np.fft.rfftfreq(count, 1 / rate)
-    spec /= 1 + freqs / 2000
-    if cutoff_hz:
-        spec[freqs > cutoff_hz] = 0
-    out = np.fft.irfft(spec)
-    return 0.3 * out / np.abs(out).max()
-
-
-def _album_page(qtbot, tmp_path, monkeypatch, sound=None):
+def _album_page(qtbot, tmp_path, monkeypatch, sound=None, gate=None):
     """Discovery arrives in FLAC; the library has two of its tracks in MP3.
 
-    Without sound, the FLAC are not real sound and the fake FLAC check is
-    off; with sound ("genuine" or a cutoff in Hz), it is on, its verdicts
-    in tmp_path."""
+    Without sound, the fake FLAC check is off; with sound ("genuine" or a
+    cutoff in Hz), it is on, its verdicts in tmp_path. The reading is faked:
+    these tests check the page, and trueflac takes seconds a track on a slow
+    machine (the engine reads real sound in tests/unit/test_flac_check.py).
+    With a gate (threading.Event), each reading waits until it is set."""
     from sok.ui import i18n
     from sok.ui.pages import music_page
 
@@ -104,11 +92,29 @@ def _album_page(qtbot, tmp_path, monkeypatch, sound=None):
         "03 - Digital Love.flac",
     )
     if sound:
+        import numpy as np
         import soundfile as sf
+        from trueflac import Cancelled, Clue, Status, Verdict
 
-        cutoff = None if sound == "genuine" else sound
+        from sok.library import flac_check
+
+        def read(path, cancel):
+            while gate is not None and not gate.wait(0.02):
+                if cancel():
+                    raise Cancelled()
+            if sound == "genuine":
+                return Verdict(path=str(path), status=Status.OK)
+            return Verdict(
+                path=str(path),
+                status=Status.SUSPECT,
+                clue=Clue.CUT,
+                cutoff_hz=float(sound),
+            )
+
+        monkeypatch.setattr(flac_check, "_analyze", read)
+        # Real FLAC files, for the comparison with the MP3 (its format).
         for file in files:
-            sf.write(file, _noise(cutoff), 44100, subtype="PCM_16")
+            sf.write(file, np.zeros(4410), 44100, subtype="PCM_16")
     dest = tmp_path / "Music"
     dest.mkdir()
     page = MusicPage()
@@ -148,10 +154,12 @@ def _read(qtbot, page, entry):
 
 
 def test_a_flac_waits_to_be_read_then_is_better(qtbot, tmp_path, monkeypatch):
-    page, entry = _album_page(qtbot, tmp_path, monkeypatch, sound="genuine")
+    gate = threading.Event()
+    page, entry = _album_page(qtbot, tmp_path, monkeypatch, sound="genuine", gate=gate)
     assert [v and v.reason for v in entry.copies][:2] == ["checking", "checking"]
     assert page._row_data(entry).verdict == "Reading the sound…"
 
+    gate.set()
     _read(qtbot, page, entry)
 
     assert [v and v.verdict for v in entry.copies] == ["better", "better", None]
@@ -215,7 +223,8 @@ def test_the_number_of_a_track_that_stays(qtbot):
 
 
 def test_no_reading_starts_once_stopped(qtbot, tmp_path, monkeypatch):
-    page, entry = _album_page(qtbot, tmp_path, monkeypatch, sound="genuine")
+    gate = threading.Event()  # never set: the reading runs until stopped
+    page, entry = _album_page(qtbot, tmp_path, monkeypatch, sound="genuine", gate=gate)
     page.stop_workers()
     assert not page._flac_runner.is_running()
 
