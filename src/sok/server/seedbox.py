@@ -13,11 +13,16 @@
 A seedbox is reached in SFTP (asyncssh), FTPS or FTP (ftplib, in a thread).
 Each pass (Fetcher.run_pass) lists its remote folder, subfolders included,
 and takes a file only when it is finished: the same size and date as at the
-pass before, and not fetched before (the table seedbox_files). It downloads
-the file into the arrival folder, under the same subfolders, as
-`<name>.part`, which the analysis and the automatic sorting skip; a cut
-leaves the .part, and the next pass goes on from its size. Once complete,
-the file takes its name. The file stays on the seedbox.
+pass before, and not fetched before (the table seedbox_files).
+
+Files arrive by item: a file at the top of the remote folder, or a top
+folder (an album, a season) with all its files. An item waits while one of
+its files still moves on the seedbox. Its files are downloaded into the
+hidden folder STAGING of the arrival, as `<name>.part`; a cut leaves the
+.part, and the next pass goes on from its size. Once every file of the item
+is complete, they move into the arrival under the same subfolders, so the
+analysis and the automatic sorting never see half an album. The files stay
+on the seedbox.
 
 Before each download, the room left on the disk of the arrival folder, less
 the margin kept free (free_space_margin_gb), must hold what is left to
@@ -30,14 +35,17 @@ seedbox). FTPS checks the certificate as a browser does.
 """
 
 import asyncio
+import contextlib
 import ftplib
+import json
 import logging
+import os
 import posixpath
 import shutil
 import ssl
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, List, Optional, Protocol, Tuple, cast
 
@@ -48,8 +56,12 @@ logger = logging.getLogger(__name__)
 PROTOCOLS = ("sftp", "ftps", "ftp")
 DEFAULT_PORTS = {"sftp": 22, "ftps": 21, "ftp": 21}
 
-# The suffix of a file being fetched: the analysis skips it (watcher.py).
+# The suffix of a file being fetched.
 PART = ".part"
+
+# The hidden folder of the arrival where an item is fetched before it moves
+# out whole; the analysis and the automatic sorting skip hidden folders.
+STAGING = ".sok-incoming"
 
 # Bytes read at once.
 CHUNK = 64 * 1024
@@ -409,6 +421,9 @@ class PassReport:
     remote_count: int = 0
     to_fetch: int = 0
     to_fetch_bytes: int = 0
+    fetched_bytes: int = 0
+    # The listing of the remote folder (the Test key).
+    files: List[RemoteFile] = field(default_factory=list)
 
 
 def _now() -> str:
@@ -496,14 +511,15 @@ class Fetcher:
                 "SELECT value FROM options WHERE key = ?",
                 (f"seedbox_host_key:{self.box.id}",),
             ).fetchone()
-        return row["value"] if row else None
+        # JSON, like every value of the options table.
+        return json.loads(row["value"]) if row else None
 
     def _keep_host_key(self, fingerprint: str) -> None:
         with self._db.transaction() as conn:
             conn.execute(
                 "INSERT INTO options (key, value) VALUES (?, ?)"
                 " ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-                (f"seedbox_host_key:{self.box.id}", fingerprint),
+                (f"seedbox_host_key:{self.box.id}", json.dumps(fingerprint)),
             )
 
     def forget_host_key(self) -> None:
@@ -527,9 +543,22 @@ class Fetcher:
                 raise SeedboxError("host_key_changed", client.host_key)
         return client
 
+    @staticmethod
+    def _parts(file: RemoteFile) -> List[str]:
+        return [p for p in PurePosixPath(file.path).parts if p not in ("..", "/")]
+
     def _target(self, file: RemoteFile) -> Path:
-        parts = [p for p in PurePosixPath(file.path).parts if p not in ("..", "/")]
-        return self.box.arrival.joinpath(*parts)
+        """Where the file ends, in the arrival."""
+        return self.box.arrival.joinpath(*self._parts(file))
+
+    def _staged(self, file: RemoteFile) -> Path:
+        """Where the file is fetched, until its item is complete."""
+        return self.box.arrival.joinpath(STAGING, *self._parts(file))
+
+    @staticmethod
+    def _item(file: RemoteFile) -> str:
+        """The item of a file: its top folder, or itself at the top."""
+        return PurePosixPath(file.path).parts[0]
 
     def _free(self) -> int:
         try:
@@ -540,7 +569,7 @@ class Fetcher:
     async def run_pass(
         self, on_progress: Optional[Callable[[Optional[Transfer]], None]] = None
     ) -> PassReport:
-        """List the seedbox and fetch what is finished.
+        """List the seedbox and fetch the items that are finished.
 
         Args:
             on_progress: Called with the transfer running as it goes, then
@@ -564,25 +593,29 @@ class Fetcher:
             seen = self._seen()
             self._remember(files, seen)
             report.remote_count = len(files)
-            ready: List[RemoteFile] = []
+            items: Dict[str, List[RemoteFile]] = {}
+            moving: set = set()
             for file in files:
                 before = seen.get(file.path)
-                if (
-                    before
-                    and before[2]
-                    and (before[0], before[1]) == (file.size, file.mtime)
-                ):
+                stable = before is not None and (before[0], before[1]) == (
+                    file.size,
+                    file.mtime,
+                )
+                if stable and before is not None and before[2]:
                     continue  # fetched already
                 report.to_fetch += 1
                 report.to_fetch_bytes += file.size
-                if before and (before[0], before[1]) == (file.size, file.mtime):
-                    ready.append(file)
-                else:
-                    report.waiting.append(file.path)
-            for file in ready:
+                items.setdefault(self._item(file), []).append(file)
+                if not stable:
+                    moving.add(self._item(file))
+            for name, item in items.items():
+                if name in moving:
+                    # One of its files still moves: the whole item waits.
+                    report.waiting.extend(f.path for f in item)
+                    continue
                 if self._stopping:
                     break
-                await self._fetch(client, file, report, on_progress)
+                await self._fetch_item(client, item, report, on_progress)
         except SeedboxError as exc:
             report.error, report.detail = exc.code, exc.detail
         finally:
@@ -593,22 +626,62 @@ class Fetcher:
                 logger.debug("Seedbox close failed: %s", exc)
         return report
 
+    async def _fetch_item(
+        self,
+        client: Client,
+        item: List[RemoteFile],
+        report: PassReport,
+        on_progress: Optional[Callable[[Optional[Transfer]], None]],
+    ) -> None:
+        """Fetch the files of an item, then move them out together."""
+        for file in item:
+            if self._stopping:
+                return
+            if not await self._fetch(client, file, report, on_progress):
+                return  # no room: the item waits, its files stay staged
+        for file in item:
+            staged, target = self._staged(file), self._target(file)
+            if not staged.exists():
+                continue  # already in the arrival (see _fetch)
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if target.exists():
+                    target = _free_name(target)
+                os.replace(staged, target)
+            except OSError as exc:
+                raise SeedboxError("arrival", str(exc)) from exc
+            self._mark_fetched(file)
+            report.fetched.append(file.path)
+            report.fetched_bytes += file.size
+        _prune(self.box.arrival / STAGING)
+
     async def _fetch(
         self,
         client: Client,
         file: RemoteFile,
         report: PassReport,
         on_progress: Optional[Callable[[Optional[Transfer]], None]],
-    ) -> None:
-        target = self._target(file)
-        part = target.with_name(target.name + PART)
-        if target.exists() and target.stat().st_size == file.size:
-            # Fetched before the database knew it (a crash after the rename).
+    ) -> bool:
+        """Fetch one file into the staging folder.
+
+        Returns:
+            False when the disk has no room for it.
+        """
+        target, staged = self._target(file), self._staged(file)
+        if (
+            not staged.exists()
+            and target.exists()
+            and target.stat().st_size == file.size
+        ):
+            # Moved before the database knew it (a crash after the move).
             self._mark_fetched(file)
             report.fetched.append(file.path)
-            return
+            return True
+        if staged.exists() and staged.stat().st_size == file.size:
+            return True  # complete, its item waited
+        part = staged.with_name(staged.name + PART)
         try:
-            target.parent.mkdir(parents=True, exist_ok=True)
+            part.parent.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
             raise SeedboxError("arrival", str(exc)) from exc
         offset = part.stat().st_size if part.exists() else 0
@@ -619,7 +692,7 @@ class Fetcher:
         free = self._free()
         if left > free:
             report.no_room.append((file.path, left, max(free, 0)))
-            return
+            return False
         transfer = Transfer(file.path, file.size, done=offset, resumed_from=offset)
         self.current = transfer
         throttle = Throttle(self.box.rate_mb)
@@ -643,11 +716,20 @@ class Fetcher:
             raise SeedboxError(
                 "cut", f"{file.path}: {part.stat().st_size} of {file.size}"
             )
-        if target.exists():
-            target = _free_name(target)
-        part.rename(target)
-        self._mark_fetched(file)
-        report.fetched.append(file.path)
+        part.rename(staged)
+        return True
+
+
+def _prune(folder: Path) -> None:
+    """Remove the empty folders left in the staging folder."""
+    if not folder.is_dir():
+        return
+    for root, dirs, _files in os.walk(folder, topdown=False):
+        for name in dirs:
+            with contextlib.suppress(OSError):
+                os.rmdir(os.path.join(root, name))
+    with contextlib.suppress(OSError):
+        folder.rmdir()
 
 
 def _free_name(path: Path) -> Path:
@@ -676,6 +758,7 @@ async def check_connection(
             raise SeedboxError("host_key_changed", client.host_key)
         files = await client.list(box.remote_folder)
         report.remote_count = len(files)
+        report.files = files
     except SeedboxError as exc:
         report.error, report.detail = exc.code, exc.detail
     finally:
@@ -684,3 +767,185 @@ async def check_connection(
         except Exception:  # noqa: BLE001
             pass
     return report
+
+
+# ------------------------------------------------------------------ Runner
+
+# Seconds between two looks at the clock: a change of the minutes applies
+# within this time.
+TICK = 30
+
+# Seconds between two progress events of a transfer.
+PROGRESS_EVERY = 1.0
+
+
+class SeedboxRunner:
+    """Fetch from the seedbox every few minutes, beside the jobs of the server.
+
+    It never holds the slot of the analyses and renames: the files it fetches
+    land in the arrival, a source, where the automatic sorting finds them at
+    its next check (or the next analysis by hand). The events "seedbox" carry
+    its status, and the progress of a transfer once a second.
+    """
+
+    def __init__(
+        self,
+        db: Database,
+        settings: Any,
+        events: Any,
+        clock: Callable[[], float] = time.monotonic,
+        connect: Callable[[Seedbox], Any] = open_client,
+    ) -> None:
+        self._db = db
+        self._settings = settings
+        self._events = events
+        self._clock = clock
+        self.connect = connect
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._task: Optional[asyncio.Task] = None
+        self._fetcher: Optional[Fetcher] = None
+        self._last_pass: Optional[float] = None
+        self._last: Optional[Dict[str, Any]] = None
+        self._next_date: Optional[str] = None
+        self._sent = 0.0
+        self.running = False
+
+    async def run(self) -> None:
+        """Pass forever, every `minutes` of the seedbox (the task of the
+        server)."""
+        self._loop = asyncio.get_running_loop()
+        while True:
+            try:
+                if self._due():
+                    await self.run_pass()
+            except Exception as exc:  # noqa: BLE001 - the task must go on
+                logger.exception("Seedbox pass failed", exc_info=exc)
+            await asyncio.sleep(TICK)
+
+    def _due(self) -> bool:
+        if self._settings.seedbox_box() is None:
+            self._last_pass = None
+            return False
+        minutes = self._settings.seedbox()["minutes"]
+        return (
+            self._last_pass is None or self._clock() - self._last_pass >= minutes * 60
+        )
+
+    def _margin(self) -> int:
+        return int(self._settings.value("free_space_margin_gb") * 1_000_000_000)
+
+    async def run_pass(self) -> Optional[PassReport]:
+        """One pass now, unless one runs or the seedbox is off."""
+        box = self._settings.seedbox_box()
+        if box is None or self.running:
+            return None
+        self._loop = asyncio.get_running_loop()
+        self.running = True
+        self._last_pass = self._clock()
+        self._fetcher = Fetcher(self._db, box, self._margin(), self.connect)
+        self._publish()
+        try:
+            report = await self._fetcher.run_pass(self._on_progress)
+        finally:
+            self.running = False
+        self._last = {
+            "date": _now(),
+            "error": report.error,
+            "detail": report.detail,
+            "fetched": report.fetched,
+            "waiting": report.waiting,
+            "no_room": [
+                {"path": path, "left": left, "free": free}
+                for path, left, free in report.no_room
+            ],
+            "remote_count": report.remote_count,
+            "to_fetch": report.to_fetch - len(report.fetched),
+            "to_fetch_bytes": report.to_fetch_bytes - report.fetched_bytes,
+        }
+        minutes = self._settings.seedbox()["minutes"]
+        self._next_date = (
+            datetime.now(timezone.utc) + timedelta(minutes=minutes)
+        ).isoformat(timespec="seconds")
+        self._fetcher = None
+        if report.fetched:
+            logger.info("Seedbox: %d files fetched", len(report.fetched))
+        if report.error:
+            logger.warning("Seedbox: %s %s", report.error, report.detail)
+        self._publish()
+        return report
+
+    def start_pass(self) -> None:
+        """A pass now, in the background (the Pass now key)."""
+        self._task = asyncio.get_running_loop().create_task(self.run_pass())
+
+    async def stop(self) -> None:
+        """Stop the transfer running (the server stops); its .part stays."""
+        if self._fetcher is not None:
+            self._fetcher.stop()
+        if self._task is not None and not self._task.done():
+            try:
+                await asyncio.wait_for(self._task, 5)
+            except (asyncio.TimeoutError, asyncio.CancelledError):
+                self._task.cancel()
+
+    async def wait(self) -> None:
+        """Wait for the pass started by start_pass (for the tests)."""
+        if self._task is not None:
+            await self._task
+
+    def forget_host_key(self) -> None:
+        """Trust the next key of the seedbox."""
+        with self._db.transaction() as conn:
+            conn.execute(
+                "DELETE FROM options WHERE substr(key, 1, 17) = 'seedbox_host_key:'"
+            )
+
+    def _on_progress(self, transfer: Optional[Transfer]) -> None:
+        # From the loop in SFTP, from a worker thread in FTP.
+        now = time.monotonic()
+        if transfer is not None and now - self._sent < PROGRESS_EVERY:
+            return
+        self._sent = now
+        if self._loop is not None:
+            self._loop.call_soon_threadsafe(self._publish)
+
+    def _publish(self) -> None:
+        self._events.publish({"type": "seedbox", **self.status()})
+
+    def _today(self) -> Tuple[int, int]:
+        """The files fetched today (UTC) and their bytes."""
+        start = datetime.now(timezone.utc).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
+        with self._db.transaction() as conn:
+            row = conn.execute(
+                "SELECT count(*) AS n, coalesce(sum(size), 0) AS bytes"
+                " FROM seedbox_files WHERE fetched = 1 AND date >= ?",
+                (start.isoformat(timespec="seconds"),),
+            ).fetchone()
+        return row["n"], row["bytes"]
+
+    def status(self) -> Dict[str, Any]:
+        """What the Analysis page shows of the seedbox."""
+        settings = self._settings.seedbox()
+        fetcher = self._fetcher
+        transfer = fetcher.current if fetcher is not None else None
+        count, size = self._today()
+        return {
+            "enabled": settings["enabled"],
+            "host": settings["host"],
+            "protocol": settings["protocol"],
+            "running": self.running,
+            "transfer": None
+            if transfer is None
+            else {
+                "path": transfer.path,
+                "size": transfer.size,
+                "done": transfer.done,
+                "speed": round(transfer.speed),
+                "resumed_from": transfer.resumed_from,
+            },
+            "last": self._last,
+            "next": self._next_date,
+            "today": {"files": count, "bytes": size},
+        }

@@ -258,8 +258,8 @@ def test_the_summary_gives_the_sources_and_their_files(client, downloads, tmp_pa
 
     # 2 movies, 2 episodes, 1 book, 1 game, and the file to check.
     assert summary["sources"] == [
-        {"path": str(downloads), "files": 7, "missing": False},
-        {"path": str(missing), "files": 0, "missing": True},
+        {"path": str(downloads), "files": 7, "missing": False, "seedbox": False},
+        {"path": str(missing), "files": 0, "missing": True, "seedbox": False},
     ]
 
 

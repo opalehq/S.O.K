@@ -37,6 +37,7 @@ from sok.server.api import (
     renames,
     rows,
     scans,
+    seedbox,
     settings,
     watch,
     web,
@@ -52,6 +53,7 @@ from sok.server.notify import Notifier
 from sok.server.renames import Renamer
 from sok.server.scans import Scans
 from sok.server.search import Searcher
+from sok.server.seedbox import SeedboxRunner
 from sok.server.settings import Settings
 from sok.server.watcher import Watcher
 
@@ -125,14 +127,18 @@ def create_app(folder: Optional[Path] = None) -> FastAPI:
         # The sound of the new FLAC, read after each comparison of copies.
         app.state.flac = FlacReader(db, app.state.searcher, app.state.events)
         app.state.flac.attach()
+        # The seedbox, fetched into its arrival folder beside the jobs.
+        app.state.seedbox = SeedboxRunner(db, app.state.settings, app.state.events)
         tasks = [
             asyncio.create_task(app.state.watcher.run()),
             asyncio.create_task(app.state.library.run()),
+            asyncio.create_task(app.state.seedbox.run()),
         ]
         try:
             yield
         finally:
             await app.state.flac.stop()
+            await app.state.seedbox.stop()
             for task in tasks:
                 task.cancel()
             for task in tasks:
@@ -156,6 +162,7 @@ def create_app(folder: Optional[Path] = None) -> FastAPI:
     app.include_router(events.router)
     app.include_router(watch.router)
     app.include_router(library.router)
+    app.include_router(seedbox.router)
     folder_web = web.web_dir()
     if folder_web is not None:
         # Last: every other path is a page of the interface.

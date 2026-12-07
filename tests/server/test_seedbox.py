@@ -360,7 +360,7 @@ def test_a_cut_resumes_from_the_part(sftp_server, tmp_path, db):
             fetcher.stop()
 
     stopped = asyncio.run(fetcher.run_pass(cut))
-    part = tmp_path / "arrival" / "Dune.2021.mkv.part"
+    part = tmp_path / "arrival" / sb.STAGING / "Dune.2021.mkv.part"
 
     assert stopped.error == "cut"
     assert part.exists() and 100_000 <= part.stat().st_size < 300_000
@@ -424,3 +424,234 @@ def test_a_file_gone_from_the_seedbox_is_forgotten(sftp_server, tmp_path, remote
     os.remove(remote / "complete" / "Dune.2021.mkv")
     asyncio.run(fetcher.run_pass())
     assert "Dune.2021.mkv" not in fetcher._seen()
+
+
+def test_an_album_arrives_whole(sftp_server, tmp_path, remote, db):
+    fetcher = _fetcher(db, _box(tmp_path, "sftp", sftp_server["port"]))
+    asyncio.run(fetcher.run_pass())
+    album = remote / "complete" / "Radiohead - In Rainbows"
+    put(album / "03 - Weird Fishes.flac", 30_000, b"c")
+
+    report = asyncio.run(fetcher.run_pass())
+
+    # A new track moves: the whole album waits, the movie comes.
+    assert report.fetched == ["Dune.2021.mkv"]
+    assert "Radiohead - In Rainbows/01 - 15 Step.flac" in report.waiting
+    assert not (tmp_path / "arrival" / "Radiohead - In Rainbows").exists()
+
+    report = asyncio.run(fetcher.run_pass())
+
+    assert len(report.fetched) == 3
+    assert len(list((tmp_path / "arrival" / "Radiohead - In Rainbows").iterdir())) == 3
+    assert not (tmp_path / "arrival" / sb.STAGING).exists()
+
+
+def test_an_album_without_room_stays_staged(sftp_server, tmp_path, db, monkeypatch):
+    fetcher = _fetcher(db, _box(tmp_path, "sftp", sftp_server["port"]))
+    asyncio.run(fetcher.run_pass())
+    room = {"left": 60_000}
+
+    def free():
+        # The room goes down as the staging folder fills.
+        staged = tmp_path / "arrival" / sb.STAGING
+        used = sum(p.stat().st_size for p in staged.rglob("*") if p.is_file())
+        return room["left"] - used
+
+    monkeypatch.setattr(fetcher, "_free", free)
+    report = asyncio.run(fetcher.run_pass())
+
+    # The first track fits, the second does not: nothing of the album shows.
+    # The listing order is the server's: one track fits, the other does not.
+    assert any(p.startswith("Radiohead") for p, _, _ in report.no_room)
+    assert not (tmp_path / "arrival" / "Radiohead - In Rainbows").exists()
+    room["left"] = 10**9
+    report = asyncio.run(fetcher.run_pass())
+    assert sorted(report.fetched) == EXPECTED
+    assert _arrived(tmp_path) == EXPECTED
+
+
+# ------------------------------------------------- settings, API, runner
+
+
+@pytest.fixture
+def api(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from sok.server.app import create_app
+
+    with TestClient(create_app(tmp_path / "server")) as client:
+        client.post(
+            "/api/setup", json={"username": "william", "password": "correct horse"}
+        )
+        yield client
+
+
+def _fields(tmp_path, port, **kwargs):
+    fields = {
+        "enabled": True,
+        "protocol": "sftp",
+        "host": "127.0.0.1",
+        "port": port,
+        "username": USER,
+        "auth": "password",
+        "password": PASSWORD,
+        "remote_folder": "/complete",
+        "arrival": str(tmp_path / "arrival"),
+    }
+    fields.update(kwargs)
+    return fields
+
+
+def test_the_secrets_never_come_back(api, tmp_path, client_key):
+    answer = api.patch(
+        "/api/seedbox",
+        json={
+            "fields": _fields(
+                tmp_path, 22, auth="key", key=client_key.export_private_key().decode()
+            )
+        },
+    ).json()["settings"]
+    assert answer["password_set"] and answer["key_set"]
+    assert answer["key_type"] == "ssh-ed25519"
+    assert "password" not in answer and "key" not in answer
+    stored = api.app.state.db.transaction
+    with stored() as conn:
+        raw = conn.execute("SELECT value FROM options WHERE key = 'seedbox'").fetchone()
+    assert f'"{PASSWORD}"' not in raw["value"]
+    assert "PRIVATE KEY" not in raw["value"]
+    # Left out: kept. Empty: removed.
+    answer = api.patch("/api/seedbox", json={"fields": {"rate_mb": 20}}).json()
+    assert answer["settings"]["password_set"]
+    answer = api.patch("/api/seedbox", json={"fields": {"password": ""}}).json()
+    assert not answer["settings"]["password_set"]
+
+
+@pytest.mark.parametrize(
+    "fields, item",
+    [
+        ({"protocol": "scp"}, "protocol"),
+        ({"port": 70000}, "port"),
+        ({"remote_folder": "downloads"}, "remote_folder"),
+        ({"arrival": "relative/folder"}, "arrival"),
+        ({"rate_mb": 0}, "rate_mb"),
+        ({"minutes": 0}, "minutes"),
+        ({"key": "not a key"}, "key"),
+        ({"key_type": "x"}, "key_type"),
+        ({"nope": 1}, "nope"),
+        ({"enabled": True}, "host"),
+    ],
+)
+def test_wrong_fields_are_refused(api, fields, item):
+    answer = api.patch("/api/seedbox", json={"fields": fields})
+    assert answer.status_code == 422
+    assert answer.json()["detail"]["item"] == item
+
+
+def test_the_arrival_is_a_source(api, tmp_path):
+    api.patch("/api/seedbox", json={"fields": _fields(tmp_path, 22)})
+    settings = api.app.state.settings
+    assert str(tmp_path / "arrival") in settings.sources()
+    assert settings.folders()["sources"] == []
+    api.patch("/api/seedbox", json={"fields": {"enabled": False}})
+    assert settings.sources() == []
+
+
+def test_the_test_key_does_not_save(api, sftp_server, tmp_path):
+    answer = api.post(
+        "/api/seedbox/test", json={"fields": _fields(tmp_path, sftp_server["port"])}
+    ).json()
+    assert answer["ok"] and answer["remote_count"] == 3
+    assert answer["to_fetch"] == 3 and answer["to_fetch_bytes"] == 390_000
+    assert answer["free"] is None or answer["free"] >= 0
+    assert not api.get("/api/seedbox").json()["settings"]["enabled"]
+    wrong = api.post(
+        "/api/seedbox/test",
+        json={"fields": _fields(tmp_path, sftp_server["port"], password="nope")},
+    ).json()
+    assert not wrong["ok"] and wrong["error"] == "refused"
+
+
+def _pass(api):
+    assert api.post("/api/seedbox/pass").status_code == 202
+    api.portal.call(api.app.state.seedbox.wait)
+    return api.get("/api/seedbox").json()["status"]
+
+
+def test_a_pass_by_hand_fetches(api, sftp_server, tmp_path):
+    api.patch("/api/seedbox", json={"fields": _fields(tmp_path, sftp_server["port"])})
+
+    first = _pass(api)
+    second = _pass(api)
+
+    assert first["last"]["error"] is None
+    assert sorted(first["last"]["waiting"]) == EXPECTED
+    assert sorted(second["last"]["fetched"]) == EXPECTED
+    assert second["last"]["to_fetch"] == 0 and second["last"]["to_fetch_bytes"] == 0
+    assert second["today"] == {"files": 3, "bytes": 390_000}
+    assert second["next"] is not None and not second["running"]
+    assert _arrived(tmp_path) == EXPECTED
+
+
+def test_a_pass_needs_the_seedbox_on(api):
+    answer = api.post("/api/seedbox/pass")
+    assert answer.status_code == 409
+    assert answer.json()["detail"]["code"] == "seedbox_off"
+
+
+def test_another_host_trusts_its_key_again(api, sftp_server, tmp_path):
+    api.patch("/api/seedbox", json={"fields": _fields(tmp_path, sftp_server["port"])})
+    _pass(api)
+    sftp_server["restart_with_new_key"]()
+    assert _pass(api)["last"]["error"] == "host_key_changed"
+    api.post("/api/seedbox/trust-key")
+    assert _pass(api)["last"]["error"] is None
+
+
+def test_the_sources_of_the_analysis_tell_the_seedbox(api, tmp_path):
+    api.patch("/api/seedbox", json={"fields": _fields(tmp_path, 22)})
+    sources = api.app.state.scans._sources([])
+    assert sources == [
+        {
+            "path": str(tmp_path / "arrival"),
+            "files": 0,
+            "missing": False,
+            "seedbox": True,
+        }
+    ]
+
+
+def test_the_watch_skips_the_staging_folder(tmp_path):
+    from sok.server.watcher import snapshot
+
+    put(tmp_path / "arrival" / sb.STAGING / "Album" / "01.flac", 10)
+    put(tmp_path / "arrival" / "Dune.mkv", 10)
+    assert list(snapshot([str(tmp_path / "arrival")])) == [
+        str(tmp_path / "arrival" / "Dune.mkv")
+    ]
+
+
+def test_the_runner_waits_its_minutes(tmp_path, db):
+    class FakeSettings:
+        def __init__(self):
+            self.on = True
+
+        def seedbox_box(self):
+            return _box(tmp_path, "sftp", 1) if self.on else None
+
+        def seedbox(self):
+            return {"minutes": 5, "enabled": self.on, "host": "h", "protocol": "sftp"}
+
+        def value(self, key):
+            return 1
+
+    now = [1000.0]
+    settings = FakeSettings()
+    runner = sb.SeedboxRunner(db, settings, None, clock=lambda: now[0])
+    assert runner._due()
+    runner._last_pass = now[0]
+    now[0] += 299
+    assert not runner._due()
+    now[0] += 1
+    assert runner._due()
+    settings.on = False
+    assert not runner._due() and runner._last_pass is None

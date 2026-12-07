@@ -23,6 +23,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
+from cryptography.fernet import InvalidToken
+
 from sok.config.api_registry import get_all_services, get_services_by_media_type
 from sok.config.config_manager import ConfigManager
 from sok.core.history import FILE_MODES, LINK, MOVE
@@ -105,6 +107,33 @@ SERVER_SETTINGS: Dict[str, Any] = {
     "book_replace_series": False,
 }
 UNSURE_LANGUAGES = ("sort", "wait_audio", "wait_all")
+
+# The seedbox (server/seedbox.py), kept as one JSON object in the options
+# table. The password and the key are encrypted with the key of the server
+# (ConfigManager.fernet) and never sent back. The data model allows several
+# seedboxes; the settings show one, "main".
+SEEDBOX_OPTION = "seedbox"
+SEEDBOX_PROTOCOLS = ("sftp", "ftps", "ftp")
+SEEDBOX_SECRETS = ("password", "key")
+SEEDBOX_DEFAULTS: Dict[str, Any] = {
+    "enabled": False,
+    "protocol": "sftp",
+    "host": "",
+    "port": None,
+    "username": "",
+    # "password", or "key" (SFTP only).
+    "auth": "password",
+    "password": "",
+    "key": "",
+    "key_type": "",
+    "remote_folder": "",
+    "arrival": "",
+    # MB/s; None for no limit.
+    "rate_mb": None,
+    # Minutes between two passes, apart from the automatic sorting.
+    "minutes": 5,
+}
+SEEDBOX_RATE_MB = (0, 10_000)
 AUTO_SORT_MINUTES = (1, 1440)
 FREE_SPACE_MARGIN_GB = (0, 10_000)
 LIBRARY_TRASH_DAYS = (1, 365)
@@ -275,7 +304,7 @@ class Settings:
                     destinations.append(path)
         return [
             check_link(source, destination)
-            for source in folders[SOURCES]
+            for source in self.sources()
             for destination in destinations
         ]
 
@@ -551,6 +580,206 @@ class Settings:
                     )
                 else:
                     db.execute("DELETE FROM options WHERE key = ?", (f"notify_{key}",))
+
+    # ------------------------------------------------------------ Seedbox
+
+    def _seedbox_raw(self) -> Dict[str, Any]:
+        """The stored seedbox, secrets still encrypted."""
+        with self._db.transaction() as db:
+            row = db.execute(
+                "SELECT value FROM options WHERE key = ?", (SEEDBOX_OPTION,)
+            ).fetchone()
+        stored = json.loads(row["value"]) if row else {}
+        return {**SEEDBOX_DEFAULTS, **stored}
+
+    def seedbox(self) -> Dict[str, Any]:
+        """What the settings show of the seedbox: no password, no key; only
+        whether they are set, and the type of the key."""
+        raw = self._seedbox_raw()
+        shown = {k: v for k, v in raw.items() if k not in SEEDBOX_SECRETS}
+        shown["password_set"] = bool(raw["password"])
+        shown["key_set"] = bool(raw["key"])
+        return shown
+
+    def seedbox_box(self) -> Optional[Any]:
+        """The seedbox to fetch from, secrets decrypted; None when it is off
+        or not complete."""
+        from sok.server.seedbox import Seedbox
+
+        raw = self._seedbox_raw()
+        if not raw["enabled"] or not raw["host"] or not raw["arrival"]:
+            return None
+        return Seedbox(
+            host=raw["host"],
+            remote_folder=raw["remote_folder"] or "/",
+            arrival=Path(raw["arrival"]),
+            protocol=raw["protocol"],
+            port=raw["port"],
+            username=raw["username"],
+            password=self._decrypt(raw["password"])
+            if raw["auth"] == "password"
+            else "",
+            key=self._decrypt(raw["key"]) if raw["auth"] == "key" else "",
+            rate_mb=raw["rate_mb"],
+        )
+
+    def seedbox_with(self, fields: Dict[str, Any]) -> Any:
+        """The seedbox as these unsaved fields would make it (the Test key).
+
+        Raises:
+            InvalidSetting: A field that cannot be saved.
+        """
+        merged = self._check_seedbox(fields)
+        merged["enabled"] = True
+        saved = self._seedbox_raw()
+        for secret in SEEDBOX_SECRETS:
+            if secret in fields:
+                merged[secret] = self._encrypt(fields[secret].strip())
+            else:
+                merged[secret] = saved[secret]
+        from sok.server.seedbox import Seedbox
+
+        if not merged["host"]:
+            raise InvalidSetting("invalid_value", "host")
+        return Seedbox(
+            host=merged["host"],
+            remote_folder=merged["remote_folder"] or "/",
+            arrival=Path(merged["arrival"] or "."),
+            protocol=merged["protocol"],
+            port=merged["port"],
+            username=merged["username"],
+            password=self._decrypt(merged["password"])
+            if merged["auth"] == "password"
+            else "",
+            key=self._decrypt(merged["key"]) if merged["auth"] == "key" else "",
+            rate_mb=merged["rate_mb"],
+        )
+
+    def _encrypt(self, value: str) -> str:
+        if not value:
+            return ""
+        return "ENC:" + self._config.fernet.encrypt(value.encode()).decode()
+
+    def _decrypt(self, value: str) -> str:
+        if not value.startswith("ENC:"):
+            return value
+        try:
+            return self._config.fernet.decrypt(value[4:].encode()).decode()
+        except (InvalidToken, ValueError):
+            # Another server's key (a database moved): set it again.
+            return ""
+
+    def _check_seedbox(self, fields: Dict[str, Any]) -> Dict[str, Any]:
+        """The stored seedbox with these fields over it, checked.
+
+        Raises:
+            InvalidSetting: An unknown field or a wrong value.
+        """
+        merged = self._seedbox_raw()
+        for key, value in fields.items():
+            if key not in SEEDBOX_DEFAULTS or key == "key_type":
+                raise InvalidSetting("unknown_setting", key)
+            if key in SEEDBOX_SECRETS:
+                if not isinstance(value, str):
+                    raise InvalidSetting("invalid_value", key)
+                if key == "key" and value.strip():
+                    _check_key(value)
+                continue
+            if isinstance(value, str):
+                value = value.strip()
+            valid = {
+                "enabled": isinstance(value, bool),
+                "protocol": value in SEEDBOX_PROTOCOLS,
+                "auth": value in ("password", "key"),
+                "host": isinstance(value, str)
+                and " " not in value
+                and "/" not in value,
+                "port": value is None or (type(value) is int and 1 <= value <= 65535),
+                "username": isinstance(value, str),
+                "remote_folder": isinstance(value, str)
+                and (not value or value.startswith("/")),
+                "arrival": isinstance(value, str)
+                and (not value or Path(value).is_absolute()),
+                "rate_mb": value is None
+                or (
+                    type(value) in (int, float)
+                    and SEEDBOX_RATE_MB[0] < value <= SEEDBOX_RATE_MB[1]
+                ),
+                "minutes": type(value) is int
+                and AUTO_SORT_MINUTES[0] <= value <= AUTO_SORT_MINUTES[1],
+            }[key]
+            if not valid:
+                raise InvalidSetting("invalid_value", key)
+            merged[key] = value
+        if merged["protocol"] != "sftp":
+            merged["auth"] = "password"
+        if merged["enabled"]:
+            for key in ("host", "arrival"):
+                if not merged[key]:
+                    raise InvalidSetting("invalid_value", key)
+        return merged
+
+    def update_seedbox(self, fields: Dict[str, Any]) -> bool:
+        """Change the seedbox; a secret given empty is removed, one left out
+        is kept.
+
+        Returns:
+            Whether the place changed (protocol, host or port): its key is
+            then trusted again.
+
+        Raises:
+            InvalidSetting: A field that cannot be saved; nothing is saved.
+        """
+        before = self._seedbox_raw()
+        merged = self._check_seedbox(fields)
+        for secret in SEEDBOX_SECRETS:
+            if secret in fields:
+                merged[secret] = self._encrypt(fields[secret].strip())
+        if "key" in fields:
+            merged["key_type"] = (
+                _key_type(fields["key"]) if fields["key"].strip() else ""
+            )
+        if merged["arrival"]:
+            try:
+                Path(merged["arrival"]).mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                raise InvalidSetting("invalid_folder", "arrival") from exc
+        with self._db.transaction() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO options (key, value) VALUES (?, ?)",
+                (SEEDBOX_OPTION, json.dumps(merged)),
+            )
+        return any(before[k] != merged[k] for k in ("protocol", "host", "port"))
+
+    def sources(self) -> List[str]:
+        """The source folders, and the arrival of the seedbox when it is on."""
+        sources = list(self.folders()[SOURCES])
+        arrival = self.seedbox_arrival()
+        if arrival and arrival not in sources:
+            sources.append(arrival)
+        return sources
+
+    def seedbox_arrival(self) -> Optional[str]:
+        """The arrival folder of the seedbox, when it is on."""
+        raw = self._seedbox_raw()
+        return raw["arrival"] if raw["enabled"] and raw["arrival"] else None
+
+
+def _check_key(text: str) -> None:
+    """Raises InvalidSetting when the text is not a private key S.O.K can
+    use (one with a passphrase cannot)."""
+    try:
+        import asyncssh
+
+        asyncssh.import_private_key(text.strip())
+    except Exception as exc:  # noqa: BLE001 - any refusal of the key
+        raise InvalidSetting("invalid_key", "key") from exc
+
+
+def _key_type(text: str) -> str:
+    import asyncssh
+
+    return asyncssh.import_private_key(text.strip()).get_algorithm()
 
 
 class UnreadableFolder(OSError):
