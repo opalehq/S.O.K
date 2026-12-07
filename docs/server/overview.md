@@ -105,6 +105,7 @@ pull it without logging in.
 | `server/watcher.py`, `server/api/watch.py`    | `Watcher`: the automatic sorting of the source folders; `GET /api/watch`                    |
 | `server/notify.py`                            | `Notifier`: Discord, Jellyfin, Plex, a webhook and a script after each rename               |
 | `server/library.py`, `server/api/library.py`  | `Library`: the check of the library, its last report, its fixes, the night work; its routes |
+| `server/seedbox.py`                           | `Fetcher`: one pass that fetches the finished files of a seedbox; `check_connection()`      |
 
 `create_app()` opens the database when the application starts (its lifespan),
 creates the account from `SOK_USERNAME` and `SOK_PASSWORD` if needed, and puts
@@ -1188,6 +1189,50 @@ and "Check now". The Settings have a Library block for `library_weekly` and
 from the `library` events; the demo answers the same routes from
 `src/demo/library.ts`.
 
+## Seedbox
+
+`server/seedbox.py` fetches the finished downloads of a seedbox into an arrival
+folder, which is a source like the others. This first part is the engine only:
+the settings, the routes, the timer and the screens come next.
+
+- `Seedbox` holds the place: `protocol` (`sftp`, `ftps`, `ftp`), `host`,
+  `port` (22 or 21 when empty), `username`, `password` or `key` (a private key
+  in OpenSSH or PEM text, SFTP only), `remote_folder`, `arrival`, `rate_mb`
+  (MB/s, empty for no limit) and an `id`: the data model allows several
+  seedboxes.
+- `SftpClient` uses asyncssh (the `server` extra). `FtpClient` uses `ftplib` in a
+  thread; FTPS (`FTP_TLS`) checks the certificate like a browser and protects
+  the data channel (`PROT P`).
+- `Fetcher.run_pass()` lists the remote folder with its subfolders. A file is
+  taken when its size and date are the same as at the pass before, and it was
+  not fetched yet: a file seen for the first time, or still growing, waits for
+  the next pass. Hidden files and the partial files of a download client
+  (`.part`, `.!qb`…) are never taken.
+- A file is written as `<name>.part` under the same subfolders, then renamed
+  once complete. The analysis skips `.part` files (an unknown extension). After
+  a cut, the next pass appends to the `.part` from its size (`REST` in FTP,
+  `seek` in SFTP). A name already taken in the arrival gets ` (2)`.
+- Before each file, the room left on the disk of the arrival, less the margin
+  kept free, must hold what is left to fetch; else the file waits and the pass
+  reports it in `no_room`.
+- `Throttle` keeps the rate: the callback of each chunk returns the seconds to
+  wait. It may also raise `SeedboxError("cut")`: `Fetcher.stop()` uses it, and
+  the `.part` keeps whole chunks only.
+- In SFTP, the key of the seedbox is trusted the first time and kept in
+  `options` (`seedbox_host_key:<id>`). Another key later stops the pass with
+  `host_key_changed`; `forget_host_key()` trusts the next one.
+- The file stays on the seedbox. The table `seedbox_files` remembers the size,
+  date and state of each remote file; a file gone from the seedbox is forgotten.
+- Errors carry a `code` for the screens: `unreachable`, `refused`,
+  `host_key_changed`, `no_folder`, `certificate`, `arrival`, `cut`.
+  `check_connection()` (the Test key) connects and counts the files without
+  fetching.
+
+`tests/server/test_seedbox.py` runs real small servers on `127.0.0.1`: an
+asyncssh SFTP server with a password and an ed25519 key, and pyftpdlib for FTP
+and FTPS (with a self-signed certificate made by `cryptography`). pyftpdlib is a
+development dependency only.
+
 ## Notifications
 
 After each rename that moved files, by hand or automatic, the `Renamer` hands
@@ -1309,6 +1354,7 @@ new entry.
 | `processed`      | The files already processed: `path`, `size`, `mtime_ns`, `target`, `operation_id`, `date`                                                                                                                                                                          |
 | `history`        | The rename history: `id`, `position`, `date`, `kind`, `media_type`, and the `operation` as JSON                                                                                                                                                                    |
 | `tracks`         | The tracks read of the videos: `path`, `size`, `mtime_ns`, `tracks` (JSON, `null` when `mkvmerge` cannot read the file)                                                                                                                                            |
+| `seedbox_files`  | The files seen on a seedbox: `seedbox`, `path`, `size`, `mtime`, `fetched`, `date`                                                                                                                                                                                 |
 
 `Database.transaction()` runs a block of statements together, under a lock: the
 requests of the server share one connection.
