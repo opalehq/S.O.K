@@ -1458,7 +1458,7 @@ requires-dist = [
     { name = "sok", extras = ["desktop"], marker = "extra == 'build'" },
     { name = "sok", extras = ["desktop", "server"], marker = "extra == 'dev'" },
     { name = "tomli", marker = "extra == 'build'", specifier = ">=2.3.0" },
-    { name = "trueflac", specifier = ">=0.1.1,<0.2" },
+    { name = "trueflac", specifier = ">=0.1.2,<0.2" },
     { name = "ty", marker = "extra == 'dev'", specifier = ">=0.0.8" },
     { name = "uv", marker = "extra == 'build'", specifier = ">=0.9.9" },
     { name = "uvicorn", marker = "extra == 'server'", specifier = ">=0.34.0" },
@@ -1534,15 +1534,15 @@ wheels = [
 
 [[package]]
 name = "trueflac"
-version = "0.1.1"
+version = "0.1.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy" },
     { name = "soundfile" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/15/2a/92f3a554d7f5b2230ca076d45cfc19547550ea05838bc4df7ac1d84972f6/trueflac-0.1.1.tar.gz", hash = "sha256:fc080cfd3af0ac21b2fc91e1f814b96fbf0cbd2a247026df585e0b1d6d03550f", size = 22051, upload-time = "2026-12-05T16:07:06.556Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a5/74/646ab29178b7c430d19093912eead5e497772ae6da3e2cb7856a89f01579/trueflac-0.1.2.tar.gz", hash = "sha256:21e6e2732cdcd366e4cb18dc8f4297db5853a590198d7e4b59242b8dab8f658e", size = 22992, upload-time = "2026-12-07T16:04:12.845Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/27/92/91208a3d28187171e54cfc8f1fb211a8632cc720ec708d58520ea915f306/trueflac-0.1.1-py3-none-any.whl", hash = "sha256:cadaae7003bb1f44702fd5319a8aaabf00876fa45d4b4db83d57ae1bff436e1b", size = 21668, upload-time = "2026-12-05T16:07:05.491Z" },
+    { url = "https://files.pythonhosted.org/packages/ce/c4/0b89e88244cb7132092c18a805da2340d87ce0653c682bc1984ac19a7527/trueflac-0.1.2-py3-none-any.whl", hash = "sha256:d4a038bb6c2ef0924c00359172b311d8c326c749cdf5c54dd90742354843dc6d", size = 22033, upload-time = "2026-12-07T16:04:11.721Z" },
 ]
 
 [[package]]
