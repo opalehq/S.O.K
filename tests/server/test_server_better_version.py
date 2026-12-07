@@ -368,3 +368,39 @@ def test_without_the_check_the_flac_is_not_read(tmp_path):
 
         assert row["flac"] is None
         assert row["copies"]["state"] == "better"
+
+
+def _told(client):
+    """The better versions given to the notifier: (tab, names, replaced)."""
+    told = []
+    client.app.state.notifier.better_version = (
+        lambda media_type, names, replaced: told.append((media_type, names, replaced))
+    )
+    return told
+
+
+def test_a_better_version_that_still_waits_is_not_told_again(tmp_path, folders):
+    put(folders["downloads"] / "Dune.2021.2160p.mkv", "new")
+    put(folders["movies"] / "Dune.2021.720p.mkv", "old")
+    with start(tmp_path, folders, {"language": "en"}) as client:
+        told = _told(client)
+        (row,) = rows(client, "movies")
+        assert row["copies_pending"] is True
+        # Told once, when it starts to wait: a second comparison is quiet.
+        client.app.state.searcher.on_better = lambda m, n: told.append((m, n, False))
+        client.app.state.searcher.refresh_copies()
+        assert told == []
+
+
+def test_auto_replace_is_told(tmp_path, folders):
+    put(folders["downloads"] / "Dune.2021.2160p.mkv", "new")
+    put(folders["movies"] / "Dune.2021.720p.mkv", "old")
+    with start(tmp_path, folders, {"auto_replace": True}) as client:
+        told = _told(client)
+
+        assert rename(client, "movies").status_code == 202
+        assert wait(client, "/api/renames/current", "rename")["status"] == "done"
+
+        ((media_type, names, replaced),) = told
+        assert (media_type, replaced) == ("movies", True)
+        assert len(names) == 1 and "Dune" in names[0]

@@ -51,6 +51,8 @@ class SettingsChange(BaseModel):
     keys: Optional[Dict[str, str]] = None
     folders: Optional[Dict[str, List[str]]] = None
     notifications: Optional[Dict[str, str]] = None
+    # Per target: the fields of its notify_prefs that change.
+    notify_prefs: Optional[Dict[str, Dict[str, Any]]] = None
 
 
 class LinkTest(BaseModel):
@@ -86,6 +88,9 @@ def _read(request: Request) -> dict:
         "folders": current.folders(),
         # The addresses, and whether the secrets and the script are set.
         "notifications": current.notifications(),
+        # How each target is told: events, media, detail, delivery, quiet
+        # hours, mention (server/notify.py).
+        "notify_prefs": current.notify_prefs(),
         # Only the hard link mode needs them.
         "link_checks": (
             [as_dict(check) for check in current.link_checks()]
@@ -114,7 +119,11 @@ def change_settings(change: SettingsChange, request: Request) -> dict:
     """Change some settings; answers with all of them, as GET does."""
     try:
         settings(request).update(
-            change.settings, change.keys, change.folders, change.notifications
+            change.settings,
+            change.keys,
+            change.folders,
+            change.notifications,
+            change.notify_prefs,
         )
     except InvalidSetting as exc:
         raise HTTPException(

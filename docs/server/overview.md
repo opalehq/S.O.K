@@ -103,7 +103,7 @@ pull it without logging in.
 | `server/api/renames.py`                       | The routes of the renames and of the history                                                |
 | `server/api/web.py`                           | Serves the built interface (`web/dist`)                                                     |
 | `server/watcher.py`, `server/api/watch.py`    | `Watcher`: the automatic sorting of the source folders; `GET /api/watch`                    |
-| `server/notify.py`                            | `Notifier`: Discord, Jellyfin, Plex, a webhook and a script after each rename               |
+| `server/notify.py`                            | `Notifier`: the events to Discord, Jellyfin, Plex, a webhook and a script; the queue        |
 | `server/library.py`, `server/api/library.py`  | `Library`: the check of the library, its last report, its fixes, the night work; its routes |
 | `server/seedbox.py`                           | `Fetcher`: one pass that fetches the finished files of a seedbox; `check_connection()`      |
 
@@ -496,13 +496,14 @@ interface at each change and sends the `/api` requests to the server.
 
 | Field             | Contents                                                                                                                                                                                                                                                                                                                                                                       |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `settings`        | `language`, `file_mode`, the behavior switches, the five name formats, the service of each media type (`preferred_api_video`, `_music`, `_books`, `_games`), `auto_sort`, `auto_sort_minutes`, `free_space_margin_gb`, `convert_to_mkv`, `fill_track_languages`, `unsure_languages`, `write_metadata`, `library_weekly`, `library_trash_days`, `find_suspect_flac`, `auto_replace`, `music_better_version`, `music_write_tags`, `music_replace_tags`, `book_write_series` and `book_replace_series` (`SETTINGS` in `settings.py`) |
+| `settings`        | `language`, `file_mode`, the behavior switches, the five name formats, the service of each media type (`preferred_api_video`, `_music`, `_books`, `_games`), `auto_sort`, `auto_sort_minutes`, `free_space_margin_gb`, `public_url`, `low_disk_gb`, `convert_to_mkv`, `fill_track_languages`, `unsure_languages`, `write_metadata`, `library_weekly`, `library_trash_days`, `find_suspect_flac`, `auto_replace`, `music_better_version`, `music_write_tags`, `music_replace_tags`, `book_write_series` and `book_replace_series` (`SETTINGS` in `settings.py`) |
 | `languages`       | The languages of the interface                                                                                                                                                                                                                                                                                                                                                 |
 | `services`        | The services each `preferred_api_*` can pick, per media type (`video`, `music`, `books`, `games`): `{"id", "name"}`; and `comics`, the comic services (AniList)                                                                                                                                                                                                                |
 | `keys`            | Each service (`service`, `name`, `media_type`, `url` to get a key) and its keys: `{"key", "set", "locked"}`, never the value                                                                                                                                                                                                                                                   |
 | `folders`         | `sources`, and the destination folders of `movies`, `tv`, `music`, `books`, `games`, in order; `comics`, the folder of the comics and manga of the Books tab (empty: with the books; checked with the books)                                                                                                                                                                                                                                                                                  |
 | `link_checks`     | In `link` mode, one check per source and destination: `ok`, `problem`, `tested`                                                                                                                                                                                                                                                                                                |
 | `notifications`   | `discord`, `webhook`: `{"set"}`; `jellyfin`, `plex`: `{"url", "set"}`; `script`: whether `SOK_AFTER_RENAME` is set (see [Notifications](#notifications))                                                                                                                                                                                                                       |
+| `notify_prefs`    | How each target is told: `events`, `media`, `detail`, `delivery`, `daily_at`, `quiet`, `quiet_from`, `quiet_to`, `mention` (see [Notifications](#notifications))                                                                                                                                                                                                               |
 | `mkvmerge`        | Whether `mkvmerge` is installed (`mkvmerge_path()`), for `convert_to_mkv`                                                                                                                                                                                                                                                                                                      |
 | `mkvpropedit`     | Whether `mkvpropedit` is installed (`mkvpropedit_path()`), for `fill_track_languages` and the MKV videos of `write_metadata`                                                                                                                                                                                                                                                   |
 | `track_languages` | The languages a track can be given by hand (`LANGUAGE_CODES`)                                                                                                                                                                                                                                                                                                                  |
@@ -513,7 +514,9 @@ interface at each change and sends the `/api` requests to the server.
   there. The folders, which only the server has, are in the `folders` table,
   and the settings of the server only (`SERVER_SETTINGS`: `auto_sort`, off by
   default, `auto_sort_minutes`, 5 by default, from 1 to 1440, and
-  `free_space_margin_gb`, 1 by default, from 0 to 10000, and
+  `free_space_margin_gb`, 1 by default, from 0 to 10000, `public_url`, empty
+  by default (`http://` or `https://`, without its last `/`), `low_disk_gb`,
+  50 by default, from 0 to 100000, and
   `convert_to_mkv`, `fill_track_languages` and `write_metadata`, off by
   default, `unsure_languages`, `sort` by default, `library_weekly`, on by
   default, `library_trash_days`, 30 by default, from 1 to 365,
@@ -524,7 +527,7 @@ interface at each change and sends the `/api` requests to the server.
   table. The web settings no longer show `skip_duplicates`: a movie or an
   episode is compared first.
 - **Changing them.** `PATCH /api/settings` takes any of `settings`, `keys`,
-  `folders` and `notifications`. Everything is checked before anything is saved; the first problem
+  `folders`, `notifications` and `notify_prefs`. Everything is checked before anything is saved; the first problem
   answers `422` with `{"code", "item"}` in `detail`: `unknown_setting`,
   `invalid_value`, `unknown_key`, `key_locked`, `unknown_folder_role`,
   `invalid_folder` (not an absolute path to an existing folder, as the server
@@ -1284,10 +1287,19 @@ development dependency only.
 
 ## Notifications
 
-After each rename that moved files, by hand or automatic, the `Renamer` hands
-it to the `Notifier` (`server/notify.py`), which sends it in the background to
-every target set. A target that fails is logged and leaves the others, and
-the rename, as they are.
+The `Notifier` (`server/notify.py`) sends the events of the server to every
+target set, in the background. A target that fails is logged and leaves the
+others, and the rename, as they are. Each event belongs to a box of the
+settings (`NOTIFY_EVENTS`):
+
+| Box               | Events (`"event"`)                                        | Sent by                                                                                     |
+| ----------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `renamed`         | `renamed`                                                 | The `Renamer`, after each rename that moved files                                           |
+| `blocked`         | `not_enough_space`                                        | The `Renamer`, when the automatic sorting has no room for a tab                             |
+| `seedbox`         | `seedbox_problem`, `seedbox_back`, `seedbox_no_room`      | `SeedboxRunner.on_pass` → `Notifier.seedbox_pass()`, after each pass                        |
+| `library_checked` | `library_checked`                                         | `Library.on_checked`, when a check ends (by hand or weekly)                                 |
+| `better_version`  | `better_version`                                          | `Searcher.on_better` (a row starts to wait for Replace), and the `Renamer` (`auto_replace`) |
+| `low_disk`        | `low_disk`                                                | The notifier itself, once an hour                                                           |
 
 | Target   | Settings (`notifications` of `PATCH /api/settings`) | Sends                                                                           |
 | -------- | --------------------------------------------------- | ------------------------------------------------------------------------------- |
@@ -1324,6 +1336,41 @@ the rename, as they are.
 "error": null}`, or the error: `not_set`, `HTTP 401`, a network error, the
   exit code of the script. An unknown target is `422` `unknown_target`.
 - The requests have 15 seconds (`aiohttp`).
+- **The other events** (`date`, `media_type`, `auto` and `renamed` are always
+  there):
+  - `seedbox_problem`: `host`, `error` (a code of the seedbox), `detail`,
+    `since`; told when a pass fails after one that worked, never again while
+    it fails. `seedbox_back`: `host`, `down_minutes`, `fetched`, once when a
+    pass works again. `seedbox_no_room`: `host`, `name` (the item at the top
+    of the seedbox), `left` and `free` in bytes, once per item while it waits.
+    What was told is kept in `options` (`notify_state_seedbox`).
+  - `library_checked`: `points`, `kinds` (the count per kind of finding),
+    `seconds`.
+  - `better_version`: `media_type`, `replaced` (`false`: they wait for
+    Replace, told once when they start to wait; `true`: `auto_replace` took
+    them), `names`.
+  - `low_disk`: `path`, `folders`, `free`, `total`, `threshold` in bytes; a
+    disk of the destinations and sources under `low_disk_gb` (50 by default,
+    0: never), told once until it is above it again (`notify_state_low_disk`).
+  - With `public_url` set (the address of the server seen from outside),
+    each event has `url`: the page it is about (`PAGES`). The Discord message
+    ends with it.
+- **How each target is told** (`notify_prefs` of `GET` and `PATCH
+/api/settings`, one JSON object in `options`, `notification_prefs`): per
+  target, `events` (its boxes), `media` (the tabs), `detail` (`long` or
+  `short`: the first two lines of the message), `delivery` (`now`, `hourly`
+  or `daily` at `daily_at`, `"HH:MM"`), `quiet` with `quiet_from` and
+  `quiet_to` (only the problems pass), and for Discord `mention` (`@here`, a
+  role), put before the problems. A `PATCH` changes only the fields given;
+  a wrong one answers `422` `invalid_value` or `unknown_setting`. The webhook
+  and the script start with `renamed` and `blocked` only: their readers
+  expect those. Jellyfin and Plex get the renames only.
+- **The queue**: the problems (`PROBLEMS`) always go at once. Another event
+  waits in `notify_queue` when its target is in its quiet hours or not on
+  `now`. Once a minute, `Notifier.flush()` sends what is due: at the end of
+  the quiet hours, at the top of the next hour, or at `daily_at`. Several
+  events go as one `{"event": "summary", "period": "quiet" | "hour" | "day",
+"events": [...]}`; a single one goes as itself, except in a daily summary.
 
 ## History
 
@@ -1399,11 +1446,12 @@ new entry.
 | `to_check`       | The files to check of the last analysis                                                                                                                                                                                                                            |
 | `type_choices`   | The types the user gave to files to check                                                                                                                                                                                                                          |
 | `renames`        | The renames: `media_type`, `started`, `finished`, `status`, `error`, `result`, `auto`                                                                                                                                                                              |
-| `options`        | The settings of the server only, the notification fields and the last automatic sorting: `key`, `value` (JSON)                                                                                                                                                     |
+| `options`        | The settings of the server only, the notification fields and how each target is told, what the notifier told, and the last automatic sorting: `key`, `value` (JSON)                                                                                                |
 | `processed`      | The files already processed: `path`, `size`, `mtime_ns`, `target`, `operation_id`, `date`                                                                                                                                                                          |
 | `history`        | The rename history: `id`, `position`, `date`, `kind`, `media_type`, and the `operation` as JSON                                                                                                                                                                    |
 | `tracks`         | The tracks read of the videos: `path`, `size`, `mtime_ns`, `tracks` (JSON, `null` when `mkvmerge` cannot read the file)                                                                                                                                            |
 | `seedbox_files`  | The files seen on a seedbox: `seedbox`, `path`, `size`, `mtime`, `fetched`, `date`                                                                                                                                                                                 |
+| `notify_queue`   | The events waiting for a target (quiet hours, hourly, daily summary): `target`, `event` (JSON), `date`                                                                                                                                                             |
 
 `Database.transaction()` runs a block of statements together, under a lock: the
 requests of the server share one connection.
