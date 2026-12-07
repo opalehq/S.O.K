@@ -130,6 +130,8 @@ class Library:
         self._running: Optional[Dict[str, Any]] = None
         self._error: Optional[str] = None
         self._published = 0.0
+        # Called when a check ends with its report (server/notify.py).
+        self.on_checked: Optional[Callable[[Any, str, bool], None]] = None
 
     def _default_services(self) -> ServiceLookup:
         language = self._settings.value("language") or "en"
@@ -355,6 +357,8 @@ class Library:
             )
             # The check counted the library too.
             self._set_option(COUNTS_OPTION, counts_of(report, self._mark()))
+            if self.on_checked is not None:
+                self.on_checked(report, started, auto)
         except _Stopped:
             logger.info("Library check stopped")
         except Exception as exc:  # noqa: BLE001 - the check must end

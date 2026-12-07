@@ -163,6 +163,14 @@ MIGRATIONS: List[str] = [
         PRIMARY KEY (seedbox, path)
     );
     """,
+    """
+    CREATE TABLE notify_queue (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        target TEXT NOT NULL,
+        event TEXT NOT NULL,
+        date TEXT NOT NULL
+    );
+    """,
 ]
 
 

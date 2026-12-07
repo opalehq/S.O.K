@@ -384,6 +384,7 @@ class Renamer:
                     for row_id in row_ids
                 ]
             plans = [self._plan(row) for row in rows if row is not None]
+            replaced = self._replaced_on_their_own(media_type, plans)
             details = await self._movie_details(media_type, plans)
             albums = await self._album_details(media_type, plans)
             result = await asyncio.to_thread(
@@ -423,6 +424,29 @@ class Renamer:
                     ],
                 }
             )
+            moved = {str(m["from"]) for m in result["moved"]}
+            self._notifier.better_version(
+                media_type,
+                [name for name, files in replaced if moved & set(files)],
+                replaced=True,
+            )
+
+    def _replaced_on_their_own(
+        self, media_type: str, plans: List[Tuple[Any, Any, str, List[Path]]]
+    ) -> List[Tuple[str, List[str]]]:
+        """The rows whose better version replaces a copy without the user's
+        answer (auto_replace): their name and files, for the notifications."""
+        if media_type not in self._searcher.copy_types():
+            return []
+        auto = self._searcher.auto_replace()
+        return [
+            (str(row["title"] or Path(files[0]).name), [str(f) for f in files])
+            for row, item, _, files in plans
+            if item is not None
+            and files
+            and row["replace_old"] is None
+            and copies.replacing(row, files, auto)
+        ]
 
     def _plan(self, row: Any) -> Tuple[Any, Any, str, List[Path]]:
         """(row, media item, destination, files) of a row to rename: the

@@ -19,6 +19,7 @@ is set, and whether an environment variable locks it.
 
 import json
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
@@ -105,6 +106,12 @@ SERVER_SETTINGS: Dict[str, Any] = {
     # them with book_replace_series.
     "book_write_series": False,
     "book_replace_series": False,
+    # The address of S.O.K Server seen from outside (https://sok.example),
+    # for the links of the notifications; empty: no links.
+    "public_url": "",
+    # Tell when a disk of the folders has less free room than this, in GB;
+    # 0: never (server/notify.py).
+    "low_disk_gb": 50,
 }
 UNSURE_LANGUAGES = ("sort", "wait_audio", "wait_all")
 
@@ -137,6 +144,48 @@ SEEDBOX_RATE_MB = (0, 10_000)
 AUTO_SORT_MINUTES = (1, 1440)
 FREE_SPACE_MARGIN_GB = (0, 10_000)
 LIBRARY_TRASH_DAYS = (1, 365)
+LOW_DISK_GB = (0, 100_000)
+
+# How each target of the notifications is told (server/notify.py), kept as
+# one JSON object in the options table: per target, the events it gets
+# (the boxes of the settings), the media types, the detail, the delivery
+# (now, hourly or a daily summary at daily_at), the quiet hours (only the
+# problems pass) and, for Discord, a mention on the problems. Not under
+# "notify_": those options are the fields of the targets.
+NOTIFY_PREFS_OPTION = "notification_prefs"
+NOTIFY_EVENTS = (
+    "renamed",
+    "blocked",
+    "seedbox",
+    "library_checked",
+    "better_version",
+    "low_disk",
+)
+NOTIFY_TARGETS = ("discord", "jellyfin", "plex", "webhook", "script")
+# Jellyfin and Plex refresh their libraries after a rename: nothing else.
+REFRESH_TARGETS = ("jellyfin", "plex")
+NOTIFY_DETAILS = ("long", "short")
+NOTIFY_DELIVERIES = ("now", "hourly", "daily")
+NOTIFY_PREF_DEFAULTS: Dict[str, Any] = {
+    "events": list(NOTIFY_EVENTS),
+    "media": ["movies", "tv", "music", "books", "games"],
+    "detail": "long",
+    "delivery": "now",
+    "daily_at": "20:00",
+    "quiet": False,
+    "quiet_from": "23:00",
+    "quiet_to": "08:00",
+    "mention": "",
+}
+# The webhook and the script get the new events only once chosen: their
+# readers expect the JSON of a rename or of a problem of the sorting.
+NOTIFY_FIRST_EVENTS = {
+    "webhook": ["renamed", "blocked"],
+    "script": ["renamed", "blocked"],
+    "jellyfin": ["renamed"],
+    "plex": ["renamed"],
+}
+CLOCK = re.compile(r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
 
 # Where the server tells that files were renamed (see notify.py), kept in
 # the options table as notify_<field>. The secret ones are never sent back:
@@ -397,6 +446,66 @@ class Settings:
             "script": bool(os.environ.get(SCRIPT_VARIABLE, "").strip()),
         }
 
+    def notify_prefs(self) -> Dict[str, Dict[str, Any]]:
+        """How each target is told: NOTIFY_PREF_DEFAULTS, the first events
+        of the webhook, the script, Jellyfin and Plex, then what was saved.
+        Jellyfin and Plex get the renames only."""
+        with self._db.transaction() as db:
+            row = db.execute(
+                "SELECT value FROM options WHERE key = ?", (NOTIFY_PREFS_OPTION,)
+            ).fetchone()
+        saved = json.loads(row["value"]) if row else {}
+        prefs = {}
+        for target in NOTIFY_TARGETS:
+            pref = {**NOTIFY_PREF_DEFAULTS, "events": list(NOTIFY_EVENTS)}
+            if target in NOTIFY_FIRST_EVENTS:
+                pref["events"] = list(NOTIFY_FIRST_EVENTS[target])
+            pref.update(saved.get(target, {}))
+            if target in REFRESH_TARGETS:
+                pref["events"] = ["renamed"]
+            prefs[target] = pref
+        return prefs
+
+    @staticmethod
+    def _check_notify_prefs(changes: Dict[str, Any]) -> None:
+        """Raises InvalidSetting for an unknown target, field or value."""
+        for target, fields in changes.items():
+            if target not in NOTIFY_TARGETS or not isinstance(fields, dict):
+                raise InvalidSetting("unknown_setting", str(target))
+            for key, value in fields.items():
+                item = f"{target}.{key}"
+                if key not in NOTIFY_PREF_DEFAULTS:
+                    raise InvalidSetting("unknown_setting", item)
+                valid = (
+                    (
+                        key == "events"
+                        and isinstance(value, list)
+                        and all(v in NOTIFY_EVENTS for v in value)
+                        and target not in REFRESH_TARGETS
+                    )
+                    or (
+                        key == "media"
+                        and isinstance(value, list)
+                        and all(v in MEDIA_TYPES for v in value)
+                    )
+                    or (key == "detail" and value in NOTIFY_DETAILS)
+                    or (key == "delivery" and value in NOTIFY_DELIVERIES)
+                    or (
+                        key in ("daily_at", "quiet_from", "quiet_to")
+                        and isinstance(value, str)
+                        and CLOCK.match(value) is not None
+                    )
+                    or (key == "quiet" and isinstance(value, bool))
+                    or (
+                        key == "mention"
+                        and isinstance(value, str)
+                        and len(value) <= 100
+                        and target == "discord"
+                    )
+                )
+                if not valid:
+                    raise InvalidSetting("invalid_value", item)
+
     @staticmethod
     def _check_notifications(fields: Dict[str, str]) -> None:
         """Raises InvalidSetting for an unknown field or a wrong address."""
@@ -450,6 +559,20 @@ class Settings:
                     and isinstance(value, int)
                     and not isinstance(value, bool)
                     and AUTO_SORT_MINUTES[0] <= value <= AUTO_SORT_MINUTES[1]
+                )
+                or (
+                    key == "low_disk_gb"
+                    and isinstance(value, int)
+                    and not isinstance(value, bool)
+                    and LOW_DISK_GB[0] <= value <= LOW_DISK_GB[1]
+                )
+                or (
+                    key == "public_url"
+                    and isinstance(value, str)
+                    and (
+                        not value.strip()
+                        or value.strip().lower().startswith(("http://", "https://"))
+                    )
                 )
                 or (
                     key == "free_space_margin_gb"
@@ -542,9 +665,11 @@ class Settings:
         keys: Optional[Dict[str, str]] = None,
         folders: Optional[Dict[str, List[str]]] = None,
         notifications: Optional[Dict[str, str]] = None,
+        notify_prefs: Optional[Dict[str, Dict[str, Any]]] = None,
     ) -> None:
-        """Change settings, keys (an empty value removes one), folders and
-        notification fields (an empty value removes one).
+        """Change settings, keys (an empty value removes one), folders,
+        notification fields (an empty value removes one) and how the
+        targets are told (only the fields given change).
 
         Everything is checked first: all of it is saved, or nothing.
 
@@ -555,9 +680,12 @@ class Settings:
         self._check_values(values)
         self._check_keys(keys)
         self._check_notifications(notifications)
+        self._check_notify_prefs(notify_prefs or {})
         cleaned = self._clean_folders(folders or {})
         for key, value in values.items():
             if key in SERVER_SETTINGS:
+                if key == "public_url":
+                    value = value.strip().rstrip("/")
                 with self._db.transaction() as db:
                     db.execute(
                         "INSERT OR REPLACE INTO options (key, value) VALUES (?, ?)",
@@ -568,6 +696,18 @@ class Settings:
         for key, value in keys.items():
             self._config.set(key, value.strip())
         self._write_folders(cleaned)
+        if notify_prefs:
+            with self._db.transaction() as db:
+                row = db.execute(
+                    "SELECT value FROM options WHERE key = ?", (NOTIFY_PREFS_OPTION,)
+                ).fetchone()
+                saved = json.loads(row["value"]) if row else {}
+                for target, fields in notify_prefs.items():
+                    saved[target] = {**saved.get(target, {}), **fields}
+                db.execute(
+                    "INSERT OR REPLACE INTO options (key, value) VALUES (?, ?)",
+                    (NOTIFY_PREFS_OPTION, json.dumps(saved)),
+                )
         with self._db.transaction() as db:
             for key, value in notifications.items():
                 value = (

@@ -86,7 +86,12 @@ def create_app(folder: Optional[Path] = None) -> FastAPI:
         app.state.history = History(db)
         app.state.searcher = Searcher(db, config, app.state.settings, app.state.history)
         app.state.jobs = Jobs()
-        app.state.notifier = Notifier(app.state.settings, config)
+        app.state.notifier = Notifier(app.state.settings, config, db=db)
+        app.state.searcher.on_better = (
+            lambda media_type, names: app.state.notifier.better_version(
+                media_type, names, replaced=False
+            )
+        )
         app.state.scans = Scans(
             db,
             app.state.settings,
@@ -129,10 +134,13 @@ def create_app(folder: Optional[Path] = None) -> FastAPI:
         app.state.flac.attach()
         # The seedbox, fetched into its arrival folder beside the jobs.
         app.state.seedbox = SeedboxRunner(db, app.state.settings, app.state.events)
+        app.state.seedbox.on_pass = app.state.notifier.seedbox_pass
+        app.state.library.on_checked = app.state.notifier.library_checked
         tasks = [
             asyncio.create_task(app.state.watcher.run()),
             asyncio.create_task(app.state.library.run()),
             asyncio.create_task(app.state.seedbox.run()),
+            asyncio.create_task(app.state.notifier.run()),
         ]
         try:
             yield

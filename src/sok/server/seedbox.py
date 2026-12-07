@@ -813,6 +813,9 @@ class SeedboxRunner:
         self._next_date: Optional[str] = None
         self._sent = 0.0
         self.running = False
+        # Called after each pass with the host and the last report (the
+        # notifications of the seedbox, server/notify.py).
+        self.on_pass: Optional[Callable[[str, Dict[str, Any]], None]] = None
 
     async def run(self) -> None:
         """Pass forever, every `minutes` of the seedbox (the task of the
@@ -875,6 +878,8 @@ class SeedboxRunner:
             logger.info("Seedbox: %d files fetched", len(report.fetched))
         if report.error:
             logger.warning("Seedbox: %s %s", report.error, report.detail)
+        if self.on_pass is not None:
+            self.on_pass(box.host, self._last)
         self._publish()
         return report
 

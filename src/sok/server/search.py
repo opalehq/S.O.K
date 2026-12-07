@@ -196,6 +196,14 @@ def api_language(language: str) -> str:
     return f"{language}-{language.upper()}" if len(language) == 2 else language
 
 
+def _row_name(row: Any) -> str:
+    """The name of a row for a message: its title, else its first file."""
+    if row["title"]:
+        return str(row["title"])
+    files = json.loads(row["files"])
+    return Path(files[0]).name if files else ""
+
+
 class Searcher:
     """Search the rows, change them, and describe them for the tabs."""
 
@@ -226,6 +234,9 @@ class Searcher:
         # called once the copies are compared again (FlacReader.start).
         self._flac_folder = db.path.parent
         self.on_copies: Optional[Callable[[], None]] = None
+        # Called with a tab and the names of its rows that start to wait for
+        # Replace (the notifications, server/notify.py).
+        self.on_better: Optional[Callable[[str, List[str]], None]] = None
 
     @property
     def _language(self) -> str:
@@ -772,14 +783,20 @@ class Searcher:
             rows = conn.execute(
                 f"SELECT * FROM rows WHERE id IN ({marks})", row_ids
             ).fetchall()
+            waiting: Dict[str, List[str]] = {}
             for row in rows:
                 waits = copies.pending(row, auto)
+                if waits and not row["copies_pending"]:
+                    waiting.setdefault(row["media_type"], []).append(_row_name(row))
                 freed = release and bool(row["copies_pending"]) and not waits
                 conn.execute(
                     "UPDATE rows SET copies_pending = ?,"
                     " released = MAX(released, ?) WHERE id = ?",
                     (int(waits), int(freed), row["id"]),
                 )
+        if self.on_better is not None:
+            for media_type, names in waiting.items():
+                self.on_better(media_type, names)
 
     # ------------------------------------------------- Existing series folder
 
