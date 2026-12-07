@@ -1,13 +1,15 @@
 <script lang="ts">
   // A switch of the settings, its name at the left: coral when it is on;
-  // dimmed when it cannot change.
+  // dimmed when it cannot change. Without a label, ariaLabel names it.
   let {
     label,
+    ariaLabel,
     checked,
     disabled = false,
     onchange,
   }: {
     label: string;
+    ariaLabel?: string;
     checked: boolean;
     disabled?: boolean;
     onchange: (checked: boolean) => void;
@@ -18,6 +20,7 @@
   type="button"
   role="switch"
   aria-checked={checked}
+  aria-label={ariaLabel}
   {disabled}
   class="flex min-h-[34px] w-full cursor-pointer items-center justify-between gap-4 text-left text-[14px] font-medium text-ink disabled:cursor-default disabled:opacity-45"
   onclick={() => onchange(!checked)}

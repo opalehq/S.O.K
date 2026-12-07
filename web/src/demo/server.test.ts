@@ -109,4 +109,23 @@ describe("demo server", () => {
     await vi.advanceTimersByTimeAsync(1000);
     await refused;
   });
+
+  it("keeps the notification settings of the visit", async () => {
+    type Settings = import("../lib/settings.svelte").SettingsData;
+    const saved = await call<Settings>("/api/settings", "PATCH", {
+      notifications: { ntfy_topic: "sok-7f3k", telegram_token: "1:abc" },
+      notify_prefs: { ntfy: { delivery: "daily", daily_at: "21:00" } },
+    });
+
+    expect(saved.notifications.ntfy).toMatchObject({ topic: "sok-7f3k", set: true });
+    expect(saved.notifications.telegram).toMatchObject({ token_set: true, set: false });
+    expect(saved.notify_prefs.ntfy).toMatchObject({ delivery: "daily", daily_at: "21:00" });
+    expect(saved.notify_prefs.discord.delivery).toBe("now");
+    const chats = await call<{ chats: unknown[]; error: string | null }>(
+      "/api/settings/telegram-chats",
+      "POST",
+      {},
+    );
+    expect(chats).toEqual({ chats: [], error: null });
+  });
 });

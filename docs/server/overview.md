@@ -439,10 +439,25 @@ interface at each change and sends the `/api` requests to the server.
   (with **Trust the new key** after `host_key_changed`), the items waiting for
   room, those still downloading there, the files fetched today, the next pass
   and **Look now**. The arrival is marked "· Seedbox" among the sources.
-- **Notifications.** One line per target, on or off; open, its fields (an
-  address is shown again, a secret only as saved), Save, Remove, and a test
-  once it is set (`POST /api/settings/test-notification`). The script line
-  only says whether `SOK_AFTER_RENAME` is set.
+- **Notifications.** First the address of the server seen from outside
+  (`public_url`, for the links) and the threshold of the disks
+  (`low_disk_gb`). Then one line per target (`NotifyLine.svelte`), off, or
+  on with what it gets ("On · 3 events", "On · summary at 20:00", "On ·
+  after each sorting" for Jellyfin and Plex); open, its fields (an address
+  or a word is shown again, a secret only as saved, a choice as words:
+  priority of ntfy, security of the e-mail), and, once it is set, how it is
+  told (`NotifyPrefs.svelte`: the six events, detail, delivery and the time
+  of the daily summary, quiet hours, media, and the mention of Discord),
+  saved at each change in `notify_prefs`; then Save, Test (`POST
+/api/settings/test-notification`) and Remove. Telegram has **Find my
+  chat** (`POST /api/settings/telegram-chats`, with the token typed or the
+  saved one): a chat found fills its field. The script line only says
+  whether `SOK_AFTER_RENAME` is set. The scene shows what the open target
+  gets (`lib/notifyPreview.ts`, worded as `notify_render.py`): the last
+  sorting, or the summary it waits for, then a problem of the seedbox, as a
+  message of a chat (Discord, Telegram), of a phone (ntfy, Gotify,
+  Apprise), an e-mail, or the JSON of the webhook and the script; short
+  keeps one line. Under it, the targets on.
 - **Language at startup.** Without an account, the interface asks
   `GET /api/i18n` for the languages, then loads the first language of the
   browser that S.O.K has (`pickLanguage`); the setup sends it to the server.
