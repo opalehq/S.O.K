@@ -14,6 +14,8 @@ jobs:
   quality-checks:
     name: Code Quality & Tests
     runs-on: ubuntu-latest
+    # Usually 1 to 3 minutes: a hang fails fast instead of running for hours.
+    timeout-minutes: 15
 
     steps:
       - name: Checkout code
@@ -72,7 +74,7 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
           QT_QUICK_BACKEND: software
-        run: uv run pytest tests/ -v
+        run: uv run pytest tests/ -v -o faulthandler_timeout=300
         continue-on-error: false
 
       - name: Quality checks passed
@@ -81,6 +83,8 @@ jobs:
   macos-tests:
     name: Tests (macOS)
     runs-on: macos-latest
+    # Usually 1 to 3 minutes: a hang fails fast instead of running for hours.
+    timeout-minutes: 15
 
     steps:
       - name: Checkout code
@@ -97,11 +101,13 @@ jobs:
       - name: Tests (pytest)
         env:
           QT_QPA_PLATFORM: offscreen
-        run: uv run pytest tests/ -v
+        run: uv run pytest tests/ -v -o faulthandler_timeout=300
 
   web:
     name: Web interface
     runs-on: ubuntu-latest
+    # Usually 1 to 3 minutes: a hang fails fast instead of running for hours.
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: web
