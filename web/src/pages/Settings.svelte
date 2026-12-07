@@ -17,6 +17,7 @@
   import Line from "../components/settings/Line.svelte";
   import NotifyLine from "../components/settings/NotifyLine.svelte";
   import OpenBox from "../components/settings/OpenBox.svelte";
+  import SeedboxForm from "../components/settings/SeedboxForm.svelte";
   import SortDial from "../components/settings/SortDial.svelte";
   import Switch from "../components/settings/Switch.svelte";
   import { errorText, linkFixText, linkProblemText } from "../lib/errors";
@@ -48,6 +49,9 @@
   } from "../lib/settings.svelte";
   import { chooseTheme, theme, THEME_CHOICES, type ThemeChoice } from "../lib/theme.svelte";
   import { loadWatch, watch } from "../lib/watch.svelte";
+  import { loadSeedbox, seedbox, type SeedboxTest } from "../lib/seedbox.svelte";
+  import { sizeText } from "../lib/disks";
+  import { seedboxProblemText } from "../lib/errors";
 
   const DOCS_URL = "https://opalehq.github.io/S.O.K/";
 
@@ -67,12 +71,15 @@
   let operations = $state<Operation[]>([]);
   let now = $state(new Date());
   let pane = $state<HTMLElement>();
+  // The answer of Test in the Seedbox block, for the scene.
+  let seedboxTest = $state<SeedboxTest | "testing" | null>(null);
 
   const data = $derived(settings.data);
 
   onMount(() => {
     loadSettings().catch((exc) => (error = errorText(exc)));
     if (!watch.status) loadWatch().catch(() => {});
+    if (!seedbox.settings) loadSeedbox().catch(() => {});
     if (!library.summary) loadLibrary().catch(() => {});
     loadHistory()
       .then((found) => (operations = found))
@@ -108,6 +115,7 @@
     | "behavior"
     | "music"
     | "books"
+    | "seedbox"
     | "auto"
     | "library"
     | "notifications"
@@ -122,6 +130,7 @@
     "behavior",
     "music",
     "books",
+    "seedbox",
     "auto",
     "library",
     "notifications",
@@ -235,9 +244,17 @@
     return sources.length ? parentFolder(sources[0]) : undefined;
   }
 
+  // The folder browser opened by the Seedbox block: where the path goes.
+  let pickArrival: ((path: string) => void) | null = null;
+
   function pickFolder(path: string) {
     const role = browsing;
     browsing = null;
+    if (role === "seedbox") {
+      pickArrival?.(path);
+      pickArrival = null;
+      return;
+    }
     if (!role || !data) return;
     const paths = data.folders[role];
     if (!paths.includes(path)) saveFolders(role, [...paths, path]);
@@ -544,8 +561,9 @@
 
   // ------------------------------------------------------------ The scene
 
-  type Scene = "browse" | "file" | "auto" | "library" | "notify" | "account";
+  type Scene = "browse" | "file" | "seedbox" | "auto" | "library" | "notify" | "account";
   const SCENES: Partial<Record<Block, Scene>> = {
+    seedbox: "seedbox",
     auto: "auto",
     library: "library",
     notifications: "notify",
@@ -919,6 +937,29 @@
             />
           </div>
           {@render hint(seriesText)}
+        </div>
+      </section>
+
+      <!-- Seedbox -->
+      <section
+        data-block="seedbox"
+        class="grid grid-cols-[200px_minmax(0,1fr)] gap-x-6 border-t border-line py-6 max-[699px]:grid-cols-1 max-[699px]:gap-y-3 max-[699px]:py-[18px]"
+      >
+        {@render head(
+          t("web_seedbox", "Seedbox"),
+          t(
+            "web_seedbox_short",
+            "The server fetches what is finished on your seedbox, then sorts it like the rest.",
+          ),
+        )}
+        <div>
+          <SeedboxForm
+            onbrowse={(pick) => {
+              pickArrival = pick;
+              browsing = "seedbox";
+            }}
+            ontest={(result) => (seedboxTest = result)}
+          />
         </div>
       </section>
 
@@ -1435,7 +1476,10 @@
     {:else if view === "browse" && browsing}
       <FolderPicker
         title={t("web_folder_for", "A folder for {role}", {
-          role: ROLES.find((r) => r.role === browsing)?.label ?? "",
+          role:
+            browsing === "seedbox"
+              ? t("web_seedbox_arrival", "Arrival on the server")
+              : (ROLES.find((r) => r.role === browsing)?.label ?? ""),
         })}
         start={startOf(browsing)}
         onpick={pickFolder}
@@ -1450,6 +1494,75 @@
         source={data.folders.sources[0] ?? ""}
         {mode}
       />
+    {:else if view === "seedbox"}
+      {@const box = seedbox.settings}
+      {@const last = seedbox.status?.last}
+      {@const tested = seedboxTest !== "testing" ? seedboxTest : null}
+      {@const problem = tested ? tested.error : (last?.error ?? null)}
+      <p class="label mb-[22px] self-stretch">
+        {t("web_live_preview", "Live preview")} · {t("web_seedbox", "Seedbox")}
+      </p>
+      <div
+        class="grid gap-2.5 self-stretch rounded-xl bg-surface px-[18px] py-4 text-[14px] shadow-[inset_0_1px_0_var(--color-hi),0_0_0_1px_var(--color-line),0_30px_60px_var(--drop)]"
+        role="status"
+      >
+        {#if seedboxTest === "testing"}
+          <p class="text-muted">{t("testing", "Testing...")}</p>
+        {:else if !tested && !last}
+          <p class="text-muted">
+            {box?.enabled
+              ? t("web_seedbox_first_pass", "The first pass comes in a moment.")
+              : t("web_seedbox_try", "Fill in the fields, then Test the connection.")}
+          </p>
+        {:else if problem}
+          <p class="font-semibold text-caution">
+            {t("web_seedbox_refused_title", "Connection failed")}
+          </p>
+          <p class="leading-[1.5] text-muted">
+            {seedboxProblemText(problem, tested?.detail ?? last?.detail ?? "")}
+          </p>
+        {:else}
+          <p class="flex items-center gap-2 font-semibold">
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.4"
+              aria-hidden="true"><path d="m5 12 5 5 9-10" /></svg
+            >
+            {t("web_seedbox_connected", "Connected in {protocol}", {
+              protocol: (box?.protocol ?? "sftp").toUpperCase(),
+            })}
+          </p>
+          <Line
+            label={t("web_seedbox_on_box", "On the seedbox")}
+            value={tn(
+              "web_n_files",
+              tested?.remote_count ?? last?.remote_count ?? 0,
+              "{n} file",
+              "{n} files",
+            )}
+          />
+          <Line
+            label={t("web_seedbox_not_fetched", "Not fetched yet")}
+            value={`${tested?.to_fetch ?? last?.to_fetch ?? 0} · ${sizeText(tested?.to_fetch_bytes ?? last?.to_fetch_bytes ?? 0, i18n.language)}`}
+          />
+          {#if tested?.free !== null && tested?.free !== undefined}
+            <Line
+              label={t("web_seedbox_free", "Free for the arrival")}
+              value={sizeText(tested.free, i18n.language)}
+            />
+          {/if}
+        {/if}
+      </div>
+      <p class="mt-[22px] self-stretch text-[13px] leading-[1.5] text-faint">
+        {t(
+          "web_seedbox_rule",
+          "A file is taken once its size no longer moves from one pass to the next. An album or a season arrives whole, once all its files are there.",
+        )}
+      </p>
     {:else if view === "auto"}
       {@const status = watch.status}
       <p class="label mb-[26px] self-stretch">{t("web_live_preview", "Live preview")}</p>

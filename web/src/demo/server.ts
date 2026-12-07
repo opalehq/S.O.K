@@ -12,6 +12,7 @@ import type { Cell, Sheet, TagRow, Tags } from "../lib/tags";
 import type { Counts, Scan, Source, Summary, ToCheck } from "../lib/scan.svelte";
 import type { SettingsChange, SettingsData } from "../lib/settings.svelte";
 import type { WatchStatus } from "../lib/watch.svelte";
+import type { SeedboxFields, SeedboxSettings, SeedboxStatus } from "../lib/seedbox.svelte";
 import data from "./data.json";
 import { createLibrary, LIBRARY_SETTINGS } from "./library";
 import VERSION_FILE from "../../../src/sok/__version__.py?raw";
@@ -91,6 +92,47 @@ settings.about = {
   version: VERSION_FILE.match(/__version__ = "([^"]+)"/)?.[1] ?? "",
   data: "/config",
 };
+
+// The seedbox of the demo: off, as on a new server; Test always connects.
+const seedboxSettings: SeedboxSettings = {
+  enabled: false,
+  protocol: "sftp",
+  host: "",
+  port: null,
+  username: "",
+  auth: "password",
+  password_set: false,
+  key_set: false,
+  key_type: "",
+  remote_folder: "",
+  arrival: "",
+  rate_mb: null,
+  minutes: 5,
+};
+
+function seedboxStatus(): SeedboxStatus {
+  return {
+    enabled: seedboxSettings.enabled,
+    host: seedboxSettings.host,
+    protocol: seedboxSettings.protocol,
+    running: false,
+    transfer: null,
+    last: null,
+    next: null,
+    today: { files: 0, bytes: 0 },
+  };
+}
+
+function changeSeedbox(fields: SeedboxFields) {
+  const { password, key, ...rest } = fields;
+  Object.assign(seedboxSettings, rest);
+  if (password !== undefined) seedboxSettings.password_set = Boolean(password);
+  if (key !== undefined) {
+    seedboxSettings.key_set = Boolean(key);
+    seedboxSettings.key_type = key ? "ssh-ed25519" : "";
+  }
+  return { settings: clone(seedboxSettings), status: seedboxStatus() };
+}
 
 const watch: WatchStatus = {
   enabled: data.watch.enabled,
@@ -766,6 +808,23 @@ async function answer(method: string, path: string, query: URLSearchParams, body
       return { ...(body as object), ok: true, problem: null, tested: true };
     case "GET /api/watch":
       return clone(watch);
+    case "GET /api/seedbox":
+      return { settings: clone(seedboxSettings), status: seedboxStatus() };
+    case "PATCH /api/seedbox":
+      return changeSeedbox((body as { fields: SeedboxFields }).fields);
+    case "POST /api/seedbox/test":
+      await wait(600);
+      return {
+        ok: true,
+        error: null,
+        detail: "",
+        remote_count: 214,
+        to_fetch: 3,
+        to_fetch_bytes: 18.4e9,
+        free: 412e9,
+      };
+    case "POST /api/seedbox/pass":
+      throw new ApiError(409, { code: "seedbox_off" });
   }
 
   let match = path.match(/^\/api\/rows\/(\d+)\/tags$/);

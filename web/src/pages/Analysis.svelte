@@ -7,6 +7,7 @@
   import Split from "../components/layout/Split.svelte";
   import Facts, { type Fact } from "../components/scene/Facts.svelte";
   import Fan from "../components/scene/Fan.svelte";
+  import SeedboxStatus from "../components/scene/SeedboxStatus.svelte";
   import { posterColor } from "../lib/color";
   import { loadDisks, sizeText, type Disks } from "../lib/disks";
   import { errorText, stopText, watchProblemText } from "../lib/errors";
@@ -21,6 +22,7 @@
   import { session } from "../lib/session.svelte";
   import { loadSettings, settings } from "../lib/settings.svelte";
   import { loadWatch, watch } from "../lib/watch.svelte";
+  import { loadSeedbox } from "../lib/seedbox.svelte";
 
   let error = $state("");
   // The file confirmed, while its row is searched.
@@ -55,6 +57,7 @@
 
   onMount(() => {
     loadWatch().catch(() => {});
+    loadSeedbox().catch(() => {});
     if (!settings.data) loadSettings().catch(() => {});
     if (!library.summary) loadLibrary().catch(() => {});
     return () => setLight(null);
@@ -276,7 +279,7 @@
 
   const sourceFacts = $derived<Fact[]>(
     (summary?.sources ?? []).map((source) => ({
-      label: source.path,
+      label: source.seedbox ? `${source.path} · ${t("web_seedbox", "Seedbox")}` : source.path,
       value: source.missing
         ? t("web_folder_missing", "not found")
         : tn("web_n_files", source.files, "{n} file", "{n} files"),
@@ -572,6 +575,7 @@
       <p class="label mt-[30px] mb-3">{t("web_sources", "Sources")}</p>
       <Facts facts={sourceFacts} />
     {/if}
+    <SeedboxStatus />
     {#if libraryFacts.length}
       <p class="label mt-[30px] mb-3">{t("web_library_yours", "Your library")}</p>
       <Facts facts={libraryFacts} />
