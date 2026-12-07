@@ -421,6 +421,22 @@ interface at each change and sends the `/api` requests to the server.
   each problem shows with the others (`watchProblemText` in `errors.ts`: the
   stop of the analysis, or the tab and why its rename was refused). An
   automatic analysis says so after its date.
+- **Seedbox.** A block of the settings, above the automatic sorting
+  (`SeedboxForm`): a switch, then its fields on an open panel (protocol, with
+  a warning in FTP; address and port; user; password, or SSH key in SFTP;
+  folder on the seedbox; arrival, picked with the folder browser of the
+  scene; maximum rate; minutes). The password and the key are never shown:
+  a field left empty keeps them. **Test the connection** sends the typed
+  fields (`POST /api/seedbox/test`) and its answer shows on the scene: the
+  files on the seedbox, those not fetched yet, the room free for the arrival,
+  or the problem in words (`seedboxProblemText` in `errors.ts`). The store is
+  `lib/seedbox.svelte.ts`; the events `seedbox` keep its status up to date.
+  The Analysis page shows a Seedbox section under the sources
+  (`components/scene/SeedboxStatus.svelte`, only when it is on): the transfer
+  with its bar, speed, time left and a resume after a cut, the last problem
+  (with **Trust the new key** after `host_key_changed`), the items waiting for
+  room, those still downloading there, the files fetched today, the next pass
+  and **Look now**. The arrival is marked "· Seedbox" among the sources.
 - **Notifications.** One line per target, on or off; open, its fields (an
   address is shown again, a secret only as saved), Save, Remove, and a test
   once it is set (`POST /api/settings/test-notification`). The script line

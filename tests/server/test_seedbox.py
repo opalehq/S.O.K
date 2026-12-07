@@ -655,3 +655,23 @@ def test_the_runner_waits_its_minutes(tmp_path, db):
     assert runner._due()
     settings.on = False
     assert not runner._due() and runner._last_pass is None
+
+
+def test_a_server_that_does_not_speak_ftp(tmp_path):
+    """A greeting that is not FTP gives unreachable, not an exception."""
+    import socket
+
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+
+    def greet():
+        conn, _ = listener.accept()
+        conn.sendall(b"SSH-2.0-OpenSSH_9.6\r\n")
+        conn.close()
+
+    thread = threading.Thread(target=greet, daemon=True)
+    thread.start()
+    box = _box(tmp_path, "ftp", listener.getsockname()[1])
+    assert asyncio.run(check_connection(box)).error == "unreachable"
+    listener.close()

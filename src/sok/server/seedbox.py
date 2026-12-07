@@ -273,7 +273,8 @@ class FtpClient:
                 ftp.connect(box.host, box.real_port)
             except ssl.SSLCertVerificationError as exc:
                 raise SeedboxError("certificate", str(exc)) from exc
-            except OSError as exc:
+            except (OSError, EOFError, ftplib.Error) as exc:
+                # Nothing there, or a server that does not speak FTP.
                 raise SeedboxError("unreachable", str(exc)) from exc
             try:
                 ftp.login(box.username or "anonymous", box.password)
@@ -283,6 +284,9 @@ class FtpClient:
             except ftplib.error_perm as exc:
                 ftp.close()
                 raise SeedboxError("refused", str(exc)) from exc
+            except (OSError, EOFError, ftplib.Error) as exc:
+                ftp.close()
+                raise SeedboxError("unreachable", str(exc)) from exc
             if isinstance(ftp, ftplib.FTP_TLS):
                 ftp.prot_p()
             return ftp

@@ -4,6 +4,7 @@
 import { api, openEvents, type Events } from "./api";
 import { setRename, setRenameProgress, type Rename } from "./renames.svelte";
 import { setLibraryStatus, type LibraryStatus } from "./library.svelte";
+import { setSeedboxStatus, type SeedboxStatus } from "./seedbox.svelte";
 import { setWatch, type WatchStatus } from "./watch.svelte";
 
 export type RowStatus = "pending" | "ok" | "ambiguous" | "missing";
@@ -51,6 +52,8 @@ export interface Source {
   path: string;
   files: number;
   missing: boolean;
+  /** The arrival folder of the seedbox. */
+  seedbox?: boolean;
 }
 
 export interface Summary {
@@ -61,6 +64,9 @@ export interface Summary {
   covers: Record<string, string[]>;
   sources: Source[];
 }
+
+// The files the seedbox fetched today, at its last event.
+let seedboxFetched: number | null = null;
 
 const state = $state<{ summary: Summary | null; changes: number }>({
   summary: null,
@@ -141,6 +147,18 @@ function handle(source: Events): void {
   source.addEventListener("watch", (event) => {
     const { type: _type, ...status } = JSON.parse((event as MessageEvent).data);
     setWatch(status as WatchStatus);
+  });
+  source.addEventListener("seedbox", (event) => {
+    const { type: _type, ...status } = JSON.parse((event as MessageEvent).data);
+    const before = seedboxFetched;
+    setSeedboxStatus(status as SeedboxStatus);
+    seedboxFetched = (status as SeedboxStatus).today.files;
+    if (seedboxFetched !== before && before !== null) {
+      // New files in the arrival: the counts of the sources change.
+      refreshSummary()
+        .then(() => (state.changes += 1))
+        .catch(() => {});
+    }
   });
   source.addEventListener("progress", (event) => {
     const { type: _type, ...progress } = JSON.parse((event as MessageEvent).data);
