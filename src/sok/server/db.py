@@ -152,6 +152,17 @@ MIGRATIONS: List[str] = [
     ALTER TABLE rows ADD COLUMN replace_old INTEGER;
     ALTER TABLE rows ADD COLUMN copies_pending INTEGER NOT NULL DEFAULT 0;
     """,
+    """
+    CREATE TABLE seedbox_files (
+        seedbox TEXT NOT NULL,
+        path TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        mtime INTEGER NOT NULL,
+        fetched INTEGER NOT NULL DEFAULT 0,
+        date TEXT NOT NULL,
+        PRIMARY KEY (seedbox, path)
+    );
+    """,
 ]
 
 
