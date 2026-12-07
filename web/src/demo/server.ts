@@ -85,6 +85,8 @@ let language = startLanguage();
 let loggedIn = true;
 
 const settings = clone(data.settings) as unknown as SettingsData;
+// Gotify is set with its address and its token, which never comes back.
+let gotifyToken = settings.notifications.gotify.set;
 settings.settings.language = language;
 Object.assign(settings.settings, LIBRARY_SETTINGS);
 // The version of the server the demo shows (src/sok/__version__.py).
@@ -632,6 +634,30 @@ function changeSettings(change: SettingsChange): SettingsData {
     if (name === "plex_url") notify.plex.url = value.trim().replace(/\/$/, "");
     if (name === "jellyfin_key") notify.jellyfin.set = set;
     if (name === "plex_token") notify.plex.set = set;
+    if (name === "ntfy_url") notify.ntfy.url = value.trim().replace(/\/$/, "");
+    if (name === "ntfy_topic") notify.ntfy.topic = value.trim();
+    if (name === "ntfy_token") notify.ntfy.token_set = set;
+    if (name === "ntfy_priority") notify.ntfy.priority = value.trim() || "high";
+    if (name === "gotify_url") notify.gotify.url = value.trim().replace(/\/$/, "");
+    if (name === "gotify_token") gotifyToken = set;
+    if (name === "telegram_token") notify.telegram.token_set = set;
+    if (name === "telegram_chat") notify.telegram.chat = value.trim();
+    if (name === "smtp_host") notify.email.host = value.trim();
+    if (name === "smtp_port") notify.email.port = value.trim();
+    if (name === "smtp_security") notify.email.security = value.trim() || "ssl";
+    if (name === "smtp_user") notify.email.user = value.trim();
+    if (name === "smtp_password") notify.email.password_set = set;
+    if (name === "smtp_from") notify.email.from = value.trim();
+    if (name === "smtp_to") notify.email.to = value.trim();
+    if (name === "apprise_url") notify.apprise.set = set;
+  }
+  // As the server: a target is set once what it needs is there.
+  notify.ntfy.set = Boolean(notify.ntfy.topic);
+  notify.gotify.set = Boolean(notify.gotify.url) && gotifyToken;
+  notify.telegram.set = notify.telegram.token_set && Boolean(notify.telegram.chat);
+  notify.email.set = Boolean(notify.email.host) && Boolean(notify.email.to);
+  for (const [target, fields] of Object.entries(change.notify_prefs ?? {})) {
+    Object.assign(settings.notify_prefs[target], fields);
   }
   if (
     change.settings &&
@@ -804,6 +830,9 @@ async function answer(method: string, path: string, query: URLSearchParams, body
       const set = typeof value === "boolean" ? value : value?.set;
       return { ok: Boolean(set), error: set ? null : "not_set" };
     }
+    case "POST /api/settings/telegram-chats":
+      // The demo has no bot: as a bot nobody wrote to yet.
+      return { chats: [], error: settings.notifications.telegram.token_set ? null : "not_set" };
     case "POST /api/settings/test-link":
       return { ...(body as object), ok: true, problem: null, tested: true };
     case "GET /api/watch":

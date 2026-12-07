@@ -15,7 +15,14 @@
   import NamePreview from "../components/settings/NamePreview.svelte";
   import KeyLine from "../components/settings/KeyLine.svelte";
   import Line from "../components/settings/Line.svelte";
-  import NotifyLine from "../components/settings/NotifyLine.svelte";
+  import NotifyLine, { type NotifyField } from "../components/settings/NotifyLine.svelte";
+  import NotifyPrefs from "../components/settings/NotifyPrefs.svelte";
+  import {
+    PREVIEW_KINDS,
+    previewJson,
+    previewMessages,
+    type LastSorting,
+  } from "../lib/notifyPreview";
   import OpenBox from "../components/settings/OpenBox.svelte";
   import SeedboxForm from "../components/settings/SeedboxForm.svelte";
   import SortDial from "../components/settings/SortDial.svelte";
@@ -43,7 +50,9 @@
     loadSettings,
     saveSettings,
     settings,
+    telegramChats,
     type FileMode,
+    type TelegramChats,
     type LinkCheck,
     type SettingsChange,
   } from "../lib/settings.svelte";
@@ -461,6 +470,277 @@
     minutes = null;
   }
 
+  // ------------------------------------------------------------ Notifications
+
+  // The public address and the threshold of the disks, while typed.
+  let publicUrl = $state<string | null>(null);
+  let lowDisk = $state<string | null>(null);
+
+  async function savePublicUrl() {
+    if (publicUrl !== null && publicUrl.trim() !== data?.settings.public_url) {
+      await save({ settings: { public_url: publicUrl.trim() } });
+    }
+    publicUrl = null;
+  }
+
+  async function saveLowDisk() {
+    const value = Number(lowDisk);
+    if (lowDisk !== null && Number.isInteger(value) && value !== data?.settings.low_disk_gb) {
+      await save({ settings: { low_disk_gb: value } });
+    }
+    // A refused value gives the field back its saved one.
+    lowDisk = null;
+  }
+
+  /** The targets that only refresh their libraries after a sorting. */
+  const REFRESH = ["jellyfin", "plex"];
+
+  // The targets, in the order of the settings: the apps of messages first.
+  const notifyTargets = $derived.by(() => {
+    const notify = data?.notifications;
+    if (!notify) return [];
+    const secret = (key: string, set: boolean, example: string, label = ""): NotifyField => ({
+      key,
+      secret: true,
+      set,
+      example,
+      label,
+    });
+    const plain = (
+      key: string,
+      value: string,
+      example: string,
+      label: string,
+      kind: NotifyField["kind"] = "url",
+    ): NotifyField => ({ key, secret: false, value, set: Boolean(value), example, label, kind });
+    return [
+      {
+        target: "discord",
+        name: "Discord",
+        text: t(
+          "web_notify_discord_text",
+          "A message in a channel. Webhook address: settings of the channel → Integrations → Webhooks.",
+        ),
+        set: notify.discord.set,
+        fields: [secret("discord_url", notify.discord.set, "https://discord.com/api/webhooks/…")],
+      },
+      {
+        target: "ntfy",
+        name: "ntfy",
+        text: t(
+          "web_notify_ntfy_text",
+          "A notification on your phone, through ntfy.sh or your own server. Pick a topic hard to guess: anyone who knows it can read it.",
+        ),
+        set: notify.ntfy.set,
+        fields: [
+          plain("ntfy_url", notify.ntfy.url, "https://ntfy.sh", t("web_notify_server", "Server")),
+          plain(
+            "ntfy_topic",
+            notify.ntfy.topic,
+            "sok-7f3k9q",
+            t("web_notify_topic", "Topic"),
+            "text",
+          ),
+          secret(
+            "ntfy_token",
+            notify.ntfy.token_set,
+            t("web_notify_token_optional", "Access token (optional)"),
+          ),
+          {
+            key: "ntfy_priority",
+            secret: false,
+            value: notify.ntfy.priority,
+            set: true,
+            example: "",
+            kind: "choice",
+            label: t("web_notify_problems", "Problems"),
+            choices: [
+              { value: "high", label: t("web_notify_priority_high", "High priority") },
+              { value: "urgent", label: t("web_notify_priority_urgent", "Urgent") },
+            ],
+          },
+        ] as NotifyField[],
+      },
+      {
+        target: "gotify",
+        name: "Gotify",
+        text: t(
+          "web_notify_gotify_text",
+          "A notification from your Gotify server. Token: Apps → Create application.",
+        ),
+        set: notify.gotify.set,
+        fields: [
+          plain("gotify_url", notify.gotify.url, "https://gotify.example.com", "Gotify"),
+          secret("gotify_token", notify.gotify.set, t("web_notify_app_token", "Token of the app…")),
+        ],
+      },
+      {
+        target: "telegram",
+        name: "Telegram",
+        text: t(
+          "web_notify_telegram_text",
+          "A message from your bot. Create it with @BotFather, write to it once, then find your chat.",
+        ),
+        set: notify.telegram.set,
+        fields: [
+          secret(
+            "telegram_token",
+            notify.telegram.token_set,
+            t("web_notify_bot_token", "Token of the bot (123456:ABC…)"),
+          ),
+          plain(
+            "telegram_chat",
+            notify.telegram.chat,
+            t("web_notify_chat", "Chat (-1001234567890 or @channel)"),
+            t("web_notify_chat_label", "Chat"),
+            "text",
+          ),
+        ],
+      },
+      {
+        target: "email",
+        name: t("web_notify_email", "E-mail"),
+        text: t(
+          "web_notify_email_text",
+          "An e-mail through your SMTP server: of your provider, or of your own mail server.",
+        ),
+        set: notify.email.set,
+        fields: [
+          plain("smtp_host", notify.email.host, "smtp.example.com", "SMTP", "text"),
+          plain(
+            "smtp_port",
+            notify.email.port,
+            t("web_notify_port", "Port (empty: the usual one)"),
+            t("web_notify_port_label", "Port"),
+            "port",
+          ),
+          {
+            key: "smtp_security",
+            secret: false,
+            value: notify.email.security,
+            set: true,
+            example: "",
+            kind: "choice",
+            label: t("web_notify_security", "Security"),
+            choices: [
+              { value: "ssl", label: "SSL" },
+              { value: "starttls", label: "STARTTLS" },
+              { value: "none", label: t("web_notify_security_none", "None") },
+            ],
+          },
+          plain(
+            "smtp_user",
+            notify.email.user,
+            t("web_notify_user", "User"),
+            t("web_notify_user", "User"),
+            "text",
+          ),
+          secret("smtp_password", notify.email.password_set, t("web_notify_password", "Password")),
+          plain(
+            "smtp_from",
+            notify.email.from,
+            t("web_notify_from_example", "From (empty: the user)"),
+            t("web_notify_from_label", "From"),
+            "email",
+          ),
+          plain(
+            "smtp_to",
+            notify.email.to,
+            t("web_notify_to_example", "To (commas between several)"),
+            t("web_notify_to_label", "To"),
+            "email",
+          ),
+        ] as NotifyField[],
+      },
+      {
+        target: "apprise",
+        name: "Apprise",
+        text: t(
+          "web_notify_apprise_text",
+          "Over a hundred other services (Pushover, Slack, Matrix, Signal…) with one Apprise address.",
+        ),
+        set: notify.apprise.set,
+        fields: [secret("apprise_url", notify.apprise.set, "pover://user@token")],
+      },
+      {
+        target: "jellyfin",
+        name: "Jellyfin",
+        text: t(
+          "web_notify_jellyfin_text",
+          "Refreshes the libraries. API key: Dashboard → API Keys.",
+        ),
+        set: Boolean(notify.jellyfin.url) && notify.jellyfin.set,
+        fields: [
+          plain("jellyfin_url", notify.jellyfin.url, "http://jellyfin:8096", "Jellyfin"),
+          secret("jellyfin_key", notify.jellyfin.set, t("web_your_key", "Your API key…")),
+        ],
+      },
+      {
+        target: "plex",
+        name: "Plex",
+        text: t("web_notify_plex_text", "Refreshes the libraries, with your Plex token."),
+        set: Boolean(notify.plex.url) && notify.plex.set,
+        fields: [
+          plain("plex_url", notify.plex.url, "http://plex:32400", "Plex"),
+          secret("plex_token", notify.plex.set, "X-Plex-Token"),
+        ],
+      },
+      {
+        target: "webhook",
+        name: t("web_notify_webhook", "Webhook"),
+        text: t(
+          "web_notify_webhook_text",
+          "The rename as JSON, for Home Assistant, n8n and other tools.",
+        ),
+        set: notify.webhook.set,
+        fields: [secret("webhook_url", notify.webhook.set, "https://…")],
+      },
+      {
+        target: "script",
+        name: t("web_notify_script", "Script"),
+        text: notify.script
+          ? t(
+              "web_notify_script_set",
+              "Set by the SOK_AFTER_RENAME variable: it runs after each rename, with the rename as JSON on its input.",
+            )
+          : t(
+              "web_notify_script_text",
+              "A command run after each rename, with the rename as JSON on its input. For safety, only the SOK_AFTER_RENAME variable of the container sets it.",
+            ),
+        set: notify.script,
+        fields: [] as NotifyField[],
+      },
+    ];
+  });
+
+  /** What the line of a target says when it is on. */
+  function notifyState(target: string): string {
+    if (REFRESH.includes(target)) {
+      return t("web_notify_on_refresh", "On · after each sorting");
+    }
+    const pref = data?.notify_prefs?.[target];
+    if (!pref) return "";
+    if (!pref.events.length) return t("web_notify_on_nothing", "On · nothing chosen");
+    if (pref.delivery === "daily") {
+      return t("web_notify_on_daily", "On · summary at {time}", { time: pref.daily_at });
+    }
+    if (pref.delivery === "hourly") return t("web_notify_on_hourly", "On · every hour");
+    return tn("web_notify_on_events", pref.events.length, "On · {n} event", "On · {n} events");
+  }
+
+  // The chats that wrote to the Telegram bot, once looked for.
+  let chats = $state<TelegramChats | "looking" | null>(null);
+
+  async function findChats(token: string) {
+    chats = "looking";
+    try {
+      chats = await telegramChats(token.trim());
+    } catch (exc) {
+      chats = null;
+      onerror(exc);
+    }
+  }
+
   // ------------------------------------------------------------ Library
 
   // The days of the trash, while typed.
@@ -614,46 +894,83 @@
     return page ? t(page.key, page.english) : mediaType;
   };
 
-  // The message Discord gets after a rename, as notify.py writes it: of the
-  // last rename, or of the example movie.
-  const message = $derived.by(() => {
-    const op = operations[0];
-    if (!op) {
+  // The last sorting, or the example movie: what the preview tells.
+  const last = $derived.by(
+    (): LastSorting & { mediaType: string; files: { from: string; to: string }[] } => {
+      const op = operations[0];
+      if (!op) {
+        const name = `${EXAMPLES.movies.title} (${EXAMPLES.movies.year}).mkv`;
+        return {
+          tab: pageName("movies"),
+          auto: false,
+          names: [name],
+          at: "",
+          mediaType: "movies",
+          files: [{ from: "dune.part.two.2024.2160p.mkv", to: name }],
+        };
+      }
       return {
-        type: pageName("movies"),
-        auto: false,
-        count: 1,
-        names: [`${EXAMPLES.movies.title} (${EXAMPLES.movies.year}).mkv`],
-        date: null as string | null,
+        tab: pageName(op.media_type),
+        auto: op.auto,
+        names: op.files.map((file) => splitName(file.target).name),
+        at: clock(op.date),
+        mediaType: op.media_type,
+        files: op.files.map((file) => ({ from: file.source, to: file.target })),
       };
-    }
-    const files = op.files.map((file) => splitName(file.target).name);
+    },
+  );
+
+  // The target the preview shows: the one open, else the first on, else
+  // Discord.
+  const previewTarget = $derived.by(() => {
+    if (openLine?.startsWith("notify:")) return openLine.slice("notify:".length);
+    return notifyTargets.find((target) => target.set)?.target ?? "discord";
+  });
+
+  const preview = $derived.by(() => {
+    const target = notifyTargets.find((one) => one.target === previewTarget);
+    const pref = data?.notify_prefs?.[previewTarget];
+    const publicUrl = String(data?.settings.public_url ?? "");
     return {
-      type: pageName(op.media_type),
-      auto: op.auto,
-      count: files.length,
-      names: files,
-      date: op.date,
+      name: target?.name ?? "Discord",
+      kind: PREVIEW_KINDS[previewTarget] ?? "chat",
+      short: pref?.detail === "short",
+      pref,
+      messages: previewMessages(last, pref, publicUrl, previewTarget === "discord"),
+      json: previewJson(last, last.mediaType, last.files, publicUrl),
+      publicUrl,
     };
   });
 
-  // The apps told after each rename, and what they do.
-  const told = $derived.by(() => {
-    const notify = data?.notifications;
-    if (!notify) return [];
-    return [
-      notify.discord.set && ["Discord", t("web_told_discord", "a message")],
-      notify.jellyfin.url &&
-        notify.jellyfin.set && ["Jellyfin", t("web_told_refresh", "refreshes the libraries")],
-      notify.plex.url &&
-        notify.plex.set && ["Plex", t("web_told_refresh", "refreshes the libraries")],
-      notify.webhook.set && [
-        t("web_notify_webhook", "Webhook"),
-        t("web_told_webhook", "the sorting as JSON"),
-      ],
-      notify.script && [t("web_notify_script", "Script"), t("web_told_script", "runs its command")],
-    ].filter(Boolean) as [string, string][];
+  /** When the target of the preview gets its messages, and its problems. */
+  const previewNote = $derived.by(() => {
+    const pref = preview.pref;
+    if (preview.kind === "refresh" || !pref) return "";
+    const when =
+      pref.delivery === "daily"
+        ? t("web_preview_daily", "{name} gets a summary at {time}.", {
+            name: preview.name,
+            time: pref.daily_at,
+          })
+        : pref.delivery === "hourly"
+          ? t("web_preview_hourly", "{name} gets a summary every hour.", { name: preview.name })
+          : t("web_preview_now", "{name} gets each event at once.", { name: preview.name });
+    const mention = previewTarget === "discord" ? pref.mention : "";
+    if (pref.delivery === "now" && !pref.quiet && !mention) return when;
+    const problems = mention
+      ? t("web_preview_problems_mention", "The problems go at once, with {mention}.", {
+          mention,
+        })
+      : t("web_preview_problems", "The problems go at once.");
+    return `${when} ${problems}`;
   });
+
+  // The targets on, and what the line of each says.
+  const told = $derived(
+    notifyTargets
+      .filter((target) => target.set)
+      .map((target) => [target.name, notifyState(target.target)] as [string, string]),
+  );
 </script>
 
 {#snippet head(title: string, text?: string)}
@@ -671,6 +988,43 @@
 
 {#snippet group(title: string)}
   <p class="mt-[18px] mb-1 text-[14px] font-semibold text-muted first:mt-0">{title}</p>
+{/snippet}
+
+{#snippet telegramFinder(fill: (key: string, value: string) => void, typed: Record<string, string>)}
+  <div class="mt-2 flex flex-wrap items-center gap-2 text-[13px]">
+    <button
+      type="button"
+      class="key key-sm"
+      disabled={chats === "looking"}
+      onclick={() => findChats(typed.telegram_token ?? "")}
+    >
+      {chats === "looking"
+        ? t("web_notify_looking", "Looking…")
+        : t("web_notify_find_chat", "Find my chat")}
+    </button>
+    {#if chats && chats !== "looking"}
+      {#each chats.chats as chat (chat.id)}
+        <button
+          type="button"
+          class="cursor-pointer rounded-full px-2.5 py-0.5 text-ink shadow-[inset_0_0_0_1px_var(--color-line-strong)] hover:bg-key"
+          onclick={() => {
+            fill("telegram_chat", chat.id);
+            chats = null;
+          }}
+        >
+          {chat.title} <span class="font-mono text-faint">{chat.id}</span>
+        </button>
+      {:else}
+        <span class="text-caution" role="status">
+          {chats.error === "not_set"
+            ? t("web_notify_bot_first", "Type the token of the bot first.")
+            : chats.error
+              ? t("web_notify_failed", "Failed: {error}", { error: chats.error })
+              : t("web_notify_no_chat", "No chat yet: write to your bot, then try again.")}
+        </span>
+      {/each}
+    {/if}
+  </div>
 {/snippet}
 
 {#snippet hint(text: string)}
@@ -1091,120 +1445,82 @@
         {@render head(
           t("web_notifications", "Notifications"),
           t(
-            "web_notifications_text",
-            "After each rename, by hand or automatic, S.O.K Server can tell your other apps.",
+            "web_notifications_intro",
+            "S.O.K Server tells you, and your other apps, what happens.",
           ),
         )}
         <div>
-          <NotifyLine
-            target="discord"
-            name="Discord"
-            text={t(
-              "web_notify_discord_text",
-              "A message in a channel. Webhook address: settings of the channel → Integrations → Webhooks.",
+          <Line label={t("web_public_url", "Address of S.O.K Server")}>
+            <input
+              type="url"
+              class="field h-7 w-[230px] max-w-full px-2.5 font-mono text-[13px]"
+              value={publicUrl ?? data.settings.public_url ?? ""}
+              placeholder="https://sok.example.com"
+              oninput={(event) => (publicUrl = event.currentTarget.value)}
+              onchange={savePublicUrl}
+              aria-label={t("web_public_url", "Address of S.O.K Server")}
+            />
+          </Line>
+          {@render hint(
+            t(
+              "web_public_url_hint",
+              "As it opens from outside. Without it, the messages have no links.",
+            ),
+          )}
+          <div class="mt-2">
+            <Line label={t("web_low_disk", "Disk almost full")}>
+              <span class="flex items-center gap-1.5 text-[13.5px] text-muted">
+                {t("web_low_disk_under", "tell under")}
+                <label
+                  class="flex h-7 items-center gap-1 rounded-[7px] bg-raised px-2.5 font-mono text-[13px] text-ink shadow-[inset_0_0_0_1px_var(--color-line-strong)] focus-within:shadow-[inset_0_0_0_1px_var(--color-accent)]"
+                >
+                  <input
+                    type="number"
+                    min="0"
+                    max="100000"
+                    class="w-12 [appearance:textfield] bg-transparent text-right outline-none [&::-webkit-inner-spin-button]:appearance-none"
+                    value={lowDisk ?? data.settings.low_disk_gb}
+                    oninput={(event) => (lowDisk = event.currentTarget.value)}
+                    onchange={saveLowDisk}
+                    aria-label={t("web_low_disk_gb", "Tell when a disk has less free (GB)")}
+                  />
+                  {t("web_gb", "GB")}
+                </label>
+                {t("web_low_disk_free", "free")}
+              </span>
+            </Line>
+            {@render hint(
+              t(
+                "web_low_disk_hint",
+                "Checked every hour on each disk of your folders. One message when it goes under; 0 turns it off.",
+              ),
             )}
-            set={data.notifications.discord.set}
-            fields={[
-              {
-                key: "discord_url",
-                secret: true,
-                set: data.notifications.discord.set,
-                example: "https://discord.com/api/webhooks/…",
-              },
-            ]}
-            open={openLine === "notify:discord"}
-            ontoggle={() => toggle("notify:discord")}
-            {onerror}
-          />
-          <NotifyLine
-            target="jellyfin"
-            name="Jellyfin"
-            text={t(
-              "web_notify_jellyfin_text",
-              "Refreshes the libraries. API key: Dashboard → API Keys.",
-            )}
-            set={Boolean(data.notifications.jellyfin.url) && data.notifications.jellyfin.set}
-            fields={[
-              {
-                key: "jellyfin_url",
-                secret: false,
-                value: data.notifications.jellyfin.url,
-                set: Boolean(data.notifications.jellyfin.url),
-                example: "http://jellyfin:8096",
-              },
-              {
-                key: "jellyfin_key",
-                secret: true,
-                set: data.notifications.jellyfin.set,
-                example: t("web_your_key", "Your API key…"),
-              },
-            ]}
-            open={openLine === "notify:jellyfin"}
-            ontoggle={() => toggle("notify:jellyfin")}
-            {onerror}
-          />
-          <NotifyLine
-            target="plex"
-            name="Plex"
-            text={t("web_notify_plex_text", "Refreshes the libraries, with your Plex token.")}
-            set={Boolean(data.notifications.plex.url) && data.notifications.plex.set}
-            fields={[
-              {
-                key: "plex_url",
-                secret: false,
-                value: data.notifications.plex.url,
-                set: Boolean(data.notifications.plex.url),
-                example: "http://plex:32400",
-              },
-              {
-                key: "plex_token",
-                secret: true,
-                set: data.notifications.plex.set,
-                example: "X-Plex-Token",
-              },
-            ]}
-            open={openLine === "notify:plex"}
-            ontoggle={() => toggle("notify:plex")}
-            {onerror}
-          />
-          <NotifyLine
-            target="webhook"
-            name={t("web_notify_webhook", "Webhook")}
-            text={t(
-              "web_notify_webhook_text",
-              "The rename as JSON, for Home Assistant, n8n and other tools.",
-            )}
-            set={data.notifications.webhook.set}
-            fields={[
-              {
-                key: "webhook_url",
-                secret: true,
-                set: data.notifications.webhook.set,
-                example: "https://…",
-              },
-            ]}
-            open={openLine === "notify:webhook"}
-            ontoggle={() => toggle("notify:webhook")}
-            {onerror}
-          />
-          <NotifyLine
-            target="script"
-            name={t("web_notify_script", "Script")}
-            text={data.notifications.script
-              ? t(
-                  "web_notify_script_set",
-                  "Set by the SOK_AFTER_RENAME variable: it runs after each rename, with the rename as JSON on its input.",
-                )
-              : t(
-                  "web_notify_script_text",
-                  "A command run after each rename, with the rename as JSON on its input. For safety, only the SOK_AFTER_RENAME variable of the container sets it.",
-                )}
-            set={data.notifications.script}
-            fields={[]}
-            open={openLine === "notify:script"}
-            ontoggle={() => toggle("notify:script")}
-            {onerror}
-          />
+          </div>
+          <div class="mt-3">
+            {#each notifyTargets as target (target.target)}
+              <NotifyLine
+                target={target.target}
+                name={target.name}
+                text={target.text}
+                set={target.set}
+                status={notifyState(target.target)}
+                fields={target.fields}
+                open={openLine === `notify:${target.target}`}
+                ontoggle={() => toggle(`notify:${target.target}`)}
+                after={target.target === "telegram" ? telegramFinder : undefined}
+                {onerror}
+              >
+                {#if data.notify_prefs?.[target.target] && !REFRESH.includes(target.target)}
+                  <NotifyPrefs
+                    target={target.target}
+                    pref={data.notify_prefs[target.target]}
+                    mention={target.target === "discord"}
+                    {onerror}
+                  />
+                {/if}
+              </NotifyLine>
+            {/each}
+          </div>
         </div>
       </section>
 
@@ -1641,57 +1957,182 @@
         </a>
       </div>
     {:else if view === "notify"}
-      <p class="label mb-[26px] self-stretch">{t("web_live_preview", "Live preview")} · Discord</p>
-      <div
-        class="grid grid-cols-[40px_minmax(0,1fr)] gap-3.5 self-stretch rounded-xl bg-surface px-[18px] py-4 shadow-[inset_0_1px_0_var(--color-hi),0_0_0_1px_var(--color-line),0_30px_60px_var(--drop)]"
-      >
-        <div
-          class="flex size-10 items-center justify-center rounded-full bg-key text-ink"
-          aria-hidden="true"
-        >
-          <svg
-            width="20"
-            height="20"
-            viewBox="0 0 512 508"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="40"
-            stroke-linejoin="round"
-            stroke-linecap="round"
-          >
-            <path d="M124 121 256 62 442 146 256 229 70 146 70 360 256 446 442 360 442 146" /><path
-              d="M256 284V446"
-              class="stroke-accent"
-            />
-          </svg>
-        </div>
-        <div class="min-w-0">
-          <p class="text-[14px] font-semibold">
-            S.O.K Server{#if message.date}<small
-                class="ml-2 font-mono text-[11px] font-normal text-faint"
-              >
-                {clock(message.date)}
-              </small>{/if}
-          </p>
-          <div class="mt-1 text-[14px] leading-[1.5] text-muted">
-            <p><b class="font-semibold text-ink">S.O.K Server</b> · {message.type}</p>
-            <p>
-              {message.auto
-                ? t("notify_auto_renamed", "Files sorted automatically: {n}", { n: message.count })
-                : t("notify_renamed", "Files renamed: {n}", { n: message.count })}
-            </p>
-            {#each message.names.slice(0, 3) as name, i (i)}
-              <p class="truncate font-mono text-[12.5px] text-ink">• {name}</p>
-            {/each}
-            {#if message.names.length > 3}
-              <p>{t("notify_more", "…and {n} more", { n: message.names.length - 3 })}</p>
-            {/if}
-          </div>
-        </div>
-      </div>
-      <p class="label mt-[30px] mb-2 self-stretch">
-        {t("web_after_each_rename", "After each sorting")}
+      <p class="label mb-[26px] self-stretch">
+        {t("web_live_preview", "Live preview")} · {preview.name}
       </p>
+      {#if preview.kind === "refresh"}
+        <p class="self-stretch text-[14px] leading-[1.5] text-muted">
+          {t(
+            "web_preview_refresh",
+            "{name} gets no message: after each sorting, S.O.K Server asks it to look at its libraries again.",
+            { name: preview.name },
+          )}
+        </p>
+      {:else if preview.kind === "data"}
+        <pre
+          class="m-0 max-h-[420px] self-stretch overflow-auto rounded-xl bg-surface px-4 py-3.5 font-mono text-[12px] leading-[1.55] break-all whitespace-pre-wrap text-ink shadow-[inset_0_1px_0_var(--color-hi),0_0_0_1px_var(--color-line)]">{preview.json}</pre>
+        <p class="mt-2 self-stretch text-[12.5px] leading-[1.5] text-faint">
+          {previewTarget === "script"
+            ? t("web_preview_script", "On the input of the command, after each sorting.")
+            : t("web_preview_webhook", "Sent with POST, after each sorting.")}
+        </p>
+      {:else}
+        <div class="grid gap-3 self-stretch">
+          {#each preview.messages as msg, i (i)}
+            {#if preview.kind === "chat"}
+              <div
+                class="grid grid-cols-[36px_minmax(0,1fr)] gap-3 rounded-xl bg-surface px-4 py-3.5 shadow-[inset_0_1px_0_var(--color-hi),0_0_0_1px_var(--color-line),0_24px_48px_var(--drop)]"
+              >
+                <div
+                  class="flex size-9 items-center justify-center rounded-full bg-key text-ink"
+                  aria-hidden="true"
+                >
+                  <svg
+                    width="18"
+                    height="18"
+                    viewBox="0 0 512 508"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="40"
+                    stroke-linejoin="round"
+                    stroke-linecap="round"
+                  >
+                    <path
+                      d="M124 121 256 62 442 146 256 229 70 146 70 360 256 446 442 360 442 146"
+                    /><path d="M256 284V446" class="stroke-accent" />
+                  </svg>
+                </div>
+                <div class="min-w-0 text-[13.5px] leading-[1.5]">
+                  <p class="font-semibold text-ink">
+                    S.O.K Server{#if msg.at}<small
+                        class="ml-2 font-mono text-[11px] font-normal text-faint">{msg.at}</small
+                      >{/if}
+                  </p>
+                  {#if msg.mention}
+                    <p class="text-accent">{msg.mention}</p>
+                  {/if}
+                  {#if preview.short}
+                    <p class="text-muted">
+                      <b class="font-semibold text-ink">{msg.title}</b> · {msg.text}
+                    </p>
+                  {:else if previewTarget === "telegram"}
+                    <div class="mt-1 rounded-2xl rounded-tl-md bg-raised px-3 py-2">
+                      <p class="font-semibold text-ink">{msg.title}</p>
+                      <p class="text-muted">{msg.text}</p>
+                      {#each msg.names as name, j (j)}
+                        <p class="truncate text-ink">• {name}</p>
+                      {/each}
+                      {#if msg.more}<p class="text-muted">{msg.more}</p>{/if}
+                    </div>
+                    {#if msg.link}
+                      <p
+                        class="mt-1 rounded-lg bg-key py-1 text-center text-[12.5px] text-ink shadow-[inset_0_0_0_1px_var(--color-line)]"
+                      >
+                        {msg.linkLabel}
+                      </p>
+                    {/if}
+                  {:else}
+                    <div
+                      class={[
+                        "mt-1 rounded-md border-l-[3px] bg-raised px-3 py-2",
+                        msg.problem ? "border-caution" : "border-accent",
+                      ]}
+                    >
+                      <p class="font-semibold text-ink">{msg.title}</p>
+                      <p class="text-muted">{msg.text}</p>
+                      {#each msg.names as name, j (j)}
+                        <p class={["truncate text-ink", msg.files && "font-mono text-[12px]"]}>
+                          • {name}
+                        </p>
+                      {/each}
+                      {#if msg.more}<p class="text-muted">{msg.more}</p>{/if}
+                      {#if msg.link}
+                        <p class="mt-1 text-accent">{msg.linkLabel}</p>
+                      {/if}
+                    </div>
+                  {/if}
+                </div>
+              </div>
+            {:else if preview.kind === "phone"}
+              <div
+                class="rounded-[18px] bg-raised px-4 py-3 shadow-[inset_0_1px_0_var(--color-hi),0_0_0_1px_var(--color-line),0_24px_48px_var(--drop)]"
+              >
+                <p class="flex items-center gap-1.5 text-[11.5px] text-faint">
+                  <span class={["size-2 rounded-full", msg.problem ? "bg-caution" : "bg-accent"]}
+                  ></span>
+                  {preview.name} · S.O.K Server
+                  {#if msg.at}<span class="ml-auto font-mono">{msg.at}</span>{/if}
+                </p>
+                <p class="mt-1 text-[14px] font-semibold text-ink">{msg.title}</p>
+                <p class="text-[13.5px] leading-[1.45] text-muted">{msg.text}</p>
+                {#if !preview.short}
+                  {#each msg.names as name, j (j)}
+                    <p class="truncate text-[13px] text-muted">• {name}</p>
+                  {/each}
+                  {#if msg.link}
+                    <p
+                      class="mt-2 inline-block rounded-full bg-key px-3 py-1 text-[12.5px] text-ink"
+                    >
+                      {msg.linkLabel}
+                    </p>
+                  {/if}
+                {/if}
+              </div>
+            {:else}
+              <div
+                class="overflow-hidden rounded-xl bg-surface shadow-[inset_0_1px_0_var(--color-hi),0_0_0_1px_var(--color-line),0_24px_48px_var(--drop)]"
+              >
+                <div class="border-b border-line px-4 py-2.5 text-[12.5px] text-faint">
+                  <p>
+                    <span class="inline-block w-12">{t("web_preview_subject", "Subject")}</span>
+                    <b class="font-semibold text-ink">{msg.title}</b>
+                  </p>
+                  <p>
+                    <span class="inline-block w-12">{t("web_preview_from", "From")}</span>
+                    S.O.K Server
+                  </p>
+                </div>
+                <div class="px-4 py-3 text-[13.5px] leading-[1.5]">
+                  {#if !preview.short}
+                    <div
+                      class={["mb-2 h-1 rounded-full", msg.problem ? "bg-caution" : "bg-accent"]}
+                    ></div>
+                  {/if}
+                  <p class="text-muted">{msg.text}</p>
+                  {#if !preview.short}
+                    {#each msg.names as name, j (j)}
+                      <p class={["truncate text-ink", msg.files && "font-mono text-[12px]"]}>
+                        • {name}
+                      </p>
+                    {/each}
+                    {#if msg.more}<p class="text-muted">{msg.more}</p>{/if}
+                    {#if msg.link}
+                      <p
+                        class="mt-2 inline-block rounded-md bg-accent px-3 py-1 text-[12.5px] font-medium text-on-accent"
+                      >
+                        {msg.linkLabel}
+                      </p>
+                    {/if}
+                  {/if}
+                </div>
+              </div>
+            {/if}
+          {:else}
+            <p class="text-[13.5px] text-muted">
+              {t("web_preview_nothing", "None of these events is chosen for it.")}
+            </p>
+          {/each}
+        </div>
+        {#if previewNote}
+          <p class="mt-3 self-stretch text-[12.5px] leading-[1.5] text-faint">{previewNote}</p>
+        {/if}
+        {#if !preview.publicUrl}
+          <p class="mt-1 self-stretch text-[12.5px] leading-[1.5] text-caution">
+            {t("web_preview_no_links", "No links: fill in the address of S.O.K Server.")}
+          </p>
+        {/if}
+      {/if}
+      <p class="label mt-[30px] mb-2 self-stretch">{t("web_notify_who", "Who is told")}</p>
       <div class="grid self-stretch">
         {#each told as [name, does] (name)}
           <Line label={name} value={does} tone="muted" />

@@ -36,6 +36,8 @@ export interface SettingsData {
   folders: Record<string, string[]>;
   link_checks: LinkCheck[];
   notifications: Notifications;
+  /** How each target is told (see NotifyPref). */
+  notify_prefs: Record<string, NotifyPref>;
   /** Whether mkvmerge is installed, for the convert_to_mkv setting. */
   mkvmerge: boolean;
   /** Whether mkvpropedit is installed, for the fill_track_languages setting. */
@@ -52,8 +54,48 @@ export interface Notifications {
   webhook: { set: boolean };
   jellyfin: { url: string; set: boolean };
   plex: { url: string; set: boolean };
+  ntfy: { url: string; topic: string; priority: string; token_set: boolean; set: boolean };
+  gotify: { url: string; set: boolean };
+  telegram: { chat: string; token_set: boolean; set: boolean };
+  email: {
+    host: string;
+    port: string;
+    security: string;
+    user: string;
+    from: string;
+    to: string;
+    password_set: boolean;
+    set: boolean;
+  };
+  apprise: { set: boolean };
   /** Whether SOK_AFTER_RENAME is set. */
   script: boolean;
+}
+
+/** The events a target can be told of, in the order of the settings. */
+export const NOTIFY_EVENTS = [
+  "renamed",
+  "blocked",
+  "seedbox",
+  "library_checked",
+  "better_version",
+  "low_disk",
+] as const;
+
+/** How a target is told: which events and media, how much, when. */
+export interface NotifyPref {
+  events: string[];
+  media: string[];
+  detail: "long" | "short";
+  delivery: "now" | "hourly" | "daily";
+  /** "20:00": when the daily summary goes. */
+  daily_at: string;
+  /** Between quiet_from and quiet_to, only the problems go at once. */
+  quiet: boolean;
+  quiet_from: string;
+  quiet_to: string;
+  /** Discord only: "@here" or "<@&role>", for the problems. */
+  mention: string;
 }
 
 export interface SettingsChange {
@@ -61,6 +103,7 @@ export interface SettingsChange {
   keys?: Record<string, string>;
   folders?: Record<string, string[]>;
   notifications?: Record<string, string>;
+  notify_prefs?: Record<string, Partial<NotifyPref>>;
 }
 
 const state = $state<{ data: SettingsData | null }>({ data: null });
@@ -108,7 +151,23 @@ export interface NotificationTest {
   error: string | null;
 }
 
-/** Send a test to a target: discord, jellyfin, plex, webhook or script. */
+export interface TelegramChats {
+  chats: { id: string; title: string }[];
+  /** not_set, "HTTP 401", a network error. */
+  error: string | null;
+}
+
+/** The chats that wrote to a Telegram bot: of the token typed, else of the
+ * one saved. */
+export function telegramChats(token?: string): Promise<TelegramChats> {
+  return api<TelegramChats>("/api/settings/telegram-chats", {
+    method: "POST",
+    body: { token: token || undefined },
+  });
+}
+
+/** Send a test to a target (discord, ntfy, gotify, telegram, email, apprise,
+ * jellyfin, plex, webhook or script). */
 export function testNotification(target: string): Promise<NotificationTest> {
   return api<NotificationTest>("/api/settings/test-notification", {
     method: "POST",
