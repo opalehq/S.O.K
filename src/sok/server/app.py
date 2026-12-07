@@ -88,8 +88,8 @@ def create_app(folder: Optional[Path] = None) -> FastAPI:
         app.state.jobs = Jobs()
         app.state.notifier = Notifier(app.state.settings, config, db=db)
         app.state.searcher.on_better = (
-            lambda media_type, names: app.state.notifier.better_version(
-                media_type, names, replaced=False
+            lambda media_type, names, posters: app.state.notifier.better_version(
+                media_type, names, replaced=False, posters=posters
             )
         )
         app.state.scans = Scans(

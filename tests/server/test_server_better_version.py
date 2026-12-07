@@ -374,7 +374,9 @@ def _told(client):
     """The better versions given to the notifier: (tab, names, replaced)."""
     told = []
     client.app.state.notifier.better_version = (
-        lambda media_type, names, replaced: told.append((media_type, names, replaced))
+        lambda media_type, names, replaced, posters=None: told.append(
+            (media_type, names, replaced)
+        )
     )
     return told
 
@@ -387,7 +389,7 @@ def test_a_better_version_that_still_waits_is_not_told_again(tmp_path, folders):
         (row,) = rows(client, "movies")
         assert row["copies_pending"] is True
         # Told once, when it starts to wait: a second comparison is quiet.
-        client.app.state.searcher.on_better = lambda m, n: told.append((m, n, False))
+        client.app.state.searcher.on_better = lambda m, n, p: told.append((m, n, False))
         client.app.state.searcher.refresh_copies()
         assert told == []
 

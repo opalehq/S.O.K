@@ -11,6 +11,7 @@
 """The events of the notifications, how each target chose to get them, the
 queue (quiet hours, hourly, daily summary) and what is told once."""
 
+import json
 import threading
 import time
 from datetime import datetime
@@ -80,6 +81,19 @@ def send(client, event):
 
 def flush(client):
     client.portal.call(client.app.state.notifier.flush)
+
+
+def lines(body):
+    """A Discord message as lines: the embed (title, description, fields),
+    or the text of a short one."""
+    if "embeds" in body:
+        embed = body["embeds"][0]
+        return [
+            embed["title"],
+            *embed["description"].splitlines(),
+            *[f"{f['name']}: {f['value']}" for f in embed["fields"]],
+        ]
+    return body["content"].splitlines()
 
 
 def wait_for(calls, count):
@@ -187,9 +201,7 @@ def test_quiet_hours_hold_all_but_the_problems(client, sent):
     flush(client)
     # Alone, it goes as itself.
     assert sent[2][0] == "discord.com"
-    assert sent[2][1]["content"].splitlines()[1] == (
-        "Library checked: 4 points to look at."
-    )
+    assert lines(sent[2][1]) == ["Library checked", "Points to look at: 4"]
     flush(client)
     assert len(sent) == 3
 
@@ -228,11 +240,12 @@ def test_the_hourly_summary_of_discord(client, sent):
     at(client, 11, 0)
     flush(client)
 
-    lines = sent[0][1]["content"].splitlines()
-    assert lines[1] == "This hour:"
-    assert lines[2:] == [
-        "• Files sorted automatically: 1",
-        "• Library checked: 4 points to look at.",
+    assert lines(sent[0][1]) == [
+        "This hour on S.O.K",
+        "Events: 2",
+        "• Files sorted automatically: 1 · Movies",
+        "• Library checked · Points to look at: 4",
+        "Sorted: 1",
     ]
 
 
@@ -243,18 +256,17 @@ def test_short_messages_and_the_mention(client, sent):
     send(client, NO_ROOM)
     send(client, {**RENAMED, "files": [{"from": "/d/a.mkv", "to": "/m/A.mkv"}]})
 
-    problem = sent[0][1]["content"]
-    assert problem.startswith("@here **S.O.K Server** · Movies\n")
-    assert len(problem.splitlines()) == 2
-    renamed = sent[2][1]["content"]
-    assert "@here" not in renamed
-    assert renamed.splitlines()[1:] == ["Files sorted automatically: 1"]
+    assert sent[0][1] == {
+        "content": "@here **Automatic sorting blocked** · Not enough room on"
+        " /data/movies."
+    }
+    assert sent[2][1] == {"content": "**Files sorted automatically: 1** · Movies"}
 
 
 def test_the_links_need_the_address_of_the_server(client, sent):
     at(client, 12)
     send(client, CHECKED)
-    assert "http" not in sent[0][1]["content"]
+    assert "http" not in json.dumps(sent[0][1])
 
     answer = client.patch(
         "/api/settings", json={"settings": {"public_url": "https://sok.example/"}}
@@ -262,7 +274,8 @@ def test_the_links_need_the_address_of_the_server(client, sent):
     assert answer.json()["settings"]["public_url"] == "https://sok.example"
     send(client, CHECKED)
 
-    assert sent[1][1]["content"].splitlines()[-1] == "https://sok.example/library"
+    assert lines(sent[1][1])[2] == "[See the points](https://sok.example/library)"
+    assert sent[1][1]["embeds"][0]["url"] == "https://sok.example/library"
     wrong = client.patch("/api/settings", json={"settings": {"public_url": "sok"}})
     assert wrong.status_code == 422
 
@@ -285,11 +298,16 @@ def test_the_seedbox_is_told_once_per_problem(client, sent):
 
     # Only Discord: the webhook did not choose the seedbox.
     assert [host for host, _ in sent] == ["discord.com", "discord.com"]
-    assert [body["content"].splitlines()[1] for _, body in sent] == [
-        "Seedbox box.example: stopped (unreachable). S.O.K tries again and"
-        " tells you when it is back.",
-        "Seedbox box.example: back after 25 min.",
+    assert [lines(body)[:2] for _, body in sent] == [
+        [
+            "Seedbox stopped",
+            "Nothing answers at box.example. S.O.K tries again and tells you"
+            " when it is back.",
+        ],
+        ["Seedbox back", "box.example answers again after 25 min."],
     ]
+    # A problem is in the color of caution, the rest in the accent.
+    assert [body["embeds"][0]["color"] for _, body in sent] == [0xFFB86C, 0xFB6048]
 
 
 def test_an_item_without_room_is_told_once(client, sent):
@@ -306,11 +324,13 @@ def test_an_item_without_room_is_told_once(client, sent):
     wait_for(sent, 1)
     time.sleep(0.1)
 
-    contents = [body["content"] for host, body in sent if host == "discord.com"]
-    assert len(contents) == 1
-    assert contents[0].splitlines()[1] == (
-        "Seedbox: no room for Dune (10.0 GB needed, 2.0 GB free)."
-    )
+    assert len(sent) == 1
+    assert lines(sent[0][1]) == [
+        "Seedbox: not enough room",
+        "Dune waits for room on the server.",
+        "Needed: 10.0 GB",
+        "Free: 2.0 GB",
+    ]
 
 
 async def _run_pass(notifier, last):
@@ -326,7 +346,7 @@ def test_a_low_disk_is_told_once(client, sent):
     client.portal.call(notifier.check_disks)
 
     assert len(sent) == 1
-    assert sent[0][1]["content"].splitlines()[1].startswith("Disk almost full: ")
+    assert lines(sent[0][1])[0] == "Disk almost full"
     client.patch("/api/settings", json={"settings": {"low_disk_gb": 0}})
     client.portal.call(notifier.check_disks)
     assert len(sent) == 1
@@ -336,28 +356,37 @@ def test_a_better_version_found_in_a_thread(client, sent):
     at(client, 12)
     on_better = client.app.state.searcher.on_better
 
-    thread = threading.Thread(target=on_better, args=("movies", ["Dune (2021)"]))
+    poster = "https://image.tmdb.org/t/p/w500/dune.jpg"
+    thread = threading.Thread(
+        target=on_better, args=("movies", ["Dune (2021)"], [poster])
+    )
     thread.start()
     thread.join()
     wait_for(sent, 1)
 
-    assert sent[0][1]["content"].splitlines()[1:] == [
-        "Better versions waiting for your choice: 1",
+    assert lines(sent[0][1]) == [
+        "Better versions to choose: 1",
+        "They wait for Replace in Movies.",
         "• Dune (2021)",
     ]
+    assert sent[0][1]["embeds"][0]["thumbnail"] == {"url": poster}
 
 
 def test_the_end_of_a_library_check(client, sent):
     at(client, 12)
-    findings = [SimpleNamespace(kind=k) for k in ("duplicate", "duplicate", "flac")]
+    kinds = ("duplicate", "suspect_flac", "duplicate")
+    findings = [SimpleNamespace(kind=k) for k in kinds]
     report = SimpleNamespace(findings=findings)
 
     client.portal.call(_checked, client.app.state.notifier, report)
     wait_for(sent, 1)
 
-    assert sent[0][1]["content"].splitlines()[1] == (
-        "Library checked: 3 points to look at."
-    )
+    assert lines(sent[0][1]) == [
+        "Library checked",
+        "Points to look at: 3",
+        "Duplicates: 2",
+        "Suspect FLAC: 1",
+    ]
 
 
 async def _checked(notifier, report):

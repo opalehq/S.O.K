@@ -161,7 +161,18 @@ NOTIFY_EVENTS = (
     "better_version",
     "low_disk",
 )
-NOTIFY_TARGETS = ("discord", "jellyfin", "plex", "webhook", "script")
+NOTIFY_TARGETS = (
+    "discord",
+    "ntfy",
+    "gotify",
+    "telegram",
+    "email",
+    "apprise",
+    "jellyfin",
+    "plex",
+    "webhook",
+    "script",
+)
 # Jellyfin and Plex refresh their libraries after a rename: nothing else.
 REFRESH_TARGETS = ("jellyfin", "plex")
 NOTIFY_DETAILS = ("long", "short")
@@ -197,8 +208,39 @@ NOTIFY_FIELDS = {
     "jellyfin_key": True,
     "plex_url": False,
     "plex_token": True,
+    # ntfy: its server (https://ntfy.sh when empty), a topic, an optional
+    # token, and the priority of the problems (high or urgent).
+    "ntfy_url": False,
+    "ntfy_topic": False,
+    "ntfy_token": True,
+    "ntfy_priority": False,
+    "gotify_url": False,
+    "gotify_token": True,
+    # Telegram: the token of a bot, and the chat it writes to.
+    "telegram_token": True,
+    "telegram_chat": False,
+    # E-mail: an SMTP server, its security (ssl, starttls or none), a login
+    # and who sends and gets the mails.
+    "smtp_host": False,
+    "smtp_port": False,
+    "smtp_security": False,
+    "smtp_user": False,
+    "smtp_password": True,
+    "smtp_from": False,
+    "smtp_to": False,
+    # Apprise: an address of any service it knows (pover://, matrix://…).
+    "apprise_url": True,
 }
-NOTIFY_URLS = ("discord_url", "webhook_url", "jellyfin_url", "plex_url")
+NOTIFY_URLS = (
+    "discord_url",
+    "webhook_url",
+    "jellyfin_url",
+    "plex_url",
+    "ntfy_url",
+    "gotify_url",
+)
+SMTP_SECURITY = ("ssl", "starttls", "none")
+NTFY_PRIORITIES = ("high", "urgent")
 # The command run after each rename; only an environment variable sets it:
 # a command typed in a web page would run anything on the server.
 SCRIPT_VARIABLE = "SOK_AFTER_RENAME"
@@ -443,6 +485,33 @@ class Settings:
                 "set": "jellyfin_key" in values,
             },
             "plex": {"url": values.get("plex_url", ""), "set": "plex_token" in values},
+            "ntfy": {
+                "url": values.get("ntfy_url", ""),
+                "topic": values.get("ntfy_topic", ""),
+                "priority": values.get("ntfy_priority", "high"),
+                "token_set": "ntfy_token" in values,
+                "set": "ntfy_topic" in values,
+            },
+            "gotify": {
+                "url": values.get("gotify_url", ""),
+                "set": "gotify_url" in values and "gotify_token" in values,
+            },
+            "telegram": {
+                "chat": values.get("telegram_chat", ""),
+                "token_set": "telegram_token" in values,
+                "set": "telegram_token" in values and "telegram_chat" in values,
+            },
+            "email": {
+                "host": values.get("smtp_host", ""),
+                "port": values.get("smtp_port", ""),
+                "security": values.get("smtp_security", "ssl"),
+                "user": values.get("smtp_user", ""),
+                "from": values.get("smtp_from", ""),
+                "to": values.get("smtp_to", ""),
+                "password_set": "smtp_password" in values,
+                "set": "smtp_host" in values and "smtp_to" in values,
+            },
+            "apprise": {"set": "apprise_url" in values},
             "script": bool(os.environ.get(SCRIPT_VARIABLE, "").strip()),
         }
 
@@ -521,6 +590,18 @@ class Settings:
                 and not value.lower().startswith(("http://", "https://"))
             ):
                 raise InvalidSetting("invalid_url", key)
+            if value and not (
+                (key != "smtp_port" or (value.isdigit() and 0 < int(value) < 65536))
+                and (key != "smtp_security" or value in SMTP_SECURITY)
+                and (key != "ntfy_priority" or value in NTFY_PRIORITIES)
+                and (key not in ("smtp_from", "smtp_to") or "@" in value)
+                and (
+                    key != "telegram_chat"
+                    or re.fullmatch(r"-?\d+|@\w{4,}", value) is not None
+                )
+                and (key != "apprise_url" or "://" in value)
+            ):
+                raise InvalidSetting("invalid_value", key)
 
     def _check_values(self, values: Dict[str, Any]) -> None:
         """Raises InvalidSetting for an unknown setting or a wrong value."""
