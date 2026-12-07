@@ -103,7 +103,8 @@ pull it without logging in.
 | `server/api/renames.py`                       | The routes of the renames and of the history                                                |
 | `server/api/web.py`                           | Serves the built interface (`web/dist`)                                                     |
 | `server/watcher.py`, `server/api/watch.py`    | `Watcher`: the automatic sorting of the source folders; `GET /api/watch`                    |
-| `server/notify.py`                            | `Notifier`: the events to Discord, Jellyfin, Plex, a webhook and a script; the queue        |
+| `server/notify.py`                            | `Notifier`: the events to each target (Discord, ntfy, Gotify, Telegram, e-mail, Apprise, Jellyfin, Plex, a webhook, a script); the queue |
+| `server/notify_render.py`                     | What a notification says (`message()`), and how each service shows it                       |
 | `server/library.py`, `server/api/library.py`  | `Library`: the check of the library, its last report, its fixes, the night work; its routes |
 | `server/seedbox.py`                           | `Fetcher`: one pass that fetches the finished files of a seedbox; `check_connection()`      |
 
@@ -132,6 +133,7 @@ JSON under `/api`. FastAPI's own `/docs` page is turned off.
 | `GET /api/settings/disks`              | Yes   | The disks of the folders and the average size of the movies waiting (see [Analyses](#analyses))                                  |
 | `GET /api/settings/browse?path=`       | Yes   | The subfolders of a folder of the server, for the folder browser (`404` `unreadable_folder`)                                     |
 | `POST /api/settings/test-key`          | Yes   | `{service, key?, secret?}`: whether a key works (see [Testing a key](#testing-a-key))                                            |
+| `POST /api/settings/telegram-chats`    | Yes   | `{token}`: the chats that wrote to the Telegram bot (see [Notifications](#notifications)); answers `{"chats", "error"}` |
 | `POST /api/settings/test-notification` | Yes   | `{target}`: sends a test (see [Notifications](#notifications)); answers `{"ok", "error"}`                                        |
 | `POST /api/scans`                      | Yes   | Starts an analysis (`202`, `{"id"}`); `409` with `already_running`, `rename_running` or `no_sources`                             |
 | `GET /api/scans/current`               | Yes   | The last analysis, the counts of the rows and the files to check (see [Analyses](#analyses))                                     |
@@ -502,7 +504,7 @@ interface at each change and sends the `/api` requests to the server.
 | `keys`            | Each service (`service`, `name`, `media_type`, `url` to get a key) and its keys: `{"key", "set", "locked"}`, never the value                                                                                                                                                                                                                                                   |
 | `folders`         | `sources`, and the destination folders of `movies`, `tv`, `music`, `books`, `games`, in order; `comics`, the folder of the comics and manga of the Books tab (empty: with the books; checked with the books)                                                                                                                                                                                                                                                                                  |
 | `link_checks`     | In `link` mode, one check per source and destination: `ok`, `problem`, `tested`                                                                                                                                                                                                                                                                                                |
-| `notifications`   | `discord`, `webhook`: `{"set"}`; `jellyfin`, `plex`: `{"url", "set"}`; `script`: whether `SOK_AFTER_RENAME` is set (see [Notifications](#notifications))                                                                                                                                                                                                                       |
+| `notifications`   | `discord`, `webhook`, `apprise`: `{"set"}`; `jellyfin`, `plex`, `gotify`: `{"url", "set"}`; `ntfy`: `{"url", "topic", "priority", "token_set", "set"}`; `telegram`: `{"chat", "token_set", "set"}`; `email`: `{"host", "port", "security", "user", "from", "to", "password_set", "set"}`; `script`: whether `SOK_AFTER_RENAME` is set (see [Notifications](#notifications)) |
 | `notify_prefs`    | How each target is told: `events`, `media`, `detail`, `delivery`, `daily_at`, `quiet`, `quiet_from`, `quiet_to`, `mention` (see [Notifications](#notifications))                                                                                                                                                                                                               |
 | `mkvmerge`        | Whether `mkvmerge` is installed (`mkvmerge_path()`), for `convert_to_mkv`                                                                                                                                                                                                                                                                                                      |
 | `mkvpropedit`     | Whether `mkvpropedit` is installed (`mkvpropedit_path()`), for `fill_track_languages` and the MKV videos of `write_metadata`                                                                                                                                                                                                                                                   |
@@ -1303,7 +1305,12 @@ settings (`NOTIFY_EVENTS`):
 
 | Target   | Settings (`notifications` of `PATCH /api/settings`) | Sends                                                                           |
 | -------- | --------------------------------------------------- | ------------------------------------------------------------------------------- |
-| Discord  | `discord_url` (a webhook of a channel)              | A message in the language of the settings: the tab, the count, 10 names at most |
+| Discord  | `discord_url` (a webhook of a channel)              | An embed: title, sentence, fields, 10 names at most, poster, link; its color is the accent, or the caution of a problem |
+| ntfy     | `ntfy_url` (empty: `https://ntfy.sh`), `ntfy_topic`, `ntfy_token` (optional), `ntfy_priority` (`high` or `urgent`, for the problems) | `POST` of a JSON publication: title, message, priority, tag, `click`, the poster as `attach`, a `view` button to S.O.K |
+| Gotify   | `gotify_url`, `gotify_token` (of an application)    | `POST /message` with `X-Gotify-Key`: Markdown, priority 8 for a problem (else 5), `click` and `bigImageUrl` |
+| Telegram | `telegram_token` (a bot), `telegram_chat`           | `sendPhoto` (the poster, the text as caption) or `sendMessage`, in HTML, the link as a button; refused, the text alone |
+| E-mail   | `smtp_host`, `smtp_port` (empty: 465, 587 or 25), `smtp_security` (`ssl`, `starttls`, `none`), `smtp_user`, `smtp_password`, `smtp_from`, `smtp_to` (commas between several) | An HTML page (color band, posters, fields, names, button) and its text, through `smtplib` |
+| Apprise  | `apprise_url` (any address Apprise knows: `pover://`, `matrix://`…) | The title and a Markdown body, a warning for a problem, the poster attached |
 | Jellyfin | `jellyfin_url`, `jellyfin_key` (an API key)         | `POST /Library/Refresh` with `X-Emby-Token`                                     |
 | Plex     | `plex_url`, `plex_token`                            | `GET /library/sections/all/refresh` with `X-Plex-Token`                         |
 | Webhook  | `webhook_url`                                       | `POST` of the event as JSON                                                     |
@@ -1321,9 +1328,12 @@ settings (`NOTIFY_EVENTS`):
 "needed", "free", "margin"}` (`Notifier.problem()`) to Discord, the webhook
   and the script only: Jellyfin and Plex have nothing to refresh.
 - **Where they are kept**: the `options` table (`notify_<field>`). The URL of
-  Discord and of the webhook, the key of Jellyfin and the token of Plex are
-  secrets: `GET /api/settings` only says whether they are set. An empty value
-  removes a field; an address loses its last `/`.
+  Discord, of the webhook and of Apprise, the key of Jellyfin, the tokens of
+  Plex, ntfy, Gotify and Telegram and the SMTP password are secrets: `GET
+/api/settings` only says whether they are set (`NOTIFY_FIELDS`). An empty
+  value removes a field; an address loses its last `/`. A wrong port,
+  security, priority, e-mail address, Telegram chat or Apprise address
+  answers `422` `invalid_value`.
 - **The script** is never set from the interface: a command typed in a web page
   would run anything on the server. `SOK_AFTER_RENAME` is split like a shell
   command line (`shlex`) but run without a shell, with `SOK_EVENT`,
@@ -1336,6 +1346,21 @@ settings (`NOTIFY_EVENTS`):
 "error": null}`, or the error: `not_set`, `HTTP 401`, a network error, the
   exit code of the script. An unknown target is `422` `unknown_target`.
 - The requests have 15 seconds (`aiohttp`).
+- **What a message says** (`notify_render.py`): `message()` turns an event
+  into a `Message` in the language of the settings (`notify_*` keys): a
+  title, a sentence, fields, names, the posters (`posters` of the event:
+  those of the rows renamed, or of the better versions) and the link
+  (`url`). Each service then shows it (`discord()`, `ntfy()`, `gotify()`,
+  `telegram()`, `email()`, `apprise_body()`). A target on `short` gets one
+  line: the title and the sentence. The links only open S.O.K: no button
+  acts on the server from outside. The webhook and the script get the
+  event itself.
+- **Apprise** (the `server` extra) is imported only when an Apprise target
+  sends. The e-mail uses `smtplib`; both run in a thread.
+- **Finding the chat of Telegram**: `POST /api/settings/telegram-chats` with
+  `{token}` (empty: the saved one) reads the last updates of the bot
+  (`getUpdates`) and answers `{"chats": [{"id", "title"}], "error"}`, newest
+  first: write once to the bot, then pick the chat.
 - **The other events** (`date`, `media_type`, `auto` and `renamed` are always
   there):
   - `seedbox_problem`: `host`, `error` (a code of the seedbox), `detail`,

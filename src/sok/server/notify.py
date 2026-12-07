@@ -23,7 +23,12 @@ The events, each in a box of the settings (NOTIFY_EVENTS):
 
 Each target set in the settings gets the events it chose:
 
-- Discord: a message to a webhook of a channel;
+- Discord: an embed (color, fields, poster, link) through a webhook;
+- ntfy and Gotify: a notification of the phone, with its poster and link;
+- Telegram: a message of a bot, a photo with its caption, the link as a
+  button;
+- e-mail: an HTML page and its text, through an SMTP server;
+- Apprise: a title and a Markdown body to any service it knows;
 - Jellyfin and Plex: a refresh of their libraries, after a rename only;
 - a webhook: the event as JSON, for Home Assistant, n8n…;
 - a script: the command of SOK_AFTER_RENAME, run without a shell, with the
@@ -38,7 +43,8 @@ waited goes as one "summary" event ({"period", "events"}), or as itself
 when it is alone and not a daily summary.
 
 With the address of the server (public_url), each event carries "url": the
-page of S.O.K Server it is about.
+page of S.O.K Server it is about. What a message says, and how each
+service shows it, is in notify_render.py.
 
 A target that fails is logged and does not stop the others, nor the rename.
 """
@@ -48,13 +54,17 @@ import json
 import logging
 import os
 import shlex
+import smtplib
+import ssl
 import time
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
+from email.message import EmailMessage
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 import aiohttp
 
+from sok.server import notify_render as render
 from sok.config.config_manager import ConfigManager
 from sok.server.db import Database
 from sok.server.disks import disks
@@ -103,33 +113,84 @@ SCRIPT_TIMEOUT = 300
 TICK = 60
 DISK_EVERY = 3600
 
-# The names a message lists at most.
-MAX_LISTED = 10
+# The public server of ntfy, the Bot API of Telegram, the ports of SMTP.
+NTFY_SERVER = "https://ntfy.sh"
+TELEGRAM_API = "https://api.telegram.org"
+SMTP_PORTS = {"ssl": 465, "starttls": 587, "none": 25}
 
 # What the notifier remembers between two starts, in the options table.
 LOW_DISK_OPTION = "notify_state_low_disk"
 SEEDBOX_OPTION = "notify_state_seedbox"
 
-# The names of the tabs, as the interface gives them (key, English).
-TAB_NAMES = {
-    "movies": ("movies", "Movies"),
-    "tv": ("tv_shows", "TV Shows"),
-    "music": ("music", "Music"),
-    "books": ("books", "Books"),
-    "games": ("games", "Games"),
-}
-
 # (method, url, headers, json) → HTTP status.
 Request = Callable[[str, str, Dict[str, str], Optional[Any]], Awaitable[int]]
+# url → (HTTP status, JSON answer).
+GetJson = Callable[[str], Awaitable[Tuple[int, Dict[str, Any]]]]
 
 
 class NotifyError(Exception):
     """A target that did not take the notification: why, in a few words."""
 
 
-def _gigabytes(size: int) -> str:
-    """ "42.5 GB": a size for a message."""
-    return f"{size / 1000**3:.1f} GB"
+@dataclass
+class Mail:
+    """An e-mail to send through an SMTP server."""
+
+    host: str
+    port: int
+    security: str
+    user: str
+    password: str
+    sender: str
+    receivers: List[str]
+    subject: str
+    text: str
+    page: str
+
+
+def send_mail(mail: Mail) -> None:
+    """Send an e-mail (blocks: run it in a thread)."""
+    letter = EmailMessage()
+    letter["Subject"] = mail.subject
+    letter["From"] = mail.sender
+    letter["To"] = ", ".join(mail.receivers)
+    letter.set_content(mail.text)
+    letter.add_alternative(mail.page, subtype="html")
+    context = ssl.create_default_context()
+    smtp: smtplib.SMTP
+    if mail.security == "ssl":
+        smtp = smtplib.SMTP_SSL(mail.host, mail.port, timeout=TIMEOUT, context=context)
+    else:
+        smtp = smtplib.SMTP(mail.host, mail.port, timeout=TIMEOUT)
+    with smtp:
+        if mail.security == "starttls":
+            smtp.starttls(context=context)
+        if mail.user:
+            smtp.login(mail.user, mail.password)
+        smtp.send_message(letter)
+
+
+def apprise_notify(
+    url: str, title: str, body: str, problem: bool, poster: Optional[str]
+) -> bool:
+    """Send through Apprise (blocks: run it in a thread); whether it went."""
+    import apprise
+
+    sender = apprise.Apprise()
+    if not sender.add(url):
+        raise NotifyError("Apprise does not know this address")
+    attach = apprise.AppriseAttachment(poster) if poster else None
+    return bool(
+        sender.notify(
+            title=title,
+            body=body,
+            body_format=apprise.NotifyFormat.MARKDOWN,
+            notify_type=apprise.NotifyType.WARNING
+            if problem
+            else apprise.NotifyType.INFO,
+            attach=attach,
+        )
+    )
 
 
 def _local_now() -> datetime:
@@ -163,6 +224,17 @@ async def http_request(
             return answer.status
 
 
+async def http_get_json(url: str) -> Tuple[int, Dict[str, Any]]:
+    """GET a JSON answer; (status, JSON, {} when it is not)."""
+    timeout = aiohttp.ClientTimeout(total=TIMEOUT)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with session.get(url) as answer:
+            try:
+                return answer.status, await answer.json(content_type=None)
+            except (ValueError, aiohttp.ContentTypeError):
+                return answer.status, {}
+
+
 class Notifier:
     """Send the events to the targets of the settings, at once or later."""
 
@@ -174,6 +246,9 @@ class Notifier:
         db: Optional[Database] = None,
         now: Callable[[], datetime] = _local_now,
         clock: Callable[[], float] = time.monotonic,
+        mail: Callable[[Mail], None] = send_mail,
+        apprise: Callable[..., bool] = apprise_notify,
+        get_json: GetJson = http_get_json,
     ) -> None:
         self._settings = settings
         self._config = config
@@ -181,6 +256,9 @@ class Notifier:
         self._db = db
         self._now = now
         self._clock = clock
+        self._mail = mail
+        self._apprise = apprise
+        self._get_json = get_json
         self._disks_at: Optional[float] = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         # The notifications on their way: a task needs a reference.
@@ -377,7 +455,13 @@ class Notifier:
             }
         )
 
-    def better_version(self, media_type: str, names: List[str], replaced: bool) -> None:
+    def better_version(
+        self,
+        media_type: str,
+        names: List[str],
+        replaced: bool,
+        posters: Optional[List[str]] = None,
+    ) -> None:
         """Better versions that wait for Replace (Searcher.on_better), or
         that a rename replaced on its own; one event per tab."""
         if names:
@@ -387,6 +471,7 @@ class Notifier:
                     "media_type": media_type,
                     "replaced": replaced,
                     "names": names,
+                    "posters": [p for p in posters or [] if p][: render.MAX_POSTERS],
                 }
             )
 
@@ -542,6 +627,16 @@ class Notifier:
         targets = []
         if "discord_url" in values:
             targets.append("discord")
+        if "ntfy_topic" in values:
+            targets.append("ntfy")
+        if "gotify_url" in values and "gotify_token" in values:
+            targets.append("gotify")
+        if "telegram_token" in values and "telegram_chat" in values:
+            targets.append("telegram")
+        if "smtp_host" in values and "smtp_to" in values:
+            targets.append("email")
+        if "apprise_url" in values:
+            targets.append("apprise")
         if "jellyfin_url" in values and "jellyfin_key" in values:
             targets.append("jellyfin")
         if "plex_url" in values and "plex_token" in values:
@@ -558,6 +653,10 @@ class Notifier:
         try:
             if target == "script":
                 await self._run_script(event)
+            elif target == "email":
+                await self._send_mail(event, pref)
+            elif target == "apprise":
+                await self._send_apprise(event, pref)
             else:
                 await self._post(target, event, pref)
         except Exception as exc:  # noqa: BLE001 - a target must not stop others
@@ -566,35 +665,159 @@ class Notifier:
             return reason[:300]
         return None
 
+    def message(self, event: Dict[str, Any]) -> render.Message:
+        """What an event says, in the language of the settings."""
+        texts = self._config.load_language()
+
+        def t(key: str, english: str, **values: Any) -> str:
+            return (texts.get(key) or english).format(**values)
+
+        return render.message(event, t)
+
     async def _post(
         self, target: str, event: Dict[str, Any], pref: Dict[str, Any]
     ) -> None:
         values = self._settings.notify_values()
-        call: Tuple[str, str, Dict[str, str], Optional[Any]]
+        short = pref["detail"] == "short"
+        calls: List[Tuple[str, str, Dict[str, str], Optional[Any]]] = []
         if target == "discord":
-            text = self._message(event, short=pref["detail"] == "short")
-            if pref["mention"] and event["event"] in PROBLEMS:
-                text = f"{pref['mention']} {text}"
-            call = ("POST", values["discord_url"], {}, {"content": text})
+            body = render.discord(self.message(event), short, pref["mention"])
+            calls.append(("POST", values["discord_url"], {}, body))
+        elif target == "ntfy":
+            server = values.get("ntfy_url") or NTFY_SERVER
+            headers = (
+                {"Authorization": f"Bearer {values['ntfy_token']}"}
+                if "ntfy_token" in values
+                else {}
+            )
+            body = render.ntfy(
+                self.message(event),
+                short,
+                values["ntfy_topic"],
+                values.get("ntfy_priority", "high"),
+            )
+            calls.append(("POST", server, headers, body))
+        elif target == "gotify":
+            calls.append(
+                (
+                    "POST",
+                    f"{values['gotify_url']}/message",
+                    {"X-Gotify-Key": values["gotify_token"]},
+                    render.gotify(self.message(event), short),
+                )
+            )
+        elif target == "telegram":
+            msg = self.message(event)
+            base = f"{TELEGRAM_API}/bot{values['telegram_token']}"
+            method, body = render.telegram(msg, short, values["telegram_chat"])
+            calls.append(("POST", f"{base}/{method}", {}, body))
+            # Telegram refuses a photo it cannot fetch, or a button to an
+            # address it does not take (localhost): then the text alone.
+            if method != "sendMessage" or "reply_markup" in body:
+                _, plain = render.telegram(
+                    render.Message(
+                        msg.title, msg.text, msg.fields, msg.names, msg.more
+                    ),
+                    short,
+                    values["telegram_chat"],
+                )
+                calls.append(("POST", f"{base}/sendMessage", {}, plain))
         elif target == "jellyfin":
-            call = (
-                "POST",
-                f"{values['jellyfin_url']}/Library/Refresh",
-                {"X-Emby-Token": values["jellyfin_key"]},
-                None,
+            calls.append(
+                (
+                    "POST",
+                    f"{values['jellyfin_url']}/Library/Refresh",
+                    {"X-Emby-Token": values["jellyfin_key"]},
+                    None,
+                )
             )
         elif target == "plex":
-            call = (
-                "GET",
-                f"{values['plex_url']}/library/sections/all/refresh",
-                {"X-Plex-Token": values["plex_token"]},
-                None,
+            calls.append(
+                (
+                    "GET",
+                    f"{values['plex_url']}/library/sections/all/refresh",
+                    {"X-Plex-Token": values["plex_token"]},
+                    None,
+                )
             )
         else:
-            call = ("POST", values["webhook_url"], {}, event)
-        status = await self._request(*call)
-        if status >= 400:
+            calls.append(("POST", values["webhook_url"], {}, event))
+        status = 0
+        for call in calls:
+            status = await self._request(*call)
+            if status < 400:
+                return
+        raise NotifyError(f"HTTP {status}")
+
+    async def _send_mail(self, event: Dict[str, Any], pref: Dict[str, Any]) -> None:
+        values = self._settings.notify_values()
+        subject, text, page = render.email(
+            self.message(event), pref["detail"] == "short"
+        )
+        security = values.get("smtp_security", "ssl")
+        port = int(values.get("smtp_port") or SMTP_PORTS[security])
+        receivers = [a.strip() for a in values["smtp_to"].split(",") if a.strip()]
+        await asyncio.to_thread(
+            self._mail,
+            Mail(
+                host=values["smtp_host"],
+                port=port,
+                security=security,
+                user=values.get("smtp_user", ""),
+                password=values.get("smtp_password", ""),
+                sender=values.get("smtp_from")
+                or values.get("smtp_user")
+                or receivers[0],
+                receivers=receivers,
+                subject=subject,
+                text=text,
+                page=page,
+            ),
+        )
+
+    async def _send_apprise(self, event: Dict[str, Any], pref: Dict[str, Any]) -> None:
+        msg = self.message(event)
+        title, body = render.apprise_body(msg, pref["detail"] == "short")
+        poster = msg.posters[0] if msg.posters and pref["detail"] != "short" else None
+        sent = await asyncio.to_thread(
+            self._apprise,
+            self._settings.notify_values()["apprise_url"],
+            title,
+            body,
+            msg.problem,
+            poster,
+        )
+        if not sent:
+            raise NotifyError("Apprise could not send it")
+
+    async def telegram_chats(self, token: Optional[str] = None) -> List[Dict[str, str]]:
+        """The chats that wrote to the bot lately, newest first: {"id",
+        "title"}; the token typed, else the saved one.
+
+        Raises:
+            NotifyError: no token, or Telegram refused it.
+        """
+        token = token or self._settings.notify_values().get("telegram_token")
+        if not token:
+            raise NotifyError("not_set")
+        status, answer = await self._get_json(f"{TELEGRAM_API}/bot{token}/getUpdates")
+        if status >= 400 or not answer.get("ok"):
             raise NotifyError(f"HTTP {status}")
+        chats: Dict[str, str] = {}
+        for update in reversed(answer.get("result", [])):
+            for key in ("message", "channel_post", "my_chat_member"):
+                chat = (update.get(key) or {}).get("chat")
+                if chat and str(chat["id"]) not in chats:
+                    chats[str(chat["id"])] = (
+                        chat.get("title")
+                        or " ".join(
+                            filter(
+                                None, [chat.get("first_name"), chat.get("last_name")]
+                            )
+                        )
+                        or chat.get("username", "")
+                    )
+        return [{"id": chat_id, "title": title} for chat_id, title in chats.items()]
 
     async def _run_script(self, event: Dict[str, Any]) -> None:
         command = shlex.split(os.environ.get(SCRIPT_VARIABLE, ""))
@@ -625,171 +848,3 @@ class Notifier:
                 f"exit code {process.returncode}"
                 + (f": {detail[-1]}" if detail else "")
             )
-
-    # ------------------------------------------------------------ Messages
-
-    def _message(self, event: Dict[str, Any], short: bool = False) -> str:
-        """The Discord message, in the language of the settings: a head
-        line, then the details unless short."""
-        lines = self._lines(event)
-        if event.get("url") and not short:
-            lines.append(event["url"])
-        return "\n".join(lines[:2] if short else lines)
-
-    def _lines(self, event: Dict[str, Any]) -> List[str]:
-        texts = self._config.load_language()
-
-        def t(key: str, english: str, **values: Any) -> str:
-            return (texts.get(key) or english).format(**values)
-
-        code = event["event"]
-        if code == "test":
-            return [t("notify_test", "S.O.K Server: the notifications work.")]
-        media_type = event.get("media_type")
-        key, english = TAB_NAMES.get(media_type or "", ("", media_type or ""))
-        head = "**S.O.K Server**" + (
-            f" · {t(key, english) if key else english}" if media_type else ""
-        )
-        if code == "summary":
-            lines = [
-                head,
-                t(
-                    {
-                        "day": "notify_summary_day",
-                        "hour": "notify_summary_hour",
-                    }.get(event["period"], "notify_summary_quiet"),
-                    {
-                        "day": "Today:",
-                        "hour": "This hour:",
-                    }.get(event["period"], "While you were away:"),
-                ),
-            ]
-            for inner in event["events"][:MAX_LISTED]:
-                lines.append("• " + self._lines(inner)[1])
-            if len(event["events"]) > MAX_LISTED:
-                lines.append(
-                    t(
-                        "notify_more",
-                        "…and {n} more",
-                        n=len(event["events"]) - MAX_LISTED,
-                    )
-                )
-            return lines
-        if code == "not_enough_space":
-            return [
-                head,
-                t(
-                    "notify_not_enough_space",
-                    "Not sorted: not enough room on {folder}"
-                    " ({needed} needed + {margin} kept free, {free} free).",
-                    folder=event["destination"],
-                    needed=_gigabytes(int(event["needed"])),
-                    margin=_gigabytes(int(event["margin"])),
-                    free=_gigabytes(int(event["free"])),
-                ),
-            ]
-        if code == "seedbox_problem":
-            return [
-                head,
-                t(
-                    "notify_seedbox_problem",
-                    "Seedbox {host}: stopped ({error}). S.O.K tries again and"
-                    " tells you when it is back.",
-                    host=event["host"],
-                    error=event["error"],
-                ),
-            ]
-        if code == "seedbox_back":
-            return [
-                head,
-                t(
-                    "notify_seedbox_back",
-                    "Seedbox {host}: back after {n} min.",
-                    host=event["host"],
-                    n=event["down_minutes"],
-                ),
-            ]
-        if code == "seedbox_no_room":
-            return [
-                head,
-                t(
-                    "notify_seedbox_no_room",
-                    "Seedbox: no room for {name} ({left} needed, {free} free).",
-                    name=event["name"],
-                    left=_gigabytes(int(event["left"])),
-                    free=_gigabytes(int(event["free"])),
-                ),
-            ]
-        if code == "library_checked":
-            return [
-                head,
-                t(
-                    "notify_library_checked",
-                    "Library checked: {n} points to look at.",
-                    n=event["points"],
-                ),
-            ]
-        if code == "better_version":
-            names = event["names"]
-            lines = [
-                head,
-                t(
-                    "notify_better_replaced",
-                    "Better versions replaced: {n}",
-                    n=len(names),
-                )
-                if event["replaced"]
-                else t(
-                    "notify_better_waits",
-                    "Better versions waiting for your choice: {n}",
-                    n=len(names),
-                ),
-            ]
-            lines += [f"• {name}" for name in names[:MAX_LISTED]]
-            if len(names) > MAX_LISTED:
-                lines.append(
-                    t("notify_more", "…and {n} more", n=len(names) - MAX_LISTED)
-                )
-            return lines
-        if code == "low_disk":
-            return [
-                head,
-                t(
-                    "notify_low_disk",
-                    "Disk almost full: {free} free on {path}, under {threshold}.",
-                    free=_gigabytes(int(event["free"])),
-                    path=event["path"],
-                    threshold=_gigabytes(int(event["threshold"])),
-                ),
-            ]
-        lines = [
-            head,
-            t(
-                "notify_auto_renamed",
-                "Files sorted automatically: {n}",
-                n=event["renamed"],
-            )
-            if event.get("auto")
-            else t("notify_renamed", "Files renamed: {n}", n=event["renamed"]),
-        ]
-        names = [Path(f["to"]).name for f in event.get("files", [])]
-        lines += [f"• {name}" for name in names[:MAX_LISTED]]
-        if len(names) > MAX_LISTED:
-            lines.append(t("notify_more", "…and {n} more", n=len(names) - MAX_LISTED))
-        if event.get("languages_failed"):
-            lines.append(
-                t(
-                    "notify_languages_failed",
-                    "Track languages not written: {n}",
-                    n=event["languages_failed"],
-                )
-            )
-        if event.get("metadata_failed"):
-            lines.append(
-                t(
-                    "notify_metadata_failed",
-                    "Information not written: {n}",
-                    n=event["metadata_failed"],
-                )
-            )
-        return lines

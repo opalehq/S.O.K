@@ -236,7 +236,7 @@ class Searcher:
         self.on_copies: Optional[Callable[[], None]] = None
         # Called with a tab and the names of its rows that start to wait for
         # Replace (the notifications, server/notify.py).
-        self.on_better: Optional[Callable[[str, List[str]], None]] = None
+        self.on_better: Optional[Callable[[str, List[str], List[str]], None]] = None
 
     @property
     def _language(self) -> str:
@@ -783,11 +783,11 @@ class Searcher:
             rows = conn.execute(
                 f"SELECT * FROM rows WHERE id IN ({marks})", row_ids
             ).fetchall()
-            waiting: Dict[str, List[str]] = {}
+            waiting: Dict[str, List[Any]] = {}
             for row in rows:
                 waits = copies.pending(row, auto)
                 if waits and not row["copies_pending"]:
-                    waiting.setdefault(row["media_type"], []).append(_row_name(row))
+                    waiting.setdefault(row["media_type"], []).append(row)
                 freed = release and bool(row["copies_pending"]) and not waits
                 conn.execute(
                     "UPDATE rows SET copies_pending = ?,"
@@ -795,8 +795,12 @@ class Searcher:
                     (int(waits), int(freed), row["id"]),
                 )
         if self.on_better is not None:
-            for media_type, names in waiting.items():
-                self.on_better(media_type, names)
+            for media_type, found in waiting.items():
+                self.on_better(
+                    media_type,
+                    [_row_name(row) for row in found],
+                    [p for p in (poster_of(row) for row in found) if p],
+                )
 
     # ------------------------------------------------- Existing series folder
 

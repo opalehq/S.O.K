@@ -422,25 +422,31 @@ class Renamer:
                         {"from": str(m["from"]), "to": str(m["to"])}
                         for m in result["moved"]
                     ],
+                    "posters": result.get("covers", []),
                 }
             )
             moved = {str(m["from"]) for m in result["moved"]}
             self._notifier.better_version(
                 media_type,
-                [name for name, files in replaced if moved & set(files)],
+                [name for name, _, files in replaced if moved & set(files)],
                 replaced=True,
+                posters=[p for _, p, files in replaced if p and moved & set(files)],
             )
 
     def _replaced_on_their_own(
         self, media_type: str, plans: List[Tuple[Any, Any, str, List[Path]]]
-    ) -> List[Tuple[str, List[str]]]:
+    ) -> List[Tuple[str, Optional[str], List[str]]]:
         """The rows whose better version replaces a copy without the user's
         answer (auto_replace): their name and files, for the notifications."""
         if media_type not in self._searcher.copy_types():
             return []
         auto = self._searcher.auto_replace()
         return [
-            (str(row["title"] or Path(files[0]).name), [str(f) for f in files])
+            (
+                str(row["title"] or Path(files[0]).name),
+                poster_of(row),
+                [str(f) for f in files],
+            )
             for row, item, _, files in plans
             if item is not None
             and files
