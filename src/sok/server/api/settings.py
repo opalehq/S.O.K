@@ -35,7 +35,6 @@ from sok.server.disks import disks
 from sok.server.settings import (
     MEDIA_TYPES,
     PREFERRED_API_SETTINGS,
-    SOURCES,
     InvalidSetting,
     Settings,
     UnreadableFolder,
@@ -143,7 +142,7 @@ def read_disks(request: Request) -> dict:
     folders = settings(request).folders()
     ordered = [path for media_type in MEDIA_TYPES for path in folders[media_type]]
     return {
-        "disks": disks(ordered + folders[SOURCES]),
+        "disks": disks(ordered + settings(request).sources()),
         "movie_size": request.app.state.scans.movie_size(),
     }
 

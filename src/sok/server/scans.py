@@ -54,7 +54,7 @@ from sok.server.events import EventBus
 from sok.server.history import unchanged
 from sok.server.jobs import SCAN, Busy, Jobs
 from sok.server.search import Searcher, SearchStopped, poster_of, search_error
-from sok.server.settings import MEDIA_TYPES, SOURCES, Settings
+from sok.server.settings import MEDIA_TYPES, Settings
 from sok.server.tracks import VIDEO_TYPES, TrackCache
 
 logger = logging.getLogger(__name__)
@@ -220,7 +220,7 @@ class Scans:
             self._jobs.check(SCAN)
         except Busy as exc:
             raise ScanError(exc.code) from exc
-        sources = self._settings.folders()["sources"]
+        sources = self._settings.sources()
         if not sources:
             raise ScanError("no_sources")
         with self._db.transaction() as conn:
@@ -472,13 +472,15 @@ class Scans:
         """Each source folder: the files of it waiting, and whether it is
         there."""
         result = []
-        for folder in self._settings.folders()[SOURCES]:
+        arrival = self._settings.seedbox_arrival()
+        for folder in self._settings.sources():
             prefix = folder.rstrip("/") + "/"
             result.append(
                 {
                     "path": folder,
                     "files": sum(1 for path in files if path.startswith(prefix)),
                     "missing": not Path(folder).is_dir(),
+                    "seedbox": folder == arrival,
                 }
             )
         return result

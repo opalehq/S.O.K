@@ -156,6 +156,11 @@ JSON under `/api`. FastAPI's own `/docs` page is turned off.
 | `POST /api/library/fix`                | Yes   | `{ids, keep?}`: fixes findings as one operation of the history; answers `{fixed, left, operation}`                               |
 | `POST /api/library/leave`              | Yes   | `{id, left?}`: leaves a finding as it is, or shows it again (`left: false`)                                                      |
 | `POST /api/library/choose`             | Yes   | `{id, candidate?}`: which series or album an `unidentified` finding is, looked up at once                                        |
+| `GET /api/seedbox`                     | Yes   | The seedbox: `settings` (no password, no key) and `status` (see [Seedbox](#seedbox))                                             |
+| `PATCH /api/seedbox`                   | Yes   | `{fields}`: changes its settings; a secret given empty is removed, one left out is kept; answers like `GET`                      |
+| `POST /api/seedbox/test`               | Yes   | `{fields}`: connects with them over the saved ones, without saving; answers `{ok, error, remote_count, to_fetch, free}`          |
+| `POST /api/seedbox/pass`               | Yes   | A pass now (`202`); `409` with `seedbox_off` or `already_running`                                                                |
+| `POST /api/seedbox/trust-key`          | Yes   | Trusts the next key of the seedbox, after `host_key_changed`                                                                     |
 
 The interface starts with `GET /api/session`: no account → the first launch
 assistant; an account and no session → the login page; a session on a server
@@ -811,7 +816,8 @@ change of a rename a `rename` event with `GET /api/renames/current`, and every
 check of the automatic sorting a `watch` event with `GET /api/watch`, and every
 change of a library check a `library` event (its status: `GET /api/library`
 without the report), and the reading of new FLAC `flac` events (see
-[A copy the library has](#a-copy-the-library-has)). A listener
+[A copy the library has](#a-copy-the-library-has)), and each change of the
+seedbox a `seedbox` event with its status (see [Seedbox](#seedbox)). A listener
 that reads too slowly loses its oldest events (100 are kept).
 
 ## Renames
@@ -1192,8 +1198,10 @@ from the `library` events; the demo answers the same routes from
 ## Seedbox
 
 `server/seedbox.py` fetches the finished downloads of a seedbox into an arrival
-folder, which is a source like the others. This first part is the engine only:
-the settings, the routes, the timer and the screens come next.
+folder. `Settings.sources()` adds that folder to the source folders while the
+seedbox is on: the analyses, the automatic sorting, the link checks and the
+disks read it like the others, and the summary of an analysis marks it
+(`"seedbox": true`). It is never written in the `folders` table.
 
 - `Seedbox` holds the place: `protocol` (`sftp`, `ftps`, `ftp`), `host`,
   `port` (22 or 21 when empty), `username`, `password` or `key` (a private key
@@ -1204,17 +1212,23 @@ the settings, the routes, the timer and the screens come next.
   thread; FTPS (`FTP_TLS`) checks the certificate like a browser and protects
   the data channel (`PROT P`).
 - `Fetcher.run_pass()` lists the remote folder with its subfolders. A file is
-  taken when its size and date are the same as at the pass before, and it was
-  not fetched yet: a file seen for the first time, or still growing, waits for
-  the next pass. Hidden files and the partial files of a download client
-  (`.part`, `.!qb`…) are never taken.
-- A file is written as `<name>.part` under the same subfolders, then renamed
-  once complete. The analysis skips `.part` files (an unknown extension). After
-  a cut, the next pass appends to the `.part` from its size (`REST` in FTP,
-  `seek` in SFTP). A name already taken in the arrival gets ` (2)`.
-- Before each file, the room left on the disk of the arrival, less the margin
-  kept free, must hold what is left to fetch; else the file waits and the pass
-  reports it in `no_room`.
+  stable when its size and date are the same as at the pass before: a file
+  seen for the first time, or still growing, waits for the next pass. Hidden
+  files and the partial files of a download client (`.part`, `.!qb`…) are
+  never taken.
+- Files arrive by item: a file at the top of the remote folder, or a top
+  folder (an album, a season) with all its files. An item waits while one of
+  its files is not stable. Its files are fetched into the hidden folder
+  `.sok-incoming` of the arrival (`STAGING`), each as `<name>.part` then under
+  its name; once all are there, they move into the arrival under the same
+  subfolders. The analysis and the automatic sorting skip hidden folders, so
+  they never see half an album. After a cut, the next pass appends to the
+  `.part` from its size (`REST` in FTP, `seek` in SFTP). A name already taken
+  in the arrival gets ` (2)`.
+- Before each file, the room left on the disk of the arrival, less
+  `free_space_margin_gb`, must hold what is left to fetch; else the item waits,
+  its finished files staying in `.sok-incoming`, and the pass reports the file
+  in `no_room`.
 - `Throttle` keeps the rate: the callback of each chunk returns the seconds to
   wait. It may also raise `SeedboxError("cut")`: `Fetcher.stop()` uses it, and
   the `.part` keeps whole chunks only.
@@ -1227,6 +1241,25 @@ the settings, the routes, the timer and the screens come next.
   `host_key_changed`, `no_folder`, `certificate`, `arrival`, `cut`.
   `check_connection()` (the Test key) connects and counts the files without
   fetching.
+
+The settings are one JSON object in `options` (`seedbox`): `enabled`,
+`protocol`, `host`, `port`, `username`, `auth` (`password`, or `key` in SFTP),
+`password`, `key`, `key_type`, `remote_folder`, `arrival`, `rate_mb` and
+`minutes` (5 by default, apart from `auto_sort_minutes`). The password and the
+key are encrypted with the key of the server (`ConfigManager.fernet`, `ENC:`
+like the API keys) and never sent back: `Settings.seedbox()` says
+`password_set`, `key_set` and the `key_type` read when the key was saved. A key
+with a passphrase is refused (`invalid_key`). Saving creates the arrival
+folder. A new protocol, host or port forgets the kept host key.
+
+`SeedboxRunner` is a task of the server beside the jobs: every `minutes` it
+runs a pass, never holding the slot of the analyses and renames. What it
+fetches waits in the arrival until the automatic sorting finds it, or the next
+analysis by hand. Its `status()` (`GET /api/seedbox` and the events `seedbox`,
+once a second during a transfer) gives the transfer running with its speed,
+the last pass (`fetched`, `waiting`, `no_room`, `error`, what is left to
+fetch), the next pass and the files fetched today. The host key kept in
+`options` is JSON, like every value there: `Settings.values()` reads them all.
 
 `tests/server/test_seedbox.py` runs real small servers on `127.0.0.1`: an
 asyncssh SFTP server with a password and an ed25519 key, and pyftpdlib for FTP
