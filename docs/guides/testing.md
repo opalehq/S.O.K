@@ -111,8 +111,12 @@ that the test does not need:
 
 From source, `get_config_manager()` reads and writes `data/config.json` in the
 repository: the settings of the app you run, with your formats, folders and
-keys. A test that uses it gives a result that depends on them. Replace it in the
-module under test with a small object:
+keys. So `tests/conftest.py` sets `SOK_CONFIG_DIR` to an empty temporary folder
+for the whole run (unless you set it yourself): the tests start from the
+default settings, as in CI, and never write to your `data/` folder. The run
+still shares one settings file, so a test that depends on a setting should not
+rely on what an earlier test saved. Replace the settings in the module under
+test with a small object:
 
 ```python
 class FakeConfig:
