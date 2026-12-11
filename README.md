@@ -355,8 +355,8 @@ database, translations and building the Windows, macOS and Linux packages.
 - Videos converted to 10-bit or AV1
 - AVI files converted to MKV
 - Music: a better version in the same format too (a higher bit rate)
-- S.O.K Server and [Fret](https://github.com/opalehq/fret): a delivery sorted
-  as soon as it arrives
+- S.O.K Server: a [Fret](https://github.com/opalehq/fret) delivery sorted as
+  soon as it arrives
 - A suspect FLAC marked on the History page
 
 **🔭 Later**
