@@ -8,9 +8,36 @@
 # See LICENSE for license information
 #
 # ===----------------------------------------------------------------------=== #
+import os
+import shutil
+import tempfile
+
 import pytest
 
 from sok.core import history
+
+_config_dir = None
+
+
+def pytest_configure(config):
+    """Point the settings to an empty folder for the whole run.
+
+    From source, the settings, their key and the rename history live in the
+    repository's data/ folder: the ones of the app you run. Read in a test,
+    your choices (a link instead of a move, your formats) change its result,
+    and a test that saves a setting writes to your file. Set before any test
+    module is imported, so a setting read at import time is covered too.
+    """
+    global _config_dir
+    if "SOK_CONFIG_DIR" not in os.environ:
+        _config_dir = tempfile.mkdtemp(prefix="sok-tests-")
+        os.environ["SOK_CONFIG_DIR"] = _config_dir
+
+
+def pytest_unconfigure(config):
+    if _config_dir is not None:
+        os.environ.pop("SOK_CONFIG_DIR", None)
+        shutil.rmtree(_config_dir, ignore_errors=True)
 
 
 @pytest.fixture
