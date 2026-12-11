@@ -289,9 +289,10 @@ emptied.
 **The trash.** `.sok-trash/<date>/` in the destination folder of the file,
 on the same disk: going there is a rename, and the file keeps its place
 inside it (`.sok-trash/2026-12-02/Old/heat.1995.mkv`). The check leaves it
-out (hidden folder). `purge_trash()` deletes the days older than the delay
-of the settings (30 days by default); the history marks the files deleted
-(`Move.purged`), which undoing can no longer put back.
+out (hidden folder). `purge_trash()` deletes the days older than the retention
+period of the settings (`library_trash_days`, 30 days by default); the
+history marks the files deleted (`Move.purged`), which undoing can no longer
+put back.
 
 **Choices.** `remember_choice()` keeps what the user picked for an
 `unidentified` finding at once, with no "Fix": it moves no file. The next

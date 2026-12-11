@@ -90,13 +90,13 @@ Built in code with PySide6; no Qt Designer file is loaded at run time.
 One class per service, all derived from `BaseAPI` (`base_api.py`), which holds
 the HTTP session and the error handling:
 
-| Folder    | Services                              |
-| --------- | ------------------------------------- |
-| `video/`  | TMDB, TVDB, OMDb (`imdb_api.py`)      |
-| `music/`  | Last.fm, Spotify, Deezer, MusicBrainz |
-| `books/`  | Google Books, Open Library            |
-| `games/`  | IGDB, RAWG                            |
-| `images/` | Fanart.tv                             |
+| Folder    | Services                                        |
+| --------- | ----------------------------------------------- |
+| `video/`  | TMDB, TVDB, OMDb (`imdb_api.py`)                |
+| `music/`  | Last.fm, Spotify, Deezer, MusicBrainz           |
+| `books/`  | Google Books, Open Library, AniList, Comic Vine |
+| `games/`  | IGDB, RAWG                                      |
+| `images/` | Fanart.tv                                       |
 
 ### Media, file operations and configuration
 

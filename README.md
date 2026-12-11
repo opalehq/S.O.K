@@ -27,9 +27,9 @@ Are you tired of folders named `New_Folder(2)`, files like
 `breaking.bad.s01e01.720p.mkv`, or albums scattered across a dozen folders?
 
 **S.O.K** (Storage Organisation Kit) was born from a simple need: to end
-digital chaos. It identifies your movies, TV shows, music, books and video
-games with specialized online databases, then renames and moves them into a
-clean library that Plex, Jellyfin and Kodi understand.
+digital chaos. It identifies your movies, TV shows, music, books, comics and
+video games with specialized online databases, then renames and moves them
+into a clean library that Plex, Jellyfin and Kodi understand.
 
 It doesn't just move files: it understands what they are, and shows you a
 preview of every new name before anything moves. Use it as an app on your
@@ -47,11 +47,11 @@ or a home server.
     <th width="50%">Windows &amp; Linux</th>
   </tr>
   <tr>
-    <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/home-mac-dark.png"><img src="docs/assets/screenshots/home-mac-light.png" alt="Home page on macOS, with a drop sorted by type"></picture></td>
-    <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/home-linux-dark.png"><img src="docs/assets/screenshots/home-linux-light.png" alt="Home page on Windows and Linux, with a drop sorted by type"></picture></td>
+    <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/home-mac-dark.png"><img src="docs/assets/screenshots/home-mac-light.png" alt="Home page on macOS: a drop sorted by type, ready to sort in one go, and the library at a glance"></picture></td>
+    <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/home-linux-dark.png"><img src="docs/assets/screenshots/home-linux-light.png" alt="Home page on Windows and Linux: a drop sorted by type, ready to sort in one go, and the library at a glance"></picture></td>
   </tr>
   <tr>
-    <td colspan="2" align="center"><sub>Home page: drop anything, S.O.K sorts it by type</sub></td>
+    <td colspan="2" align="center"><sub>Home page: drop anything, S.O.K sorts it by type, then sort all of it in one go</sub></td>
   </tr>
   <tr>
     <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/tv-shows-mac-dark.png"><img src="docs/assets/screenshots/tv-shows-mac-light.png" alt="TV shows: the preview of the new names on macOS"></picture></td>
@@ -112,16 +112,27 @@ Rediscover your audio library.
   tracks, renamed with your music format:
   `Daft Punk - Discovery/01 - One More Time.mp3` by default.
 - **All the usual formats**: MP3, FLAC, M4A, OGG, Opus, WAV, AIFF, DSD…
+- **Tags and cover** (optional): the artist, album, title, numbers, year,
+  genre and cover of the album found are written into MP3, FLAC, M4A, OGG
+  and Opus tracks; the empty fields only, unless you ask for all of them.
+- **Suspect FLAC**: S.O.K reads the sound of each FLAC and flags the ones
+  likely made from an MP3, so they never replace a real one.
 - **Sources**: Deezer, MusicBrainz, Spotify and Last.fm.
 
 ### 📚 Books & Comics
 
 Your digital library, finally sorted.
 
-- **E-books and comics**: EPUB, MOBI, AZW3, PDF, FB2, CBZ, CBR and more.
-- **A whole folder at once**: each book gets its own match, sorted into
-  `Author/Author - Title (Year)/`.
-- **Sources**: Google Books and Open Library.
+- **E-books, comics and manga**: EPUB, MOBI, AZW3, PDF, FB2, CBZ, CBR, CB7
+  and more.
+- **Series, volume by volume**: the series and the number are read from the
+  file name or from the file itself, never guessed:
+  `Frank Herbert/Dune/02 - Dune Messiah.epub`, and for comics
+  `One Piece/One Piece - T05 - For Whom the Bell Tolls.cbz`. Comics can have
+  a folder of their own.
+- **Series written into the files** (optional): in the CBZ comics and the
+  EPUB books, for reading apps such as Komga and Kavita.
+- **Sources**: Google Books, Open Library, AniList and Comic Vine.
 
 ### 🎮 Video Games
 
@@ -137,7 +148,14 @@ For ROM and ISO collectors.
 ### 🎨 And everywhere
 
 - **Drop anything on the home page**: S.O.K sorts the files by type and opens
-  the right page.
+  the right page. The home page counts what is ready, and sorts all of it in
+  one go (⇧⌘R / Ctrl+Shift+R).
+- **A library check**: missing episodes, tracks and volumes, duplicates,
+  files that do not follow your names, empty folders. Nothing moves before
+  you say, and a removed file waits in a S.O.K trash on the same disk.
+- **A better version**: when your library already has a movie or an episode,
+  S.O.K compares the resolution, the codec and the source, and replaces it
+  only when the new file is surely better.
 - **Only sure matches are Ready**: the title and the year (or the author, the
   artist) must match. The others wait for you to pick.
 - **Undo**: every rename can be undone from the History page, all at once or
@@ -201,9 +219,16 @@ Before anything moves, it checks that the disks keep enough free room.
 
 Turn on the **automatic sorting** and it does it alone: every few minutes it
 looks at your download folders, waits for each download to finish, and
-renames what is Ready; the rest waits for you in the tables. After each
-rename it can post to **Discord**, refresh **Jellyfin** or **Plex**, call a
-**webhook**, or run a **script**.
+renames what is Ready; the rest waits for you in the tables. It can also
+**fetch your downloads from a seedbox** over SFTP, FTPS or FTP, check the
+library each week, and replace a movie or an episode with a surely better
+version.
+
+It tells you what happened through **Discord**, **ntfy**, **Gotify**,
+**Telegram**, **e-mail**, the services of **Apprise**, a **webhook** or a
+**script**, and refreshes **Jellyfin** or **Plex**. Each target picks its
+events, short or detailed messages, an hourly or daily summary, and quiet
+hours.
 
 Try it first in the [live demo](https://sok.opalehq.dev/demo): the
 real interface with an example library, in your browser, nothing to install.
@@ -234,8 +259,8 @@ and API keys in the settings. The image runs on Intel/AMD and ARM (`amd64`,
 > its own.
 
 The [user guide](https://sok.opalehq.dev/guide/server) explains the
-installation, the folders, the keys, the renaming, the automatic sorting and
-the notifications.
+installation, the folders, the keys, the renaming, the automatic sorting, the
+seedbox and the notifications.
 
 ---
 
@@ -310,27 +335,41 @@ database, translations and building the Windows, macOS and Linux packages.
 - S.O.K Server: new seasons join the series already in your library; videos
   converted to MKV, with their track languages and their information written
   in
+- A library check: missing episodes, tracks and volumes, duplicates, files
+  that do not follow your names, empty folders, suspect FLAC; nothing moves
+  before you say
+- Comics and manga (CBZ, CBR, CB7) with books, and book series read from the
+  files: one folder per series, volume by volume
+- Sort everything ready in one go from the home screen (⇧⌘R / Ctrl+Shift+R),
+  and your library at a glance
+- Music: tags and cover written into the files
+- A movie or an episode replaced with a better version
+- S.O.K Server: fetch downloads from a seedbox over SFTP, FTPS or FTP
+- S.O.K Server: notifications to ntfy, Gotify, Telegram, e-mail and the
+  services of Apprise, with summaries and quiet hours
 
 **➡️ Next**
-
-- A library check: missing episodes, tracks and volumes, duplicates, files
-  that do not follow your names, empty folders; nothing moves before you say
-- Comics and manga (CBZ, CBR) with books, and book series read from the
-  files: one folder per series, volume by volume
-- Sort everything ready in one go from the home screen (⌘R / Ctrl+R), and
-  your library at a glance
-- Music: tags and cover written into the files
-- S.O.K Server: fetch downloads from a seedbox over SFTP, FTP or FTPS
-- S.O.K Server: replace a movie or an episode with a better version
-- S.O.K Server: notifications to ntfy, Gotify, Telegram, e-mail and the
-  services of Apprise
-
-**🔭 Later**
 
 - A mobile app for S.O.K Server
 - Missing subtitles downloaded
 - Videos converted to 10-bit or AV1
 - AVI files converted to MKV
+- Music: a better version in the same format too (a higher bit rate)
+- S.O.K Server: a [Fret](https://github.com/opalehq/fret) delivery sorted as
+  soon as it arrives
+- A suspect FLAC marked on the History page
+
+**🔭 Later**
+
+- S.O.K Server: several seedboxes
+- Several destination folders for each type in the app, and for comics in
+  S.O.K Server
+- Emby and Kodi refreshed after a sort
+- Audiobooks (M4B, MP3 by chapter), sorted for Audiobookshelf
+- The extras of movies and TV shows (behind the scenes, deleted scenes,
+  trailers) put in the folders Plex and Jellyfin read
+- Lyrics of the tracks, synced (`.lrc`)
+- A command line: `sok sort ~/Downloads`
 
 ---
 

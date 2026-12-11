@@ -107,6 +107,8 @@ pull it without logging in.
 | `server/notify_render.py`                     | What a notification says (`message()`), and how each service shows it                       |
 | `server/library.py`, `server/api/library.py`  | `Library`: the check of the library, its last report, its fixes, the night work; its routes |
 | `server/seedbox.py`                           | `Fetcher`: one pass that fetches the finished files of a seedbox; `check_connection()`      |
+| `server/flac.py`                              | `FlacReader`: the fake FLAC check of the new tracks, in the background                      |
+| `server/tracks.py`                            | `TrackCache`: the audio and subtitle tracks of the videos read by an analysis; what a row says of them |
 
 `create_app()` opens the database when the application starts (its lifespan),
 creates the account from `SOK_USERNAME` and `SOK_PASSWORD` if needed, and puts
@@ -1357,9 +1359,10 @@ settings (`NOTIFY_EVENTS`):
   line it wrote on its error output. In Docker, the script is a file of a
   mounted volume, run by the user of `PUID`.
 - **Testing**: `POST /api/settings/test-notification` with a `target`
-  (`discord`, `jellyfin`, `plex`, `webhook`, `script`) answers `{"ok": true,
-"error": null}`, or the error: `not_set`, `HTTP 401`, a network error, the
-  exit code of the script. An unknown target is `422` `unknown_target`.
+  (`discord`, `ntfy`, `gotify`, `telegram`, `email`, `apprise`, `jellyfin`,
+  `plex`, `webhook`, `script`) answers `{"ok": true, "error": null}`, or the
+  error: `not_set`, `HTTP 401`, a network error, the exit code of the script.
+  An unknown target is `422` `unknown_target`.
 - The requests have 15 seconds (`aiohttp`).
 - **What a message says** (`notify_render.py`): `message()` turns an event
   into a `Message` in the language of the settings (`notify_*` keys): a
