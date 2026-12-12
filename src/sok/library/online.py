@@ -100,6 +100,9 @@ BOOK_SOURCES = ("google_books", "openlibrary")
 TVDB_ORDERS = ("default", "absolute")
 # The candidates an UNIDENTIFIED finding offers.
 CANDIDATES = 8
+# The releases of an artist read at most on Deezer, when its search by
+# artist and album finds nothing.
+DEEZER_ARTIST_RELEASES = 500
 # Requests sent at once to one service.
 PARALLEL = 6
 
@@ -303,16 +306,11 @@ class ServiceLookup:
         if source == "deezer":
             query = f'artist:"{artist}" album:"{album}"'
             data = await self._deezer("search/album", {"q": query, "limit": 50})
-            return [
-                {
-                    "id": str(result.get("id")),
-                    "title": result.get("title") or "",
-                    "artist": (result.get("artist") or {}).get("name") or "",
-                    "tracks": result.get("nb_tracks") or 0,
-                    "poster": result.get("cover_big") or result.get("cover") or None,
-                }
+            found = [
+                _deezer_album(result, (result.get("artist") or {}).get("name"))
                 for result in data.get("data", [])
             ]
+            return found or await self._deezer_artist_albums(artist, album)
         api = self.apis["musicbrainz"]
         query = f'release:"{_lucene(album)}" AND artist:"{_lucene(artist)}"'
         data = await api._make_request(
@@ -403,6 +401,48 @@ class ServiceLookup:
             raise failed
         return None
 
+    async def _deezer_artist_albums(
+        self, artist: str, album: str
+    ) -> List[Dict[str, Any]]:
+        """The releases of the artist's own list on Deezer whose title holds
+        the album searched.
+
+        Deezer's search by artist and album misses releases it knows (seen
+        2026-12: 16 of the 29 releases of one artist, singles mostly, even
+        with their exact title); the list of the artist holds them all. Only
+        an artist of that very name (accents and case aside) is read.
+        """
+        wanted_artist, wanted = normalize_title(artist), normalize_title(album)
+        if not wanted_artist or not wanted:
+            return []
+        answer = await self._deezer("search/artist", {"q": artist, "limit": 10})
+        artists = [
+            one
+            for one in answer.get("data", [])
+            if normalize_title(one.get("name") or "") == wanted_artist
+        ]
+        found: List[Dict[str, Any]] = []
+        for one in artists[:2]:
+            index = 0
+            while index < DEEZER_ARTIST_RELEASES:
+                page = await self._deezer(
+                    f"artist/{one['id']}/albums", {"limit": 100, "index": index}
+                )
+                for result in page.get("data", []):
+                    title = result.get("title") or ""
+                    if wanted in normalize_title(title) or _core(title) == _core(album):
+                        found.append(_deezer_album(result, one.get("name")))
+                if not page.get("next"):
+                    break
+                index += 100
+        found = found[:CANDIDATES]
+        # The list does not give the number of tracks, that the editions
+        # are told apart by.
+        for release in found:
+            details = await self._deezer(f"album/{release['id']}", {})
+            release["tracks"] = details.get("nb_tracks") or 0
+        return found
+
     async def _deezer(self, endpoint: str, params: Dict[str, Any]) -> Dict[str, Any]:
         """A Deezer request, with its errors told apart: Deezer answers a
         used quota and a failed connection with the same error type.
@@ -418,6 +458,17 @@ class ServiceLookup:
             if "request failed" in text:
                 raise APIConnectionError(str(exc), "deezer") from exc
             raise
+
+
+def _deezer_album(result: Dict[str, Any], artist: Optional[str]) -> Dict[str, Any]:
+    """An album of a Deezer answer: {id, title, artist, tracks, poster}."""
+    return {
+        "id": str(result.get("id")),
+        "title": result.get("title") or "",
+        "artist": artist or "",
+        "tracks": result.get("nb_tracks") or 0,
+        "poster": result.get("cover_big") or result.get("cover") or None,
+    }
 
 
 def _year(value: Any) -> Optional[int]:

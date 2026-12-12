@@ -210,7 +210,11 @@ its year. It is compared only when the service knows that artist and title,
 when every edition it knows (`Album (Deluxe)`, `Album [Remastered]`) has the
 same number of tracks, and when each track of the folder is on the album.
 Titles are compared without what an edition adds: `Digital Love` is
-`Digital Love (Remastered)`.
+`Digital Love (Remastered)`. Deezer's search by artist and album misses some
+releases it knows, singles mostly, even with their exact title: when it finds
+nothing, `ServiceLookup` reads the list of the artist of that very name
+(`artist/{id}/albums`, 500 releases at most), keeps the releases whose title
+holds the album, and asks their number of tracks (`album/{id}`).
 
 **What it is not sure of.** A series or album it cannot identify is an
 `unidentified` finding, for the user to pick, once:
