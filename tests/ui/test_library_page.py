@@ -159,6 +159,41 @@ def test_the_scene_of_a_suspect_album_and_a_suspect_copy(qtbot):
     scene.show_finding(dup, {}, 30)
 
 
+def test_the_scene_of_the_library_opens_no_window(qtbot):
+    """The scene is drawn again at each step of a check: none of its parts
+    may show as a window of its own, even for an instant (a white window
+    flashed on Windows at each FLAC read)."""
+    from PySide6.QtCore import QEvent, QObject
+    from PySide6.QtWidgets import QApplication, QWidget
+
+    from sok.ui.pages.library_page import LibraryScene
+
+    scene = LibraryScene()
+    qtbot.addWidget(scene)
+    scene.show()
+    windows = []
+
+    class Spy(QObject):
+        def eventFilter(self, obj, event):  # noqa: N802 - Qt API
+            if (
+                event.type() == QEvent.Type.Show
+                and isinstance(obj, QWidget)
+                and obj.isWindow()
+                and obj is not scene
+            ):
+                windows.append(type(obj).__name__)
+            return False
+
+    spy = Spy()
+    QApplication.instance().installEventFilter(spy)
+    try:
+        for done in range(3):
+            scene.show_library({"tracks": 10 + done}, [], "12 files", True)
+    finally:
+        QApplication.instance().removeEventFilter(spy)
+    assert windows == []
+
+
 def test_a_partial_check_says_why():
     report = {
         "roots": [{"path": "/gone", "available": False}],
