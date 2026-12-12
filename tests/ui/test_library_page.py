@@ -159,6 +159,82 @@ def test_the_scene_of_a_suspect_album_and_a_suspect_copy(qtbot):
     scene.show_finding(dup, {}, 30)
 
 
+@pytest.fixture
+def tv_store(tmp_path, rename_history):
+    office = tmp_path / "TV" / "The Office" / "Season 1"
+    office.mkdir(parents=True)
+    (office / "The Office S01E02.mkv").write_text("office")
+    settings = {"language": "en", "default_series_path": str(tmp_path / "TV")}
+    return LibraryStore(
+        tmp_path / "data", lambda: settings, services=Fake, history=rename_history
+    )
+
+
+def test_a_series_is_searched_by_hand_and_picked(qtbot, tv_store):
+    asyncio.run(tv_store.check(lambda **v: None))
+    page = LibraryPage(tv_store)
+    qtbot.addWidget(page)
+    (row,) = [r for r in page._rows if r.finding["kind"] == "unidentified"]
+    page._open(row.finding["id"])
+    scene = page._scene
+
+    # One field, filled with what S.O.K read.
+    (field,) = scene._fields
+    assert field.text() == "The Office"
+    field.setText("The Office UK")
+    with qtbot.waitSignal(scene.search):
+        field.returnPressed.emit()
+    qtbot.waitUntil(lambda: not scene.searching, timeout=5000)
+    finding = next(f for f in page._findings() if f["kind"] == "unidentified")
+    assert [c["id"] for c in finding["details"]["searched"]] == ["2996", "2316"]
+    # The words stay while the scene is drawn again.
+    assert scene._fields[0].text() == "The Office UK"
+
+    scene.choose.emit(finding["id"], 1, True)
+    qtbot.waitUntil(
+        lambda: all(f["kind"] != "unidentified" for f in page._findings()),
+        timeout=5000,
+    )
+    assert any(f["kind"] == "missing_episodes" for f in page._findings())
+
+
+def test_an_album_to_identify_has_two_fields(qtbot):
+    from sok.ui.pages.library_page import LibraryScene
+
+    scene = LibraryScene()
+    qtbot.addWidget(scene)
+    album = finding(
+        "unidentified",
+        media_type="music",
+        title="Air - Moon Safari (Live)",
+        folder="/music/Air - Moon Safari (Live)",
+        details={
+            "reason": "unknown",
+            "candidates": [],
+            "artist": "Air",
+            "album": "Moon Safari (Live)",
+            "searched": [
+                {"id": "1", "title": "Moon Safari", "artist": "Air", "tracks": 10}
+            ],
+        },
+    )
+    scene.show_finding(album, {}, 30)
+    assert [f.text() for f in scene._fields] == ["Air", "Moon Safari (Live)"]
+    scene._fields[0].setText(" ")
+    with qtbot.assertNotEmitted(scene.search):
+        scene._fields[1].returnPressed.emit()
+    # The result found by hand is picked as such.
+    from PySide6.QtCore import Qt
+
+    from sok.ui.pages.library_page import _Pick
+
+    scene.show()
+    result = [p for p in scene.findChildren(_Pick) if p.isVisible()][-1]
+    with qtbot.waitSignal(scene.choose) as picked:
+        qtbot.mouseClick(result, Qt.MouseButton.LeftButton)
+    assert picked.args == ["x", 0, True]
+
+
 def test_a_partial_check_says_why():
     report = {
         "roots": [{"path": "/gone", "available": False}],
