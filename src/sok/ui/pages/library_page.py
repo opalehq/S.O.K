@@ -42,6 +42,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QScrollArea,
     QSizePolicy,
     QStackedWidget,
@@ -104,6 +105,7 @@ from sok.ui.pages.library_texts import (
 from sok.ui.platform import file_manager_key, reveal_in_file_manager
 from sok.ui.responsive import SidePanel, fit_display, side_width
 from sok.ui.theme import Theme, ui_font
+from sok.ui.tokens import RADIUS
 from sok.ui.workers.library_worker import LibraryCheckWorker, LibraryTaskWorker
 
 MEDIA_ORDER = ("movies", "tv", "music", "books", "games")
@@ -817,13 +819,17 @@ class LibraryScene(QWidget):
 
     Signals:
         keep(str, int): The copy kept of a duplicate changed.
-        choose(str, object): A series or album was picked (index, or None).
+        choose(str, object, bool): A series or album was picked (index, or
+            None), among the results of a search by hand when True.
+        search(str, dict): Search by hand the series (title) or the album
+            (artist, album) of a point to identify.
         leave(str, bool): Leave a point as it is, or show it again.
         reveal(str): Show a path in the file manager.
     """
 
     keep = Signal(str, int)
-    choose = Signal(str, object)
+    choose = Signal(str, object, bool)
+    search = Signal(str, dict)
     leave = Signal(str, bool)
     reveal = Signal(str)
     light_changed = Signal()
@@ -858,6 +864,14 @@ class LibraryScene(QWidget):
         layout.addLayout(self._body)
         layout.addStretch()
         self._labels: List[Tuple[QLabel, str]] = []
+        self._fields: List[QLineEdit] = []
+        # The search by hand of a point to identify: its words (kept while
+        # the scene is drawn again), the point they are for, whether a search
+        # runs, and what the last one said.
+        self._words: Dict[str, str] = {}
+        self._words_for: Optional[str] = None
+        self.searching = False
+        self.search_note = ""
 
     # ------------------------------------------------------------ Light
 
@@ -902,6 +916,7 @@ class LibraryScene(QWidget):
                         child.hide()
                         child.deleteLater()
         self._labels = []
+        self._fields = []
 
     def _text(
         self,
@@ -951,11 +966,103 @@ class LibraryScene(QWidget):
                 f'font-family: "{Theme.MONO}";' if label.font().fixedPitch() else ""
             )
             label.setStyleSheet(f"color: {c[tone]}; background: transparent; {family}")
+        for field in self._fields:
+            field.setStyleSheet(
+                f"QLineEdit {{ background: {c['surface-raised']}; color: {c['ink']};"
+                f" border: 1px solid {c['line-strong']};"
+                f" border-radius: {RADIUS['key-sm']}px; padding: 0 12px; }}"
+                f" QLineEdit:focus {{ border-color: {c['accent']}; }}"
+            )
 
     def changeEvent(self, e):  # noqa: N802 - Qt API
         super().changeEvent(e)
         if e.type() in (e.Type.StyleChange, e.Type.PaletteChange):
             self._restyle()
+
+    def _candidate(
+        self, finding_id: str, candidate: Dict[str, Any], index: int, searched: bool
+    ) -> None:
+        """A series or an album edition to pick, from the check or a search."""
+        if candidate.get("tracks"):
+            sub = trn(
+                "web_library_tracks", candidate["tracks"], "{n} track", "{n} tracks"
+            )
+            if candidate.get("artist"):
+                sub += f" · {candidate['artist']}"
+        else:
+            sub = candidate.get("overview") or ""
+        pick = _Pick(
+            candidate_title(candidate),
+            sub,
+            mono=False,
+            poster=candidate.get("poster") or "",
+        )
+        pick.clicked.connect(lambda: self.choose.emit(finding_id, index, searched))
+        self._body.addWidget(pick)
+
+    def _search_form(self, f: Dict[str, Any]) -> None:
+        """The search by hand of a point to identify: the artist and the
+        album, or the title of the series, filled with what S.O.K read."""
+        details = f["details"]
+        music = f["media_type"] == "music"
+        if f["id"] != self._words_for:
+            self._words_for = f["id"]
+            self._words = {
+                "title": details.get("query") or f["title"],
+                "artist": details.get("artist") or "",
+                "album": details.get("album") or "",
+            }
+            self.search_note = ""
+        self._caption(tr("web_library_search_label", "Not in the list? Search"))
+        keys = ("artist", "album") if music else ("title",)
+        labels = {
+            "artist": tr("artist", "Artist"),
+            "album": tr("album", "Album"),
+            "title": tr("web_search_title", "Search a title"),
+        }
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        for key in keys:
+            # Parented at once, as the sheet: never a window of its own.
+            field = QLineEdit(self)
+            field.setFont(ui_font(14))
+            field.setMinimumHeight(38)
+            field.setText(self._words[key])
+            field.setPlaceholderText(labels[key])
+            field.setAccessibleName(labels[key])
+            field.textChanged.connect(
+                lambda text, k=key: self._words.__setitem__(k, text)
+            )
+            field.returnPressed.connect(lambda: self._search(f))
+            self._fields.append(field)
+            row.addWidget(field)
+        self._body.addLayout(row)
+        go = KeyButton(
+            tr("searching", "Searching...")
+            if self.searching
+            else tr("search", "Search"),
+            small=True,
+        )
+        go.setEnabled(not self.searching)
+        go.clicked.connect(lambda: self._search(f))
+        buttons = QHBoxLayout()
+        buttons.addWidget(go)
+        buttons.addStretch()
+        self._body.addSpacing(10)
+        self._body.addLayout(buttons)
+        if self.search_note:
+            self._text(self.search_note, "ink-muted", 13, top=8)
+        self._body.addSpacing(8)
+
+    def _search(self, f: Dict[str, Any]) -> None:
+        if self.searching:
+            return
+        if f["media_type"] == "music":
+            words = {"artist": self._words["artist"], "album": self._words["album"]}
+        else:
+            words = {"title": self._words["title"]}
+        if all(value.strip() for value in words.values()):
+            self.search.emit(f["id"], words)
 
     # ------------------------------------------------------------ Shows
 
@@ -1211,28 +1318,13 @@ class LibraryScene(QWidget):
                 else tr("web_library_which_series", "Which series?")
             )
             for index, candidate in enumerate(details.get("candidates") or []):
-                if candidate.get("tracks"):
-                    sub = trn(
-                        "web_library_tracks",
-                        candidate["tracks"],
-                        "{n} track",
-                        "{n} tracks",
-                    )
-                    if candidate.get("artist"):
-                        sub += f" · {candidate['artist']}"
-                else:
-                    sub = candidate.get("overview") or ""
-                pick = _Pick(
-                    candidate_title(candidate),
-                    sub,
-                    mono=False,
-                    poster=candidate.get("poster") or "",
-                )
-                pick.clicked.connect(lambda i=index: self.choose.emit(f["id"], i))
-                self._body.addWidget(pick)
+                self._candidate(f["id"], candidate, index, searched=False)
             none = _Pick(none_text(f), "", mono=False)
-            none.clicked.connect(lambda: self.choose.emit(f["id"], None))
+            none.clicked.connect(lambda: self.choose.emit(f["id"], None, False))
             self._body.addWidget(none)
+            self._search_form(f)
+            for index, candidate in enumerate(details.get("searched") or []):
+                self._candidate(f["id"], candidate, index, searched=True)
             self._say(
                 tr(
                     "web_library_ident_album_say",
@@ -1470,6 +1562,7 @@ class LibraryPage(QWidget):
         self._scene = LibraryScene()
         self._scene.keep.connect(self._set_keep)
         self._scene.choose.connect(self._choose_identity)
+        self._scene.search.connect(self._search_identity)
         self._scene.leave.connect(self._leave)
         self._scene.reveal.connect(reveal_in_file_manager)
         scene_scroll = QScrollArea()
@@ -1983,7 +2076,47 @@ class LibraryPage(QWidget):
             self._task_failed,
         )
 
-    def _choose_identity(self, finding_id: str, candidate: Optional[int]) -> None:
+    def _search_identity(self, finding_id: str, words: Dict[str, str]) -> None:
+        if self._tasks.is_running():
+            return
+
+        def ended(result: Any) -> None:
+            self._scene.searching = False
+            if result == "no_key":
+                note = tr(
+                    "web_library_search_no_key",
+                    "This search needs a key for the service (Settings).",
+                )
+            elif isinstance(result, str) and result != "done":
+                note = tr(
+                    "web_library_search_failed",
+                    "The service did not answer. Try again in a moment.",
+                )
+            else:
+                note = ""
+            self.refresh()
+            finding = next((f for f in self._findings() if f["id"] == finding_id), None)
+            if not note and finding and not finding["details"].get("searched"):
+                note = tr("web_library_search_none", "Nothing found. Try other words.")
+            self._scene.search_note = note
+            self._render()
+
+        def failed(error: str) -> None:
+            self._scene.searching = False
+            self._task_failed(error)
+
+        self._scene.searching = True
+        self._scene.search_note = ""
+        self._render()
+        self._tasks.run(
+            LibraryTaskWorker(lambda: self.store.search(finding_id, **words)),
+            ended,
+            failed,
+        )
+
+    def _choose_identity(
+        self, finding_id: str, candidate: Optional[int], searched: bool = False
+    ) -> None:
         if self._tasks.is_running():
             return
         finding = next((f for f in self._findings() if f["id"] == finding_id), None)
@@ -2005,7 +2138,9 @@ class LibraryPage(QWidget):
             self._render()
 
         self._tasks.run(
-            LibraryTaskWorker(lambda: self.store.choose(finding_id, candidate)),
+            LibraryTaskWorker(
+                lambda: self.store.choose(finding_id, candidate, searched)
+            ),
             ended,
             self._task_failed,
         )

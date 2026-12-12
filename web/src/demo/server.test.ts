@@ -128,4 +128,23 @@ describe("demo server", () => {
     );
     expect(chats).toEqual({ chats: [], error: null });
   });
+
+  it("finds by hand the album of a point to identify", async () => {
+    type Summary = import("../lib/library.svelte").LibrarySummary;
+    const findings = async () => (await call<Summary>("/api/library")).report!.findings;
+    const air = (await findings()).find((f) => f.id === "air")!;
+    expect(air.details.candidates).toEqual([]);
+
+    const answer = await call<Summary & { search: string }>("/api/library/search", "POST", {
+      id: "air",
+      artist: "Air",
+      album: "Moon Safari (Live)",
+    });
+
+    expect(answer.search).toBe("done");
+    const searched = answer.report!.findings.find((f) => f.id === "air")!.details.searched!;
+    expect(searched.map((c) => c.source)).toEqual(["deezer", "musicbrainz"]);
+    await call("/api/library/choose", "POST", { id: "air", candidate: 1, searched: true });
+    expect((await findings()).some((f) => f.id === "air")).toBe(false);
+  });
 });

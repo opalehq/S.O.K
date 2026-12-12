@@ -159,7 +159,8 @@ JSON under `/api`. FastAPI's own `/docs` page is turned off.
 | `POST /api/library/stop`               | Yes   | Stops the running check; the report before it stays (`409` `not_running`)                                                        |
 | `POST /api/library/fix`                | Yes   | `{ids, keep?}`: fixes findings as one operation of the history; answers `{fixed, left, operation}`                               |
 | `POST /api/library/leave`              | Yes   | `{id, left?}`: leaves a finding as it is, or shows it again (`left: false`)                                                      |
-| `POST /api/library/choose`             | Yes   | `{id, candidate?}`: which series or album an `unidentified` finding is, looked up at once                                        |
+| `POST /api/library/choose`             | Yes   | `{id, candidate?, searched?}`: which series or album an `unidentified` finding is, looked up at once                             |
+| `POST /api/library/search`             | Yes   | `{id, title?, artist?, album?}`: searches by hand the series or album of an `unidentified` finding (`details.searched`)          |
 | `GET /api/seedbox`                     | Yes   | The seedbox: `settings` (no password, no key) and `status` (see [Seedbox](#seedbox))                                             |
 | `PATCH /api/seedbox`                   | Yes   | `{fields}`: changes its settings; a secret given empty is removed, one left out is kept; answers like `GET`                      |
 | `POST /api/seedbox/test`               | Yes   | `{fields}`: connects with them over the saved ones, without saving; answers `{ok, error, remote_count, to_fetch, free}`          |
@@ -230,7 +231,7 @@ interface at each change and sends the `/api` requests to the server.
 | `src/lib/scan.svelte.ts`     | The summary of the analysis, kept live by `listen()` (`GET /api/events`); `startScan()`, `confirmType()`                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `src/lib/rows.ts`            | `loadRows()`, `changeRow()`, `searchRow()`, `posterUrl()`, `bigPosterUrl()`, `matchOf()`, `titleOf()`, and what the screens read from the names: `episodeCode()`, `episodeTitle()`, `seasonsOf()`, `trackOf()`, `formatOf()`, `platformOf()`                                                                                                                                                                                                                                                                                                                                   |
 | `src/lib/renames.svelte.ts`  | The last rename, kept live by the `rename` and `progress` events; `startRename()`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `src/lib/library.svelte.ts`  | The library check (`GET /api/library`), kept live by the `library` events; `startCheck()`, `stopCheck()`, `fixFindings()`, `leaveFinding()`, `chooseIdentity()` |
+| `src/lib/library.svelte.ts`  | The library check (`GET /api/library`), kept live by the `library` events; `startCheck()`, `stopCheck()`, `fixFindings()`, `leaveFinding()`, `chooseIdentity()`, `searchIdentity()` |
 | `src/lib/history.ts`         | `loadHistory()`, `undo()`, `loadProcessed()`, `forgetProcessed()`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `src/lib/settings.svelte.ts` | `loadSettings()`, `saveSettings(change)`, `testKey(service, key?, secret?)`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `src/lib/theme.svelte.ts`    | The theme of the browser (`dark`, the default, `light` or `system`, in `localStorage`; the old `orange` becomes `light`), set as `data-theme` on `<html>`; `startTheme()`, `chooseTheme()`                                                                                                                                                                                                                                                                                                                                                                                     |
@@ -1211,6 +1212,14 @@ too. Each count sends a `library` event.
   it lacks, or goes. `lookup` says whether the lookup happened: `done`, or
   `no_key`, `quota`, `offline`, `error` (the choice is kept all the same, and
   the next check uses it).
+- **Search by hand.** When the right one is not among the candidates,
+  `POST /api/library/search` searches with the user's words: `title` for a
+  series, `artist` and `album` for an album (`422` `empty_search` without
+  them). The results go to `details.searched` of the finding (8 at most, with
+  the shape of the candidates; `search_candidates()`), and `search` says
+  whether the search happened (`done`, `no_key`, `quota`, `offline`,
+  `error`). `POST /api/library/choose` with `searched: true` picks one of
+  them, by its index in `details.searched`.
 - **At night.** A task looks every minute (`TICK`), from 4:00 local time
   (`NIGHT_HOUR`), when the slot is free: with `library_weekly` on, it checks
   the library a week after the last check (never checked: the first night to
@@ -1223,7 +1232,8 @@ action (To the trash, Rename, Move, Delete, To pick, To identify, For info,
 Left) and filters by state. The scene shows the point open: the copy kept of
 a duplicate (to change), the new name or folder, what a series or album
 lacks, the candidates of an `unidentified` finding (a choice is compared at
-once), the folder removed; and the library (its counts, the next check)
+once) with a search by hand under them (artist and album, or the title of the
+series, filled with what S.O.K read), the folder removed; and the library (its counts, the next check)
 when nothing is open. "Fix" (⌘↩ or Ctrl↩) fixes the points ready at once,
 as one operation the History undoes; the History shows it as "N files fixed
 in the library", with its trash moves, its removed folders and the files

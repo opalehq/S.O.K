@@ -104,7 +104,7 @@ the same in the next check while the same files are concerned.
 | `missing_volumes`     | Volumes missing between the first and the last of a book series in one folder; `details.owned`, `details.missing`                                    |
 | `missing_episodes`    | Aired episodes a series lacks (online); `details.missing`, and `details.seasons` with what aired and what the library holds                          |
 | `missing_tracks`      | Tracks an album lacks (online); `details.missing`, `details.total`, `details.source` (`deezer` or `musicbrainz`)                                     |
-| `unidentified`        | A series or album the online check is not sure of; `details.reason`, `details.query`, `details.candidates` for the user to pick                      |
+| `unidentified`        | A series or album the online check is not sure of; `details.reason`, `details.query`, `details.candidates` for the user to pick, `details.searched`  |
 | `not_compared`        | Seasons no service numbers as the library does; `details.not_compared` (also set on a `missing_episodes` finding)                                    |
 | `suspect_flac`        | An album with lossless tracks likely made from a lossy file, one finding per album folder, for info: see [The fake FLAC check](#the-fake-flac-check) |
 
@@ -229,6 +229,15 @@ so it holds when the library moves to another disk, and it never expires.
 not asked again. `check_online()` only reads the choices; the screens write
 them. A folder name with a TMDB id (`{tmdb-2316}`) needs no choice.
 
+**Search by hand.** When the right series or edition is not among the
+candidates, `search_candidates()` searches with the user's words: the title
+of a series (TMDB), or the artist and the album (Deezer and MusicBrainz, their
+results taken in turn so that both show, each with its `source`). The results
+go to `details.searched`, with the shape of `details.candidates`, at most 8;
+a search refused by a service (`no_key`, `quota`, `offline`, `error`) keeps
+the results before it. `candidate_of(finding, index, searched)` gives the
+candidate picked from either list.
+
 **Cache.** The answers are kept in `library-cache.json` in the data folder
 (`LookupCache`): a series still airing is asked again after a day, an ended
 series or an album after 90 days, a search that found nothing after 7.
@@ -295,7 +304,7 @@ history marks the files deleted (`Move.purged`), which undoing can no longer
 put back.
 
 **Choices.** `remember_choice()` keeps what the user picked for an
-`unidentified` finding at once, with no "Fix": it moves no file. The next
+`unidentified` finding (a candidate, or a result of a search by hand) at once, with no "Fix": it moves no file. The next
 check uses it, and `check_item()` looks that one series or album up at once:
 the finding becomes what it lacks (or goes), without a whole new check. It
 needs the series and albums of the report: `to_dict(items=True)` keeps them,
@@ -444,8 +453,8 @@ empty), and the last check is kept whole in `library-report.json`, beside the
 history, with `library-choices.json` and `library-cache.json`. `check()` empties
 the old days of the trash (`library_trash_days`), reads the folders, then asks
 the services; a check stopped (`Stopped`, raised by its progress callback) or
-that failed keeps the report before it. `fix()`, `leave()` and `choose()` work
-on that report.
+that failed keeps the report before it. `fix()`, `leave()`, `search()` and
+`choose()` work on that report.
 
 The screen is `ui/pages/library_page.py` (the Library icon of the navigation),
 its words `ui/pages/library_texts.py` (the `web_library_*` keys of the server

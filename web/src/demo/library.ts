@@ -5,7 +5,7 @@
 
 import { ApiError } from "../lib/api";
 import type { Operation } from "../lib/history";
-import type { Finding, LibrarySummary, Running } from "../lib/library.svelte";
+import type { Candidate, Finding, LibrarySummary, Running } from "../lib/library.svelte";
 
 /** What the demo server lends to the library. */
 export interface DemoContext {
@@ -112,6 +112,20 @@ function startFindings(): Finding[] {
             poster: null,
           },
         ],
+      },
+    }),
+    finding({
+      id: "air",
+      kind: "unidentified",
+      media_type: "music",
+      title: "Air - Moon Safari (Live)",
+      folder: "/media/Music/Air - Moon Safari (Live)",
+      details: {
+        reason: "unknown",
+        query: "Air - Moon Safari (Live)",
+        candidates: [],
+        artist: "Air",
+        album: "Moon Safari (Live)",
       },
     }),
     finding({
@@ -308,11 +322,13 @@ export function createLibrary(context: DemoContext) {
     return { fixed: fixed.map((f) => f.id), left: {}, operation: operation.id };
   }
 
-  function choose(id: string, candidate: number | null): string {
+  function choose(id: string, candidate: number | null, searched = false): string {
     const found = findings.find((f) => f.id === id);
     if (!found) throw new ApiError(404, "unknown_finding");
     if (found.kind !== "unidentified") throw new ApiError(422, "not_unidentified");
-    const picked = candidate === null ? null : found.details.candidates?.[candidate];
+    const list = searched ? found.details.searched : found.details.candidates;
+    const picked = candidate === null ? null : list?.[candidate];
+    if (candidate !== null && !picked) throw new ApiError(422, "unknown_candidate");
     findings = findings.filter((f) => f !== found);
     if (picked && picked.year === 2005) {
       findings.push(
@@ -347,6 +363,59 @@ export function createLibrary(context: DemoContext) {
     return "done";
   }
 
+  /** What the services of the demo find for a search by hand. */
+  const CATALOG: Candidate[] = [
+    {
+      id: "2316",
+      name: "The Office",
+      year: 2005,
+      overview: "The everyday lives of office employees in Scranton, Pennsylvania.",
+      poster: "/7DJKHzAi83BmQrWLrYYOqcoKfhR.jpg",
+    },
+    {
+      id: "2996",
+      name: "The Office",
+      year: 2001,
+      overview: "A mockumentary about life at a paper company in Slough.",
+      poster: null,
+    },
+    {
+      id: "d-moon",
+      title: "Moon Safari",
+      artist: "Air",
+      tracks: 10,
+      source: "deezer",
+      poster: null,
+    },
+    {
+      id: "mb-moon-live",
+      title: "Moon Safari Live",
+      artist: "Air",
+      tracks: 12,
+      source: "musicbrainz",
+      poster: null,
+    },
+  ];
+
+  function search(id: string, words: Record<string, unknown>): string {
+    const found = findings.find((f) => f.id === id);
+    if (!found) throw new ApiError(404, "unknown_finding");
+    if (found.kind !== "unidentified") throw new ApiError(422, "not_unidentified");
+    const plain = (value: unknown) =>
+      String(value ?? "")
+        .trim()
+        .toLowerCase();
+    const music = found.media_type === "music";
+    const wanted = music ? plain(words.album).replace(/\s*\(.*\)$/, "") : plain(words.title);
+    if (!wanted || (music && !plain(words.artist))) throw new ApiError(422, "empty_search");
+    found.details.searched = CATALOG.filter((c) =>
+      music
+        ? c.tracks && plain(c.artist) === plain(words.artist) && plain(c.title).includes(wanted)
+        : !c.tracks && plain(c.name).includes(wanted),
+    );
+    return "done";
+  }
+
   /** The answer of a route of /api/library, or undefined for another route. */
   return function answer(method: string, path: string, body: Record<string, unknown>) {
     switch (`${method} ${path}`) {
@@ -369,8 +438,15 @@ export function createLibrary(context: DemoContext) {
         return summary();
       }
       case "POST /api/library/choose": {
-        const lookup = choose(String(body.id), (body.candidate as number | null) ?? null);
+        const lookup = choose(
+          String(body.id),
+          (body.candidate as number | null) ?? null,
+          body.searched === true,
+        );
         return { ...summary(), lookup };
+      }
+      case "POST /api/library/search": {
+        return { ...summary(), search: search(String(body.id), body) };
       }
     }
     return undefined;

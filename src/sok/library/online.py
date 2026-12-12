@@ -17,6 +17,11 @@ and adds to its report:
   the library holds at least one episode of; season 0 (specials) is left out;
 - MISSING_TRACKS: tracks of an album (Deezer, then MusicBrainz).
 
+When it cannot tell which series or album a folder is, an UNIDENTIFIED
+finding offers candidates; search_candidates() searches by hand when the
+right one is not among them, and check_item() looks the item up again once
+the user picked one.
+
 It reports only what it is sure of. A series is looked up only when TMDB
 knows one series of that title (and year, when the folder gives one), or
 when the folder name holds its TMDB id. An album only when its artist and
@@ -33,6 +38,7 @@ report says the check is partial (`report.online`).
 """
 
 import asyncio
+import itertools
 import json
 import logging
 import os
@@ -1073,11 +1079,93 @@ async def check_item(
     return ONLINE_DONE
 
 
+async def search_candidates(
+    finding: Finding,
+    services: Services,
+    title: str = "",
+    artist: str = "",
+    album: str = "",
+) -> str:
+    """Search by hand the series or album of an UNIDENTIFIED finding, when
+    the right one is not among its candidates.
+
+    The results replace details["searched"] of the finding (a series: TMDB;
+    an album: Deezer and MusicBrainz, one after the other), with the shape
+    of details["candidates"]: candidate_of() gives one to remember_choice().
+
+    Args:
+        finding: An UNIDENTIFIED finding.
+        services: The services to ask.
+        title: The series searched (a series).
+        artist, album: The album searched (an album).
+
+    Returns:
+        ONLINE_DONE, or why the search did not happen (ONLINE_NO_KEY,
+        ONLINE_QUOTA, ONLINE_OFFLINE, ONLINE_ERROR); the results before it
+        are kept then.
+
+    Raises:
+        ValueError: Not an UNIDENTIFIED finding, or nothing to search.
+    """
+    if finding.kind != UNIDENTIFIED:
+        raise ValueError(f"Not an unidentified finding: {finding.kind}")
+    title, artist, album = title.strip(), artist.strip(), album.strip()
+    if finding.media_type == TV and not title:
+        raise ValueError("No title to search")
+    if finding.media_type == MUSIC and not (artist and album):
+        raise ValueError("No artist or album to search")
+    if finding.media_type not in (TV, MUSIC):
+        raise ValueError(f"No search for {finding.media_type}")
+    if not services.has(finding.media_type):
+        return ONLINE_NO_KEY
+    found: List[Dict[str, Any]] = []
+    try:
+        if finding.media_type == TV:
+            found = await services.find_series(title)
+        else:
+            # Each source in turn, so that both show when both answer.
+            by_source = [
+                [
+                    dict(result, source=source)
+                    for result in await services.find_albums(source, artist, album)
+                ]
+                for source in MUSIC_SOURCES
+            ]
+            for results in itertools.zip_longest(*by_source):
+                found.extend(result for result in results if result is not None)
+    except (APIError, OSError, asyncio.TimeoutError) as exc:
+        state = _state_of(exc)
+        if state is not None:
+            return state
+    finding.details["searched"] = found[:CANDIDATES]
+    return ONLINE_DONE
+
+
+def candidate_of(
+    finding: Finding, index: Optional[int], searched: bool = False
+) -> Optional[Dict[str, Any]]:
+    """A candidate of an UNIDENTIFIED finding: details["candidates"][index],
+    or details["searched"][index] when the user searched it; None for "none
+    of these" (index None).
+
+    Raises:
+        IndexError: No candidate at this index.
+    """
+    if index is None:
+        return None
+    candidates = finding.details.get("searched" if searched else "candidates") or []
+    if not 0 <= index < len(candidates):
+        raise IndexError(index)
+    return candidates[index]
+
+
 __all__ = [
     "CACHE_FILE",
     "LookupCache",
     "ServiceLookup",
     "Services",
+    "candidate_of",
     "check_item",
     "check_online",
+    "search_candidates",
 ]
