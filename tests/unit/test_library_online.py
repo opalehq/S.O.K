@@ -802,6 +802,85 @@ def test_a_failing_book_source_hands_over_to_the_next():
         asyncio.run(alone.book_cover("Frank Herbert", "Dune"))
 
 
+class _Deezer:
+    """Deezer whose search by artist and album misses a single that the
+    list of the artist holds."""
+
+    def __init__(self):
+        self.asked = []
+
+    async def _make_request(self, endpoint, params):
+        self.asked.append(endpoint)
+        if endpoint == "search/album":
+            if 'album:"Precieux"' in params["q"]:
+                return {
+                    "data": [
+                        {
+                            "id": 1,
+                            "title": "Précieux",
+                            "nb_tracks": 7,
+                            "artist": {"name": "mademoiselle lou"},
+                        }
+                    ]
+                }
+            return {"data": []}
+        if endpoint == "search/artist":
+            return {
+                "data": [
+                    {"id": 7, "name": "mademoiselle lou"},
+                    {"id": 8, "name": "Mademoiselle Louise"},
+                ]
+            }
+        if endpoint == "artist/7/albums":
+            if params["index"] == 0:
+                return {
+                    "data": [{"id": 1, "title": "Précieux"}],
+                    "next": "https://api.deezer.com/artist/7/albums?index=100",
+                }
+            return {
+                "data": [
+                    {"id": 2, "title": "Détail", "cover_big": "big.jpg"},
+                    {"id": 3, "title": "Détails (Live)"},
+                ]
+            }
+        if endpoint.startswith("album/"):
+            return {"nb_tracks": {"album/2": 1, "album/3": 4}[endpoint]}
+        raise AssertionError(endpoint)
+
+
+def test_deezer_falls_back_to_the_list_of_the_artist():
+    from sok.library.online import ServiceLookup
+
+    deezer = _Deezer()
+    lookup = ServiceLookup({"deezer": deezer})
+
+    found = asyncio.run(lookup.find_albums("deezer", "Mademoiselle Lou", "Detail"))
+
+    assert found == [
+        {
+            "id": "2",
+            "title": "Détail",
+            "artist": "mademoiselle lou",
+            "tracks": 1,
+            "poster": "big.jpg",
+        },
+        {
+            "id": "3",
+            "title": "Détails (Live)",
+            "artist": "mademoiselle lou",
+            "tracks": 4,
+            "poster": None,
+        },
+    ]
+    # Only the artist of that very name is read.
+    assert "artist/8/albums" not in deezer.asked
+    # The search found it: no other request.
+    deezer.asked = []
+    found = asyncio.run(lookup.find_albums("deezer", "mademoiselle lou", "Precieux"))
+    assert [f["title"] for f in found] == ["Précieux"]
+    assert deezer.asked == ["search/album"]
+
+
 def test_a_stop_ends_the_other_lookups_before_it_goes_up():
     """The progress raises to stop the check: the lookups still running stop
     with it, so the worker never closes its loop under them."""
