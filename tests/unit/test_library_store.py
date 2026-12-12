@@ -211,6 +211,27 @@ def test_a_chosen_series_is_compared_at_once(store):
     assert caught.value.code == "not_unidentified"
 
 
+def test_a_series_searched_by_hand_is_compared_at_once(store):
+    run_check(store)
+    finding = by_kind(store.summary())["unidentified"]
+
+    for code, call in (
+        ("empty_search", lambda: store.search(finding["id"], title=" ")),
+        ("unknown_finding", lambda: store.search("nope", title="x")),
+        ("unknown_candidate", lambda: store.choose(finding["id"], 0, searched=True)),
+    ):
+        with pytest.raises(StoreError) as caught:
+            asyncio.run(call())
+        assert caught.value.code == code
+
+    assert asyncio.run(store.search(finding["id"], title="The Office")) == "done"
+    searched = by_kind(store.summary())["unidentified"]["details"]["searched"]
+    assert [c["id"] for c in searched] == ["2996", "2316"]
+    assert asyncio.run(store.choose(finding["id"], 1, searched=True)) == "done"
+
+    assert "unidentified" not in by_kind(store.summary())
+
+
 def test_the_check_at_launch(store, settings):
     # Off by default.
     assert not store.due_at_launch()

@@ -199,10 +199,30 @@ def test_a_chosen_series_is_compared_at_once(client, fake):
     assert "unidentified" not in by_kind(check(client))
 
 
+def test_a_series_searched_by_hand_is_compared_at_once(client, fake):
+    finding = by_kind(check(client))["unidentified"]
+
+    answer = client.post(
+        "/api/library/search", json={"id": finding["id"], "title": "The Office"}
+    ).json()
+
+    assert answer["search"] == "done"
+    searched = by_kind(answer)["unidentified"]["details"]["searched"]
+    assert [c["id"] for c in searched] == ["2996", "2316"]
+    answer = client.post(
+        "/api/library/choose",
+        json={"id": finding["id"], "candidate": 1, "searched": True},
+    ).json()
+    assert answer["lookup"] == "done"
+    assert "unidentified" not in by_kind(answer)
+    assert "unidentified" not in by_kind(check(client))
+
+
 @pytest.mark.parametrize(
     "url, body, code, detail",
     [
         ("/api/library/choose", {"id": "nope"}, 404, "unknown_finding"),
+        ("/api/library/search", {"id": "nope"}, 404, "unknown_finding"),
         ("/api/library/leave", {"id": "nope"}, 404, "unknown_finding"),
         ("/api/library/stop", {}, 409, "not_running"),
     ],
@@ -384,3 +404,16 @@ def test_the_fake_flac_check_is_a_setting(client):
     )
     assert response.status_code == 200
     assert client.get("/api/settings").json()["settings"]["find_suspect_flac"] is False
+
+
+def test_a_search_needs_words_and_a_searched_candidate(client):
+    finding = by_kind(check(client))["unidentified"]
+    answer = client.post(
+        "/api/library/search", json={"id": finding["id"], "title": " "}
+    )
+    assert (answer.status_code, answer.json()["detail"]) == (422, "empty_search")
+    answer = client.post(
+        "/api/library/choose",
+        json={"id": finding["id"], "candidate": 0, "searched": True},
+    )
+    assert (answer.status_code, answer.json()["detail"]) == (422, "unknown_candidate")

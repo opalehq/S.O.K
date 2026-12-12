@@ -46,7 +46,14 @@ from sok.library.actions import (
 from sok.library.choices import CHOICES_FILE, LibraryChoices
 from sok.library.counts import count_library, counts_of, history_mark
 from sok.library.flac_check import checker
-from sok.library.online import CACHE_FILE, LookupCache, ServiceLookup, check_item
+from sok.library.online import (
+    CACHE_FILE,
+    LookupCache,
+    ServiceLookup,
+    candidate_of,
+    check_item,
+    search_candidates,
+)
 from sok.library.report import UNIDENTIFIED, LibraryReport
 from sok.server.db import Database
 from sok.server.events import EventBus
@@ -81,7 +88,7 @@ ONLINE = "online"
 class LibraryError(Exception):
     """What cannot be done: already_running, scan_running, rename_running,
     no_destination, not_running, unknown_finding, not_unidentified,
-    unknown_candidate."""
+    unknown_candidate, empty_search."""
 
     def __init__(self, code: str) -> None:
         self.code = code
@@ -501,13 +508,44 @@ class Library:
             choices.show_again(finding_id)
         choices.save()
 
-    async def choose(self, finding_id: str, candidate: Optional[int]) -> str:
+    async def search(
+        self, finding_id: str, title: str = "", artist: str = "", album: str = ""
+    ) -> str:
+        """Search by hand the series (title) or the album (artist, album) of
+        an unidentified finding; the results go to details["searched"].
+
+        Returns:
+            ONLINE_DONE, or why the search did not happen (no_key, quota,
+            offline, error).
+
+        Raises:
+            LibraryError: unknown_finding, not_unidentified, empty_search.
+        """
+        report = self._report()
+        finding = report.finding(finding_id)
+        if finding is None:
+            raise LibraryError("unknown_finding")
+        if finding.kind != UNIDENTIFIED:
+            raise LibraryError("not_unidentified")
+        try:
+            state = await search_candidates(
+                finding, self._services(), title=title, artist=artist, album=album
+            )
+        except ValueError:
+            raise LibraryError("empty_search") from None
+        self._save_report(report)
+        self._publish()
+        return state
+
+    async def choose(
+        self, finding_id: str, candidate: Optional[int], searched: bool = False
+    ) -> str:
         """Keep which series or album an unidentified finding is, then look
         it up at once.
 
         Args:
-            candidate: Its index in details["candidates"], or None for "none
-                of these".
+            candidate: Its index in details["candidates"] (details["searched"]
+                when searched), or None for "none of these".
 
         Returns:
             ONLINE_DONE, or why the lookup did not happen (no_key, quota,
@@ -523,13 +561,12 @@ class Library:
             raise LibraryError("unknown_finding")
         if finding.kind != UNIDENTIFIED:
             raise LibraryError("not_unidentified")
-        candidates = finding.details.get("candidates") or []
-        if candidate is not None and not 0 <= candidate < len(candidates):
-            raise LibraryError("unknown_candidate")
+        try:
+            picked = candidate_of(finding, candidate, searched)
+        except IndexError:
+            raise LibraryError("unknown_candidate") from None
         choices = self._choices()
-        remember_choice(
-            finding, None if candidate is None else candidates[candidate], choices
-        )
+        remember_choice(finding, picked, choices)
         state = await check_item(
             report, finding_id, self._services(), self._cache(), choices
         )

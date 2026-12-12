@@ -12,7 +12,7 @@
 
 An error gives a code in "detail": already_running, scan_running,
 rename_running, no_destination, not_running (409); unknown_finding (404);
-not_unidentified, unknown_candidate (422).
+not_unidentified, unknown_candidate, empty_search (422).
 """
 
 from typing import Dict, List, Optional
@@ -29,6 +29,7 @@ STATUS_OF = {
     "unknown_finding": status.HTTP_404_NOT_FOUND,
     "not_unidentified": status.HTTP_422_UNPROCESSABLE_CONTENT,
     "unknown_candidate": status.HTTP_422_UNPROCESSABLE_CONTENT,
+    "empty_search": status.HTTP_422_UNPROCESSABLE_CONTENT,
 }
 
 
@@ -48,8 +49,18 @@ class LeaveRequest(BaseModel):
 
 class ChooseRequest(BaseModel):
     id: str
-    # The index in details["candidates"]; absent for "none of these".
+    # The index in details["candidates"] (details["searched"] when
+    # searched); absent for "none of these".
     candidate: Optional[int] = None
+    searched: bool = False
+
+
+class SearchRequest(BaseModel):
+    id: str
+    # A series: its title. An album: its artist and its title.
+    title: str = ""
+    artist: str = ""
+    album: str = ""
 
 
 def library(request: Request) -> Library:
@@ -113,7 +124,24 @@ async def choose(choice: ChooseRequest, request: Request) -> dict:
     "lookup" says whether it could be (done, no_key, quota, offline,
     error)."""
     try:
-        state = await library(request).choose(choice.id, choice.candidate)
+        state = await library(request).choose(
+            choice.id, choice.candidate, choice.searched
+        )
     except LibraryError as exc:
         raise _error(exc)
     return {**library(request).summary(), "lookup": state}
+
+
+@router.post("/library/search")
+async def search(search: SearchRequest, request: Request) -> dict:
+    """Search by hand the series or album of an unidentified finding, when
+    the right one is not among its candidates: the results are in
+    details["searched"]; "search" says whether the search could be done
+    (done, no_key, quota, offline, error)."""
+    try:
+        state = await library(request).search(
+            search.id, search.title, search.artist, search.album
+        )
+    except LibraryError as exc:
+        raise _error(exc)
+    return {**library(request).summary(), "search": state}

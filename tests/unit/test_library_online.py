@@ -19,8 +19,15 @@ import pytest
 from sok.core import name_patterns
 from sok.core.exceptions import APIConnectionError, APIRateLimitError
 from sok.library import check_library, check_online
+from sok.library.actions import remember_choice
 from sok.library.choices import LibraryChoices
-from sok.library.online import LookupCache, _edition, check_item
+from sok.library.online import (
+    LookupCache,
+    _edition,
+    candidate_of,
+    check_item,
+    search_candidates,
+)
 from sok.library.report import (
     BOOKS,
     MISSING_EPISODES,
@@ -614,6 +621,104 @@ def test_a_refused_lookup_keeps_the_question(tmp_path):
     assert report.findings == [finding]
     with pytest.raises(LookupError):
         asyncio.run(check_item(report, "nope", fake, LookupCache(None), choices))
+
+
+def test_an_album_searched_by_hand_is_picked_and_looked_up(tmp_path):
+    report = check(
+        tmp_path,
+        "Daft Punk/Homework/01 - Daftendirekt.flac",
+        "Daft Punk/Homework/02 - WDPK 83.7 FM.flac",
+        media_type=MUSIC,
+    )
+    fake = Fake(
+        albums={
+            ("deezer", "Homework (25th)"): [
+                {"id": "d1", "title": "Homework", "artist": "Daft Punk", "tracks": 3}
+            ],
+            ("musicbrainz", "Homework (25th)"): [
+                {"id": "m1", "title": "Homework", "artist": "Daft Punk", "tracks": 3},
+                {"id": "m2", "title": "Homework", "artist": "Daft Punk", "tracks": 4},
+            ],
+        },
+        tracks={
+            "m2": [
+                {"disc": 1, "number": 1, "title": "Daftendirekt"},
+                {"disc": 1, "number": 2, "title": "WDPK 83.7 FM"},
+                {"disc": 1, "number": 3, "title": "Revolution 909"},
+                {"disc": 1, "number": 4, "title": "Da Funk"},
+            ]
+        },
+    )
+    run(report, fake)
+    (finding,) = report.findings
+    assert finding.kind == UNIDENTIFIED and finding.details["candidates"] == []
+
+    state = asyncio.run(
+        search_candidates(finding, fake, artist=" Daft Punk", album="Homework (25th)")
+    )
+
+    assert state == ONLINE_DONE
+    # One source after the other, each result says where it comes from.
+    searched = finding.details["searched"]
+    assert [(c["source"], c["id"]) for c in searched] == [
+        ("deezer", "d1"),
+        ("musicbrainz", "m1"),
+        ("musicbrainz", "m2"),
+    ]
+    picked = candidate_of(finding, 2, searched=True)
+    assert picked["id"] == "m2"
+    # Saved and read back, as the server keeps it between two requests.
+    report = LibraryReport.from_dict(report.to_dict(items=True))
+    choices = LibraryChoices(None)
+    remember_choice(report.finding(finding.id), picked, choices)
+
+    state = asyncio.run(
+        check_item(report, finding.id, fake, LookupCache(None), choices, TODAY)
+    )
+
+    assert state == ONLINE_DONE
+    (missing,) = report.findings
+    assert missing.kind == MISSING_TRACKS
+    assert [m["title"] for m in missing.details["missing"]] == [
+        "Revolution 909",
+        "Da Funk",
+    ]
+
+
+def test_a_series_searched_by_hand(tmp_path):
+    report = check(tmp_path, "The Office/The Office S01E02.mkv")
+    fake = Fake(series={"The Office": OFFICE, "The Office UK": OFFICE[1:]})
+    run(report, fake)
+    (finding,) = report.findings
+
+    assert asyncio.run(search_candidates(finding, fake, title="The Office UK")) == (
+        ONLINE_DONE
+    )
+    assert finding.details["searched"] == OFFICE[1:]
+    assert candidate_of(finding, 0, searched=True) == OFFICE[1]
+    assert candidate_of(finding, None) is None
+    with pytest.raises(IndexError):
+        candidate_of(finding, 1, searched=True)
+    with pytest.raises(ValueError):
+        asyncio.run(search_candidates(finding, fake, title="  "))
+
+
+def test_a_refused_search_keeps_what_was_found(tmp_path):
+    report = check(tmp_path, "The Office/The Office S01E02.mkv")
+    fake = Fake(series={"The Office": OFFICE})
+    run(report, fake)
+    (finding,) = report.findings
+    asyncio.run(search_candidates(finding, fake, title="The Office"))
+    fake.fail["find_series"] = APIRateLimitError("quota")
+
+    state = asyncio.run(search_candidates(finding, fake, title="Office"))
+
+    assert state == ONLINE_QUOTA
+    assert finding.details["searched"] == OFFICE
+    fake.missing.add(TV)
+    assert asyncio.run(search_candidates(finding, fake, title="Office")) == (
+        ONLINE_NO_KEY
+    )
 
 
 def test_a_report_reads_back_from_json(tmp_path):
