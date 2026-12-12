@@ -65,6 +65,11 @@ class RowData:
             the file did not move), in the palette color line_tone.
         action: Text of a small key drawn at the right ("Pick", "Retry"),
             which emits action_clicked ("" for none).
+        verdict: Before "was …" on the second line, in the interface font
+            ("Better version · "), and verdict_ink, its part in the ink
+            color ("1080p → 4K"): an item the library already has.
+        status: Word at the right, before the gauge, out of a rename ("to
+            replace"), in the palette color status_tone.
     """
 
     title: str
@@ -83,6 +88,10 @@ class RowData:
     line: str = ""
     line_tone: str = "ink-faint"
     action: str = ""
+    verdict: str = ""
+    verdict_ink: str = ""
+    status: str = ""
+    status_tone: str = "ink-faint"
 
 
 # Palette color of the state text of each phase of a rename.
@@ -424,12 +433,26 @@ class FileRow(QWidget):
                 for t in d.tags
             ]
             tags_width = sum(tag_widths) + 6 * max(0, len(d.tags) - 1)
-            x -= tags_width
-            tags_left = x
-            for tag, width in zip(d.tags, tag_widths):
-                draw_tag(p, x, center_y, tag, c)
-                x += width + 6
-            text_right = (tags_left if d.tags else gauge_x) - self.GAP
+            if d.status:
+                # The word that says what the item waits for, in place of
+                # the tags.
+                status_font = ui_font(13)
+                width = QFontMetrics(status_font).horizontalAdvance(d.status)
+                p.setFont(status_font)
+                p.setPen(parse_color(c[d.status_tone]))
+                p.drawText(
+                    QRectF(x - width, 0, width, self.height()),
+                    Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
+                    d.status,
+                )
+                text_right = x - width - self.GAP
+            else:
+                x -= tags_width
+                tags_left = x
+                for tag, width in zip(d.tags, tag_widths):
+                    draw_tag(p, x, center_y, tag, c)
+                    x += width + 6
+                text_right = (tags_left if d.tags else gauge_x) - self.GAP
 
         # Title line: title, year, author, on one baseline.
         left = tx + self.THUMB.width() + self.GAP
@@ -470,7 +493,7 @@ class FileRow(QWidget):
             p.setFont(line_font)
             p.setPen(parse_color(c[d.line_tone]))
             p.drawText(int(left), int(center_y + 16), line)
-        elif d.note:
+        elif d.note and not (d.verdict or d.verdict_ink):
             note_font = ui_font(14)
             note = QFontMetrics(note_font).elidedText(
                 d.note, Qt.TextElideMode.ElideRight, int(available)
@@ -478,6 +501,43 @@ class FileRow(QWidget):
             p.setFont(note_font)
             p.setPen(parse_color(c["ink-muted"]))
             p.drawText(int(left), int(center_y + 16), note)
+        elif d.verdict or d.verdict_ink:
+            # "Better version · 1080p → 4K · was …".
+            verdict_font = ui_font(13)
+            fm_v = QFontMetrics(verdict_font)
+            x = left
+            p.setFont(verdict_font)
+            for part, tone in ((d.verdict, "ink-muted"), (d.verdict_ink, "ink")):
+                if not part or x >= left + available:
+                    continue
+                shown = fm_v.elidedText(
+                    part, Qt.TextElideMode.ElideRight, int(left + available - x)
+                )
+                p.setPen(parse_color(c[tone]))
+                p.drawText(int(x), int(center_y + 16), shown)
+                x += fm_v.horizontalAdvance(shown)
+            if d.note and left + available - x > 60:
+                # A series: "Season 1 · 6 episodes" after the verdict.
+                p.setPen(parse_color(c["ink-faint"]))
+                p.drawText(
+                    int(x),
+                    int(center_y + 16),
+                    fm_v.elidedText(
+                        f" · {d.note}",
+                        Qt.TextElideMode.ElideRight,
+                        int(left + available - x),
+                    ),
+                )
+            elif d.was and left + available - x > 60:
+                was_font = ui_font(12, 400, mono=True)
+                was = QFontMetrics(was_font).elidedText(
+                    f" · {self._was_label} {d.was}",
+                    Qt.TextElideMode.ElideMiddle,
+                    int(left + available - x),
+                )
+                p.setFont(was_font)
+                p.setPen(parse_color(c["ink-faint"]))
+                p.drawText(int(x), int(center_y + 16), was)
         elif d.was:
             was_font = ui_font(12, 400, mono=True)
             was = QFontMetrics(was_font).elidedText(
@@ -500,7 +560,9 @@ class CoverTile(QWidget):
     """An album in a grid: its square cover, the title and a line under it.
 
     Same interface as FileRow. Selected, the cover gets a 2px accent ring;
-    an unknown album has its title in the caution color.
+    an unknown album has its title in the caution color. An album the
+    library has gets a third line: its verdict ("Better version · MP3 →
+    FLAC") in the color of its status word.
 
     Signals:
         clicked: The tile was clicked.
@@ -510,6 +572,7 @@ class CoverTile(QWidget):
 
     RING = 3
     TEXT = 52
+    VERDICT = 20
 
     def __init__(self, data: RowData, was_label: str = "was", parent=None):
         super().__init__(parent)
@@ -550,8 +613,10 @@ class CoverTile(QWidget):
         return self._selected
 
     def height_for(self, width: int) -> int:
-        """Height of a tile of this width: the cover, then two lines."""
-        return width + self.TEXT
+        """Height of a tile of this width: the cover, then two lines, and
+        a third for a verdict."""
+        verdict = self.VERDICT if self._data.verdict and not self._data.phase else 0
+        return width + self.TEXT + verdict
 
     def enterEvent(self, e):  # noqa: N802 - Qt API
         self._hovered = True
@@ -650,6 +715,17 @@ class CoverTile(QWidget):
                 int(top + 34),
                 QFontMetrics(note_font).elidedText(
                     line, Qt.TextElideMode.ElideRight, int(size)
+                ),
+            )
+        if d.verdict and not d.phase:
+            verdict_font = ui_font(13)
+            p.setFont(verdict_font)
+            p.setPen(parse_color(c[d.status_tone or "ink-muted"]))
+            p.drawText(
+                int(ring),
+                int(top + 54),
+                QFontMetrics(verdict_font).elidedText(
+                    d.verdict + d.verdict_ink, Qt.TextElideMode.ElideRight, int(size)
                 ),
             )
         p.end()

@@ -8,10 +8,13 @@ import { pickLanguage } from "../lib/format";
 import type { Operation, ProcessedFile, UndoReport } from "../lib/history";
 import type { Rename } from "../lib/renames.svelte";
 import type { Row } from "../lib/rows";
+import type { Cell, Sheet, TagRow, Tags } from "../lib/tags";
 import type { Counts, Scan, Source, Summary, ToCheck } from "../lib/scan.svelte";
 import type { SettingsChange, SettingsData } from "../lib/settings.svelte";
 import type { WatchStatus } from "../lib/watch.svelte";
+import type { SeedboxFields, SeedboxSettings, SeedboxStatus } from "../lib/seedbox.svelte";
 import data from "./data.json";
+import { createLibrary, LIBRARY_SETTINGS } from "./library";
 import VERSION_FILE from "../../../src/sok/__version__.py?raw";
 
 /** The new names of the files of a row, for each of its candidates. */
@@ -82,12 +85,56 @@ let language = startLanguage();
 let loggedIn = true;
 
 const settings = clone(data.settings) as unknown as SettingsData;
+// Gotify is set with its address and its token, which never comes back.
+let gotifyToken = settings.notifications.gotify.set;
 settings.settings.language = language;
+Object.assign(settings.settings, LIBRARY_SETTINGS);
 // The version of the server the demo shows (src/sok/__version__.py).
 settings.about = {
   version: VERSION_FILE.match(/__version__ = "([^"]+)"/)?.[1] ?? "",
   data: "/config",
 };
+
+// The seedbox of the demo: off, as on a new server; Test always connects.
+const seedboxSettings: SeedboxSettings = {
+  enabled: false,
+  protocol: "sftp",
+  host: "",
+  port: null,
+  username: "",
+  auth: "password",
+  password_set: false,
+  key_set: false,
+  key_type: "",
+  remote_folder: "",
+  arrival: "",
+  rate_mb: null,
+  minutes: 5,
+};
+
+function seedboxStatus(): SeedboxStatus {
+  return {
+    enabled: seedboxSettings.enabled,
+    host: seedboxSettings.host,
+    protocol: seedboxSettings.protocol,
+    running: false,
+    transfer: null,
+    last: null,
+    next: null,
+    today: { files: 0, bytes: 0 },
+  };
+}
+
+function changeSeedbox(fields: SeedboxFields) {
+  const { password, key, ...rest } = fields;
+  Object.assign(seedboxSettings, rest);
+  if (password !== undefined) seedboxSettings.password_set = Boolean(password);
+  if (key !== undefined) {
+    seedboxSettings.key_set = Boolean(key);
+    seedboxSettings.key_type = key ? "ssh-ed25519" : "";
+  }
+  return { settings: clone(seedboxSettings), status: seedboxStatus() };
+}
 
 const watch: WatchStatus = {
   enabled: data.watch.enabled,
@@ -308,6 +355,9 @@ export function demoEvents(): Events {
 // ------------------------------------------------------------- Jobs
 
 const busy = () => scan.status === "running" || rename?.status === "running";
+
+/** The routes of /api/library. */
+const libraryAnswer = createLibrary({ publish, history, busy, local, utc });
 
 /** An analysis of the downloads folder: detect, then search, as the server. */
 async function runScan(auto: boolean, find: () => void): Promise<void> {
@@ -584,6 +634,30 @@ function changeSettings(change: SettingsChange): SettingsData {
     if (name === "plex_url") notify.plex.url = value.trim().replace(/\/$/, "");
     if (name === "jellyfin_key") notify.jellyfin.set = set;
     if (name === "plex_token") notify.plex.set = set;
+    if (name === "ntfy_url") notify.ntfy.url = value.trim().replace(/\/$/, "");
+    if (name === "ntfy_topic") notify.ntfy.topic = value.trim();
+    if (name === "ntfy_token") notify.ntfy.token_set = set;
+    if (name === "ntfy_priority") notify.ntfy.priority = value.trim() || "high";
+    if (name === "gotify_url") notify.gotify.url = value.trim().replace(/\/$/, "");
+    if (name === "gotify_token") gotifyToken = set;
+    if (name === "telegram_token") notify.telegram.token_set = set;
+    if (name === "telegram_chat") notify.telegram.chat = value.trim();
+    if (name === "smtp_host") notify.email.host = value.trim();
+    if (name === "smtp_port") notify.email.port = value.trim();
+    if (name === "smtp_security") notify.email.security = value.trim() || "ssl";
+    if (name === "smtp_user") notify.email.user = value.trim();
+    if (name === "smtp_password") notify.email.password_set = set;
+    if (name === "smtp_from") notify.email.from = value.trim();
+    if (name === "smtp_to") notify.email.to = value.trim();
+    if (name === "apprise_url") notify.apprise.set = set;
+  }
+  // As the server: a target is set once what it needs is there.
+  notify.ntfy.set = Boolean(notify.ntfy.topic);
+  notify.gotify.set = Boolean(notify.gotify.url) && gotifyToken;
+  notify.telegram.set = notify.telegram.token_set && Boolean(notify.telegram.chat);
+  notify.email.set = Boolean(notify.email.host) && Boolean(notify.email.to);
+  for (const [target, fields] of Object.entries(change.notify_prefs ?? {})) {
+    Object.assign(settings.notify_prefs[target], fields);
   }
   if (
     change.settings &&
@@ -598,6 +672,56 @@ function changeSettings(change: SettingsChange): SettingsData {
 }
 
 // ------------------------------------------------------------- Routes
+
+/** The sheet of a demo book: the books of the demo have no series, so an
+ * EPUB has nothing to write; a CBR, a CB7 or a PDF cannot be written. */
+function demoSheet(row: Row): Sheet | null {
+  const on = settings.settings.book_write_series && settings.settings.file_mode !== "link";
+  if (!on || row.media_type !== "books" || row.selected === null || !row.files[0]) return null;
+  const kind = (row.files[0].name.split(".").pop() ?? "").toLowerCase();
+  if (kind !== "cbz" && kind !== "epub") return { rows: [], state: "cannot", kind };
+  const none: Cell = { kind: "none", value: "", k: 0, n: 0, low: "", high: "", no_total: false };
+  const fields =
+    kind === "epub" ? ["series", "number"] : ["series", "number", "title", "writer", "year"];
+  return {
+    rows: fields.map((field) => ({ field, was: none, written: none, changed: false })),
+    state: "complete",
+    kind,
+  };
+}
+
+/** The tags of a demo album: its tracks have none, S.O.K writes them all. */
+function demoTags(row: Row): Tags | null {
+  const on = settings.settings.music_write_tags && settings.settings.file_mode !== "link";
+  if (!on || row.media_type !== "music" || row.selected === null) return null;
+  const candidate = row.candidates[row.selected];
+  const n = row.files.length;
+  const none: Cell = { kind: "none", value: "", k: 0, n: 0, low: "", high: "", no_total: false };
+  const value = (text: string): Cell => ({ ...none, kind: text ? "value" : "none", value: text });
+  const written = (field: string, cell: Cell): TagRow => ({
+    field,
+    was: none,
+    written: cell,
+    changed: cell.kind !== "none",
+  });
+  const year = candidate?.year ? String(candidate.year) : "";
+  return {
+    rows: [
+      written("artist", value(candidate?.by ?? "")),
+      written("albumartist", value(candidate?.by ?? "")),
+      written("album", value(candidate?.title ?? "")),
+      written("title", { ...none, kind: "count", k: n, n }),
+      written("tracknumber", { ...none, kind: "numbers", low: `1/${n}`, high: `${n}/${n}` }),
+      written("discnumber", { ...none, kind: "numbers", low: "1/1", high: "1/1" }),
+      written("date", value(year)),
+      written("genre", none),
+      written("cover", { ...none, kind: "album_cover" }),
+      written("musicbrainz", none),
+    ],
+    completed: n,
+    total: n,
+  };
+}
 
 type Body = Record<string, unknown>;
 
@@ -614,6 +738,10 @@ async function texts(wanted: string | null): Promise<object> {
 
 async function answer(method: string, path: string, query: URLSearchParams, body: Body) {
   const route = `${method} ${path}`;
+  if (path.startsWith("/api/library")) {
+    const answered = libraryAnswer(method, path, body as Record<string, unknown>);
+    if (answered !== undefined) return answered;
+  }
   switch (route) {
     case "GET /api/session":
       return {
@@ -702,13 +830,42 @@ async function answer(method: string, path: string, query: URLSearchParams, body
       const set = typeof value === "boolean" ? value : value?.set;
       return { ok: Boolean(set), error: set ? null : "not_set" };
     }
+    case "POST /api/settings/telegram-chats":
+      // The demo has no bot: as a bot nobody wrote to yet.
+      return { chats: [], error: settings.notifications.telegram.token_set ? null : "not_set" };
     case "POST /api/settings/test-link":
       return { ...(body as object), ok: true, problem: null, tested: true };
     case "GET /api/watch":
       return clone(watch);
+    case "GET /api/seedbox":
+      return { settings: clone(seedboxSettings), status: seedboxStatus() };
+    case "PATCH /api/seedbox":
+      return changeSeedbox((body as { fields: SeedboxFields }).fields);
+    case "POST /api/seedbox/test":
+      await wait(600);
+      return {
+        ok: true,
+        error: null,
+        detail: "",
+        remote_count: 214,
+        to_fetch: 3,
+        to_fetch_bytes: 18.4e9,
+        free: 412e9,
+      };
+    case "POST /api/seedbox/pass":
+      throw new ApiError(409, { code: "seedbox_off" });
   }
 
-  let match = path.match(/^\/api\/rows\/(\d+)(\/search)?$/);
+  let match = path.match(/^\/api\/rows\/(\d+)\/tags$/);
+  if (match && method === "GET") {
+    return { tags: demoTags(rowOf(Number(match[1]))) };
+  }
+  match = path.match(/^\/api\/rows\/(\d+)\/sheet$/);
+  if (match && method === "GET") {
+    return { sheet: demoSheet(rowOf(Number(match[1]))) };
+  }
+
+  match = path.match(/^\/api\/rows\/(\d+)(\/search)?$/);
   if (match) {
     const row = rowOf(Number(match[1]));
     if (method === "PATCH") {

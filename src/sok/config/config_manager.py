@@ -282,6 +282,17 @@ def get_local_key() -> bytes:
     return new_key
 
 
+# The book formats. A "/" makes a folder, as in the music format. Without one,
+# a book gets its own folder, Author/Author - Title (Year)/. "By series" files
+# a book in Author/Series/, and a book without a series in Author/: what
+# Komga, Kavita and Jellyfin read alike. New installs get it; an install that
+# saved its settings keeps its format.
+BOOK_FORMAT = "{author} - {title} ({year})"
+SERIES_BOOK_FORMAT = "{author}/{series}/{series_number} - {title}"
+# Comics and manga: a folder per series, the volume in every file name.
+COMIC_FORMAT = "{series}/{series} - T{volume} - {title}"
+
+
 @dataclass
 class AppConfig:
     """
@@ -313,6 +324,9 @@ class AppConfig:
 
     api_key_fanart: str = ""
 
+    # Comic Vine, the comics (AniList, the manga, needs no key).
+    comicvine_api_key: str = ""
+
     client_id_discord: str = ""
 
     default_video_path: str = ""
@@ -320,6 +334,8 @@ class AppConfig:
     default_series_path: str = ""
     default_music_path: str = ""
     default_books_path: str = ""
+    # The comics and manga go with the books while it is empty.
+    default_comics_path: str = ""
     default_games_path: str = ""
 
     create_folders: bool = True
@@ -330,7 +346,8 @@ class AppConfig:
     video_format: str = "{title} S{season}E{episode} {episode_title}"
     movie_format: str = "{title} ({year})"
     music_format: str = "{artist} - {album}/{track} - {title}"
-    book_format: str = "{author} - {title} ({year})"
+    book_format: str = BOOK_FORMAT
+    comic_format: str = COMIC_FORMAT
     game_format: str = "{title} {tags}"
     # Input patterns per kind of name (see sok.core.name_patterns).
     input_patterns: Dict[str, List[str]] = dataclass_field(default_factory=dict)
@@ -341,6 +358,34 @@ class AppConfig:
     # move, link (hard link) or copy
     file_mode: str = "move"
     log_operations: bool = True
+    # The check of the library: days a file stays in the S.O.K trash, and
+    # whether the app checks the library at launch when the last check is
+    # over a week old.
+    library_trash_days: int = 30
+    library_check_at_launch: bool = False
+    # MKVToolNix (mkvmerge): used when found, to read what a video holds;
+    # the path the user chose when it was not found ("" = look for it).
+    use_mkvtoolnix: bool = True
+    mkvtoolnix_path: str = ""
+    # Music: a track in a lossless format (FLAC) replaces the same track in
+    # a lossy one (MP3) the library has; off, both stay side by side.
+    music_better_version: bool = False
+    # Music: read the sound of each FLAC, WAV and AIFF with trueflac
+    # (library/flac_check.py), at the analysis and at the library check; a
+    # suspect one (likely made from a lossy file) is flagged, never a better
+    # version.
+    find_suspect_flac: bool = True
+    # Music: write the tags of the album found into the tracks sorted (never
+    # with hard links): the empty fields, or all of them with
+    # music_replace_tags (file_operations/album_tags.py).
+    music_write_tags: bool = False
+    music_replace_tags: bool = False
+    # Books: write the series and the number of a book or a comic into the
+    # file sorted, ComicInfo.xml of a CBZ or the package of an EPUB (never
+    # with hard links): the empty fields, or all of them with
+    # book_replace_series (file_operations/book_sheets.py).
+    book_write_series: bool = False
+    book_replace_series: bool = False
 
     preferred_api_video: str = SERVICE_TMDB
     preferred_api_music: str = SERVICE_DEEZER
@@ -388,6 +433,7 @@ class ConfigManager:
         "igdb_client_secret",
         "google_books_api_key",
         "api_key_fanart",
+        "comicvine_api_key",
     ]
 
     def __init__(self, config_path: Optional[Path] = None):
@@ -444,6 +490,8 @@ class ConfigManager:
                 logger.exception("Configuration loading failed", exc_info=exc)
                 self.config = AppConfig()
         else:
+            # A new install files its books by series.
+            self.config.book_format = SERIES_BOOK_FORMAT
             self.save()
 
         self.config.is_prod = HAS_SECURE_CONSTANTS
@@ -457,6 +505,7 @@ class ConfigManager:
             "spotify_client_id": "SPOTIFY_CLIENT_ID",
             "spotify_client_secret": "SPOTIFY_CLIENT_SECRET",
             "google_books_api_key": "GOOGLE_BOOKS_API_KEY",
+            "comicvine_api_key": "COMICVINE_API_KEY",
             "igdb_client_id": "IGDB_CLIENT_ID",
             "igdb_client_secret": "IGDB_CLIENT_SECRET",
             "client_id_discord": "CLIENT_ID_DISCORD",

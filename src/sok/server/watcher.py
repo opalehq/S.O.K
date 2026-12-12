@@ -42,7 +42,7 @@ from sok.server.history import unchanged
 from sok.server.jobs import Jobs
 from sok.server.renames import RenameError, Renamer
 from sok.server.scans import ScanError, Scans
-from sok.server.settings import MEDIA_TYPES, SOURCES, Settings
+from sok.server.settings import MEDIA_TYPES, Settings
 
 logger = logging.getLogger(__name__)
 
@@ -143,7 +143,7 @@ class Watcher:
             return False
         self._last_check = self._clock()
         self._last_check_date = _now()
-        sources = [s for s in self._settings.folders()[SOURCES] if os.path.isdir(s)]
+        sources = [s for s in self._settings.sources() if os.path.isdir(s)]
         current = await asyncio.to_thread(snapshot, sources)
         finished = {
             path: signature
@@ -256,7 +256,8 @@ class Watcher:
             rows = conn.execute(
                 "SELECT id, files FROM rows WHERE media_type = ? AND status = 'ok'"
                 " AND selected IS NOT NULL AND folder_pending = 0"
-                " AND language_pending = 0"
+                " AND language_pending = 0 AND kind_pending = 0"
+                " AND copies_pending = 0"
                 + (" AND released = 1" if released else "")
                 + " ORDER BY id",
                 (media_type,),

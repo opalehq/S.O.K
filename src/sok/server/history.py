@@ -200,6 +200,10 @@ def describe(
         "covers": covers or [],
         "undone": operation.undone,
         "partly_undone": operation.partly_undone,
+        # The empty folders a fix of the library check removed, and whether
+        # undoing made them again.
+        "removed_folders": list(operation.removed_folders),
+        "folders_back": operation.folders_back,
         "files": [
             {
                 "index": index,
@@ -214,7 +218,15 @@ def describe(
                 # The information written (its fields), and why not, if so.
                 "metadata": move.metadata,
                 "metadata_error": move.metadata_error,
+                # The tags written into a music track, or the series into a
+                # book or a comic (its fields), and why not, if so; undoing
+                # puts the old ones back.
+                "tags": move.tags,
+                "tags_error": move.tags_error,
                 "undone": move.undone,
+                # The day the S.O.K trash was emptied of it: it can no
+                # longer be put back.
+                "purged": move.purged,
                 # The new path of the video a subtitle goes with.
                 "follows": move.follows,
             }

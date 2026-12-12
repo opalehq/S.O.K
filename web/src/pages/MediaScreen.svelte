@@ -9,13 +9,27 @@
   import { screen } from "../lib/screen.svelte";
   import Gauge from "../components/media/Gauge.svelte";
   import Thumb from "../components/media/Thumb.svelte";
+  import CompareTable from "../components/scene/CompareTable.svelte";
+  import TagsTable from "../components/scene/TagsTable.svelte";
   import Facts, { type Fact } from "../components/scene/Facts.svelte";
   import Fan from "../components/scene/Fan.svelte";
   import TrackLanguages from "../components/scene/TrackLanguages.svelte";
+  import { clueText, type FlacSummary } from "../lib/flac";
   import { ApiError } from "../lib/api";
   import { posterColor } from "../lib/color";
+  import {
+    changeText,
+    copiesLine,
+    copiesStatus,
+    filesToSort,
+    isTrack,
+    qualityParts,
+    rowVerdict,
+    trackFormat,
+  } from "../lib/copies";
+  import type { Verdict } from "../lib/copies";
   import { sizeText } from "../lib/disks";
-  import { errorText, searchErrorText } from "../lib/errors";
+  import { errorText, searchErrorText, serviceName } from "../lib/errors";
   import { i18n, t, tn } from "../lib/i18n.svelte";
   import { languageNames } from "../lib/format";
   import { setLight } from "../lib/light.svelte";
@@ -29,18 +43,26 @@
     seasonsOf,
     trackOf,
     formatOf,
+    groupSeries,
+    isComic,
     platformOf,
     loadRows,
+    loadSheet,
+    loadTags,
     matchOf,
     posterUrl,
     searchRow,
     statusOf,
     existingFolder,
     titleOf,
+    volumeCode,
+    type Candidate,
     type FolderMatch,
+    type ListItem,
     type Row,
     type TrackChoice,
   } from "../lib/rows";
+  import { sheetStateText, sheetTable, tracksTable, type Sheet, type Tags } from "../lib/tags";
   import { undo } from "../lib/history";
   import { renames, startRename } from "../lib/renames.svelte";
   import { analysis, refreshSummary, startScan, type RowStatus } from "../lib/scan.svelte";
@@ -55,6 +77,9 @@
   let error = $state("");
   // The row open on the scene, and what the scene shows.
   let openId = $state<number | null>(null);
+  // The key of the open series of books (groupSeries): its volumes show
+  // under its row; its scene shows while no volume is open.
+  let openSeries = $state<string | null>(null);
   // Under 1000px, whether the scene is over the list.
   let sceneOpen = $state(false);
   let view = $state<"scene" | "pick" | "tracks">("scene");
@@ -124,6 +149,7 @@
       filter = "all";
       endPicking();
       openId = null;
+      openSeries = null;
     });
   });
 
@@ -132,6 +158,17 @@
   );
   const ready = $derived(rows?.filter((row) => statusOf(row) === "ok") ?? []);
   const open = $derived(rows?.find((row) => row.id === openId) ?? null);
+  const books = $derived(mediaType === "books");
+  // The books: the volumes of a series share a row (as the desktop app).
+  const items = $derived<ListItem[]>(
+    books ? groupSeries(shown) : shown.map((row) => ({ kind: "row", row })),
+  );
+  const seriesOpen = $derived(
+    items.find(
+      (item): item is Extract<ListItem, { kind: "series" }> =>
+        item.kind === "series" && item.key === openSeries,
+    ) ?? null,
+  );
   const selection = $derived(ready.filter((row) => chosen.includes(row.id)));
   const destinations = $derived(settings.data?.folders[mediaType] ?? []);
   const mode = $derived(settings.data?.settings.file_mode as string | undefined);
@@ -147,7 +184,63 @@
   const episodic = $derived(mediaType === "tv");
   // Music: a grid of covers, an album or a track per tile, counted in tracks.
   const music = $derived(mediaType === "music");
-  const books = $derived(mediaType === "books");
+
+  // The tags a rename writes into the tracks of the album open: asked again
+  // when the album, its match or the settings change.
+  let tags = $state<{ key: string; tags: Tags } | null>(null);
+  const tagsKey = $derived(
+    music && open && open.selected !== null
+      ? [
+          open.id,
+          open.selected,
+          open.files.length,
+          mode,
+          settings.data?.settings.music_write_tags,
+          settings.data?.settings.music_replace_tags,
+        ].join(":")
+      : "",
+  );
+  $effect(() => {
+    const key = tagsKey;
+    const id = open?.id;
+    if (!key || id === undefined || !settings.data?.settings.music_write_tags || mode === "link") {
+      return;
+    }
+    loadTags(id)
+      .then((found) => {
+        if (key === tagsKey) tags = found ? { key, tags: found } : null;
+      })
+      .catch(() => {});
+  });
+  const openTags = $derived(tags && tags.key === tagsKey ? tags.tags : null);
+
+  // The sheet a rename writes into the book or comic open: asked again when
+  // the row, its match or the settings change.
+  let sheet = $state<{ key: string; sheet: Sheet } | null>(null);
+  const sheetKey = $derived(
+    books && open && open.selected !== null
+      ? [
+          open.id,
+          open.selected,
+          mode,
+          settings.data?.settings.book_write_series,
+          settings.data?.settings.book_replace_series,
+        ].join(":")
+      : "",
+  );
+  $effect(() => {
+    const key = sheetKey;
+    const id = open?.id;
+    if (!key || id === undefined || !settings.data?.settings.book_write_series || mode === "link") {
+      return;
+    }
+    loadSheet(id)
+      .then((found) => {
+        if (key === sheetKey) sheet = found ? { key, sheet: found } : null;
+      })
+      .catch(() => {});
+  });
+  const openSheet = $derived(sheet && sheet.key === sheetKey ? sheet.sheet : null);
   const games = $derived(mediaType === "games");
   // The consoles the games are recognized on, for the empty screen.
   const CONSOLES = [
@@ -202,6 +295,7 @@
 
   const lit = $derived.by(() => {
     if (selection.length) return matchOf(selection[0])?.poster ?? null;
+    if (!open && seriesOpen) return matchOf(seriesOpen.rows[0])?.poster ?? null;
     return open ? (matchOf(open)?.poster ?? null) : null;
   });
 
@@ -287,10 +381,126 @@
     }
     openId = row.id;
     anchor = row.id;
+    // A volume keeps its series open; any other row closes it.
+    const key = row.series?.key ?? null;
+    openSeries = items.some((item) => item.kind === "series" && item.key === key) ? key : null;
     searchMessage = "";
     query = row.query ?? titleOf(row);
-    view = row.status === "ok" ? "scene" : "pick";
+    // A PDF of images asks "comic or book?" on its scene.
+    view = row.status === "ok" || row.kind_pending ? "scene" : "pick";
     sceneOpen = true;
+  }
+
+  /** A series of books: its scene, and its volumes under its row; a click
+   * on the open one again folds or unfolds them. */
+  function openSeriesRow(key: string) {
+    if (picking) return;
+    if (key === openSeries && openId === null && !screen.narrow) {
+      folded = !folded;
+    } else {
+      folded = false;
+    }
+    openSeries = key;
+    openId = null;
+    anchor = null;
+    view = "scene";
+    sceneOpen = true;
+  }
+
+  /** The least sure volume of a series: its status is the series's. */
+  function leastSure(volumes: Row[]): Row {
+    const rank = (row: Row) =>
+      row.folder_pending || row.language_pending || row.kind_pending
+        ? 1
+        : (({ ok: readyNotches(row), ambiguous: 2, missing: 0 } as Record<string, number>)[
+            row.status
+          ] ?? -1);
+    return volumes.reduce((least, row) => (rank(row) < rank(least) ? row : least));
+  }
+
+  /** "Series · 3 volumes · 1 volume to pick"; "Manga · 3 volumes" or
+   * "Comics · 3 volumes" when every volume is sure of it. */
+  function seriesNote(volumes: Row[]): string {
+    const waiting = volumes.filter((row) => statusOf(row) !== "ok").length;
+    const kinds = new Set(volumes.map((row) => matchOf(row)?.comic_kind ?? null));
+    const kind = kinds.size === 1 ? [...kinds][0] : null;
+    const n = volumes.length;
+    return [
+      kind === "manga"
+        ? tn("batch_manga_volumes", n, "Manga · {n} volume", "Manga · {n} volumes")
+        : kind === "comics"
+          ? tn("batch_comics_volumes", n, "Comics · {n} volume", "Comics · {n} volumes")
+          : tn("batch_series_volumes", n, "Series · {n} volume", "Series · {n} volumes"),
+      waiting
+        ? tn("batch_volumes_to_pick", waiting, "{n} volume to pick", "{n} volumes to pick")
+        : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  }
+
+  /** The title of a volume; "" when it has none of its own (a comic named
+   * by its series and number). */
+  function volumeTitle(row: Row): string {
+    const match = matchOf(row);
+    if (!match) return "";
+    if (match.service) return row.series?.volume_title ?? "";
+    return match.from_file && match.title === row.series?.name ? "" : (match.title ?? "");
+  }
+
+  /** The service a match was found with: its own (a comic service), else
+   * the one of the media type. */
+  function foundWith(match: Candidate): string {
+    if (match.from_file) return t("batch_found_none", "no database");
+    return match.service ? serviceName(match.service) : service();
+  }
+
+  /** "Manga" or "Comics" when it is sure, else "". */
+  function comicKindText(match: Candidate | null | undefined): string {
+    if (match?.comic_kind === "manga") return t("batch_kind_manga", "Manga");
+    if (match?.comic_kind === "comics") return t("batch_kind_comics", "Comics");
+    return "";
+  }
+
+  function seriesBy(volumes: Row[]): string {
+    return volumes.map((row) => matchOf(row)?.by).find(Boolean) ?? "";
+  }
+
+  /** What the scene of a series says: where it was read, the services, the
+   * format, its files and their size. */
+  function seriesFacts(volumes: Row[]): Fact[] {
+    const read = [...new Set(volumes.map((row) => seriesSourceText(row.series?.source ?? "")))];
+    const files = volumes.flatMap((row) => row.files);
+    const formats = [...new Set(files.map(formatOf).filter(Boolean))].sort();
+    const total = volumes.reduce((sum, row) => sum + (row.size ?? 0), 0);
+    const list: Fact[] = [
+      { label: t("batch_series_read_in", "Series read in"), value: read.join(", ") },
+    ];
+    const via = [
+      ...new Set(
+        volumes
+          .filter((row) => statusOf(row) === "ok")
+          .map((row) => {
+            const match = matchOf(row);
+            return match ? foundWith(match) : "";
+          })
+          .filter(Boolean),
+      ),
+    ];
+    if (via.length) {
+      list.push({ label: t("web_fact_found_via", "Recognized via"), value: via.join(", ") });
+    }
+    list.push({
+      label: t("web_fact_format", "Format"),
+      value: [
+        formats.join(", "),
+        tn("web_n_files", files.length, "{n} file", "{n} files"),
+        size(total),
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    });
+    return list;
   }
 
   /** "That's not it": the results and the search, for the open row. */
@@ -315,6 +525,17 @@
       view = "scene";
     } catch (exc) {
       error = errorText(exc);
+    }
+  }
+
+  /** Say what the PDF of the open row is: it is searched again as that. */
+  async function setPdfKind(kind: "comic" | "book") {
+    if (!open) return;
+    error = "";
+    try {
+      replace(await changeRow(open.id, { pdf_kind: kind }));
+    } catch (exc) {
+      error = exc instanceof ApiError && exc.status === 409 ? searchErrorText(exc) : errorText(exc);
     }
   }
 
@@ -532,7 +753,261 @@
   }
 
   function folderOf(row: Row): string {
+    if (comicsFolder(row)) return comicsFolder(row);
     return destinations[row.destination < destinations.length ? row.destination : 0] ?? "";
+  }
+
+  /** The comics folder, for a comic of the Books tab when one is set. */
+  function comicsFolder(row: Row): string {
+    if (!books || !isComic(row.files[0])) return "";
+    return settings.data?.folders.comics?.[0] ?? "";
+  }
+
+  // ------------------------------------------- A copy the library has
+
+  /** The second line of a row the library has, before "was …": [text,
+   * part in ink]; null when the library has none of its files. */
+  function copiesText(row: Row): [string, string] | null {
+    const line = copiesLine(row);
+    if (!line) return null;
+    const there = `${t("copies_row_there", "Already in your library")} · `;
+    switch (line.kind) {
+      case "better":
+        return [`${t("copies_row_better", "Better version")} · `, line.change];
+      case "unknown":
+        return [there + t("copies_row_unknown", "quality unknown"), ""];
+      case "same":
+        return [there + t("copies_row_same", "same quality"), ""];
+      case "in":
+        return [there, t("copies_row_in", "in {quality}", { quality: line.quality })];
+      case "there_better":
+        return [there, t("copies_row_better_there", "better")];
+      case "pack":
+        return [packText(row), ""];
+    }
+  }
+
+  /** "3 better · 2 new · 1 already there" of a season pack. */
+  function packText(row: Row): string {
+    const pack = row.copies?.pack ?? {};
+    const parts: string[] = [];
+    if (pack.better) parts.push(tn("copies_pack_better", pack.better, "{n} better", "{n} better"));
+    if (pack.new) parts.push(tn("copies_pack_new", pack.new, "{n} new", "{n} new"));
+    if (pack.not_better) {
+      parts.push(
+        tn("copies_pack_there", pack.not_better, "{n} already there", "{n} already there"),
+      );
+    }
+    if (pack.unsure) parts.push(tn("copies_pack_unsure", pack.unsure, "{n} unsure", "{n} unsure"));
+    return parts.join(" · ");
+  }
+
+  /** The line of a music tile the library has, short enough for its
+   * width: "MP3 → FLAC · to replace", "already there, FLAC". */
+  function tileVerdict(row: Row): string {
+    const found = (row.copies?.files ?? []).filter((v): v is Verdict => v !== null);
+    if (!found.length) return "";
+    const better = found.filter((v) => v.verdict === "better");
+    if (better.length === found.length) {
+      const word = copiesWord(row);
+      return word ? `${changeText(better[0])} · ${word}` : changeText(better[0]);
+    }
+    if (new Set(found.map((v) => v.verdict)).size === 1) return episodeVerdict(found[0])[0];
+    return packText(row);
+  }
+
+  // ------------------------------------------------------ Suspect FLAC
+
+  /** Whether the FLAC of a row wait to be read before they replace
+   * anything (a verdict "checking"). */
+  function flacChecking(row: Row): boolean {
+    return (row.copies?.files ?? []).some((v) => v?.reason === "checking");
+  }
+
+  /** The line of a music tile with suspect FLAC, or whose FLAC are read:
+   * [text, tone]; null for none. */
+  function flacTile(row: Row): [string, "caution" | "faint"] | null {
+    if (row.status !== "ok") return null;
+    if (flacChecking(row)) return [t("flac_tile_checking", "Reading the sound…"), "faint"];
+    if (!row.flac?.suspect.length) return null;
+    return row.copies_pending
+      ? [t("flac_tile_pick", "Suspect FLAC · to pick"), "caution"]
+      : [t("flac_tile_ready", "Suspect FLAC · ready"), "caution"];
+  }
+
+  /** Why a suspect FLAC waits, or is sorted as it is; "" for none. */
+  function flacNote(row: Row): string {
+    if (row.status !== "ok") return "";
+    if (flacChecking(row)) {
+      return t(
+        "flac_note_checking",
+        "S.O.K reads the sound of these FLAC before it compares them: a few seconds.",
+      );
+    }
+    if (!row.flac?.suspect.length) return "";
+    if ((row.copies?.files ?? []).some((v) => v?.reason === "suspect")) {
+      return t(
+        "flac_note_pick",
+        "This FLAC was likely made from a compressed file (MP3, AAC…): it does not count as a better version. <b>Your call.</b>",
+      );
+    }
+    return t(
+      "flac_note_ready",
+      "This FLAC was likely made from a compressed file (MP3, AAC…). Your library does not have this album: <b>it is sorted like the others</b>, and the library check will point it out.",
+    );
+  }
+
+  /** The number and the title of a track from its file name. */
+  function suspectLine(path: string): [string, string] {
+    const bare = (path.split(/[\\/]/).pop() ?? path).replace(/\.[^.]+$/, "");
+    const found = /^\s*(?:\d+-)?(\d{1,3})\b\s*[-._]?\s*/.exec(bare);
+    if (!found) return ["", bare];
+    return [found[1].padStart(2, "0"), bare.slice(found[0].length) || bare];
+  }
+
+  /** The word at the right of a row the library has, while it waits. */
+  function copiesWord(row: Row): string {
+    switch (copiesStatus(row)) {
+      case "replace":
+        return t("copies_status_replace", "to replace");
+      case "pick":
+        return t("copies_status_pick", "to pick");
+      case "left":
+        return t("copies_status_left", "left");
+      default:
+        return "";
+    }
+  }
+
+  /** What an episode of a pack is: [text, tone]. */
+  function episodeVerdict(verdict: Verdict | null): [string, "ink" | "accent" | "faint"] {
+    if (!verdict) return [t("copies_episode_new", "new"), "ink"];
+    if (verdict.verdict === "better") return [changeText(verdict), "accent"];
+    if (verdict.verdict === "unsure") return [t("copies_episode_unsure", "unsure"), "accent"];
+    const old = isTrack(verdict) ? trackFormat(verdict.old) : qualityParts(verdict.old).resolution;
+    const there = t("copies_episode_there", "already there");
+    return [old ? `${there}, ${old}` : there, "faint"];
+  }
+
+  function readFromText(where: string): string {
+    const names: Record<string, string> = {
+      name: t("copies_from_name", "file name"),
+      history: t("copies_from_history", "original name"),
+      file: t("copies_from_file", "the file"),
+    };
+    return names[where] ?? where;
+  }
+
+  /** The destination of the scene of a movie the library has: where the
+   * old copy goes once replaced, else where it is, and why the file stays. */
+  const copiesPlace = $derived.by(() => {
+    const copies = open?.copies;
+    const verdict = copies?.files[0];
+    if (!open || !copies || !verdict || open.files.length !== 1) return null;
+    const goes = copies.replace || copies.state === "better";
+    if (goes) {
+      const days = Number(settings.data?.settings.library_trash_days ?? 30);
+      return {
+        label: tn(
+          "copies_old_to_trash",
+          days,
+          "The old one goes to the trash, {n} day",
+          "The old one goes to the trash, {n} days",
+        ),
+        path: verdict.trash,
+        note: "",
+      };
+    }
+    const note =
+      copies.state === "unsure"
+        ? t(
+            "copies_note_unsure",
+            "S.O.K cannot read the quality of the old file. <b>Your call.</b>",
+          )
+        : verdict.reason === "same"
+          ? t(
+              "copies_note_same",
+              "Your library already has it, <b>in the same quality</b>. This file stays where it is.",
+            )
+          : t(
+              "copies_note_better",
+              "Your library already has it, <b>better</b>. This file stays where it is.",
+            );
+    return { label: t("copies_already_here", "Already here"), path: verdict.old_path, note };
+  });
+
+  /** The sheet of a movie the library has: the subtitles of the old copy
+   * kept for the new one, once it goes. */
+  const copiesFacts = $derived.by<Fact[]>(() => {
+    const verdict = open?.copies?.files[0];
+    if (!open?.copies || !verdict || !(open.copies.replace || open.copies.state === "better")) {
+      return [];
+    }
+    return verdict.kept_subtitles.length
+      ? [
+          {
+            label: t("copies_subtitles_kept", "Subtitles kept"),
+            value: verdict.kept_subtitles.join(", "),
+          },
+        ]
+      : [];
+  });
+
+  /** The sheet of a season pack the library has: where the old qualities
+   * were read, what Replace sends to the trash, what stays. */
+  const packFacts = $derived.by<Fact[]>(() => {
+    const copies = open?.copies;
+    if (!open || !copies || open.files.length < 2) return [];
+    const ask = copies.replace || copies.state === "better" || copies.state === "unsure";
+    const sorted = new Set(filesToSort(open, ask).map((file) => file.path));
+    const list: Fact[] = [];
+    const leaving = copies.files.filter((v): v is Verdict => v !== null);
+    const read = [...new Set(leaving.filter((v) => v.old.resolution).map((v) => v.old.read_from))];
+    if (read.length) {
+      list.push({
+        label: t("copies_old_read_in", "Old quality read in"),
+        value: read.map(readFromText).sort().join(", "),
+      });
+    }
+    const trashed = open.files
+      .map((file, i) => [file, copies.files[i]] as const)
+      .filter(([file, v]) => v && sorted.has(file.path))
+      .map(([, v]) => v as Verdict);
+    if (trashed.length) {
+      const count = music
+        ? tn("web_n_tracks", trashed.length, "{n} track", "{n} tracks")
+        : tn("copies_episodes", trashed.length, "{n} episode", "{n} episodes");
+      const bytes = trashed.reduce((sum, v) => sum + (v.old_size ?? 0), 0);
+      list.push({
+        label: t("copies_to_trash", "Goes to the trash"),
+        value: bytes ? `${count} · ${size(bytes)}` : count,
+      });
+    }
+    const stays = open.files.filter((file) => !sorted.has(file.path));
+    if (stays.length) {
+      list.push({
+        label: t("copies_stays", "Stays in the downloads"),
+        value: stays
+          .map((file) =>
+            music
+              ? (trackOf(file).number ?? file.name)
+              : (episodeCode(file)?.slice(3) ?? file.name),
+          )
+          .join(", "),
+      });
+    }
+    return list;
+  });
+
+  /** Replace the copies of the library with the open row, or no longer. */
+  async function setReplace(value: boolean) {
+    if (!open) return;
+    error = "";
+    try {
+      replace(await changeRow(open.id, { replace: value }));
+    } catch (exc) {
+      error = errorText(exc);
+    }
   }
 
   function was(row: Row): string {
@@ -562,7 +1037,22 @@
         label: t("web_fact_format", "Format"),
         value: [format, size(open.size)].filter(Boolean).join(" · "),
       });
+      if (open.pdf?.images_only) {
+        list.push({
+          label: t("batch_content", "Content"),
+          value: t("batch_images_only", "images only"),
+        });
+      }
       if (match?.isbn) list.push({ label: "ISBN", value: match.isbn });
+      if (comicKindText(match)) {
+        list.push({ label: t("batch_comic_type", "Type"), value: comicKindText(match) });
+      }
+      if (match?.from_file) {
+        list.push({
+          label: t("batch_series_read_in", "Series read in"),
+          value: seriesSourceText(match.series_source ?? ""),
+        });
+      }
     } else {
       if (open.quality) list.push({ label: t("web_fact_quality", "Quality"), value: open.quality });
       if (open.size) list.push({ label: t("web_fact_size", "Size"), value: size(open.size) });
@@ -572,10 +1062,44 @@
       list.push(...trackFacts(open));
       list.push({ label: t("web_mode", "Mode"), value: modeWord() });
     }
-    if (service())
-      list.push({ label: t("web_fact_found_via", "Recognized via"), value: service() });
+    if (match && foundWith(match)) {
+      list.push({ label: t("web_fact_found_via", "Recognized via"), value: foundWith(match) });
+    }
     return list;
   });
+
+  /** A sentence cut around its <b></b> part: [before, bold, after]. */
+  function boldParts(text: string): [string, string, string] {
+    const found = text.match(/^(.*?)<b>(.*?)<\/b>(.*)$/s);
+    return found ? [found[1], found[2], found[3]] : [text, "", ""];
+  }
+
+  /** Where the series of a comic was read. */
+  function seriesSourceText(source: string): string {
+    const texts: Record<string, [string, string]> = {
+      name: ["batch_series_from_name", "file name"],
+      comicinfo: ["batch_series_from_comicinfo", "ComicInfo.xml"],
+      epub: ["batch_series_from_epub", "EPUB sheet"],
+      folder: ["batch_series_from_folder", "series folder"],
+    };
+    const [key, fallback] = texts[source] ?? texts.name;
+    return t(key, fallback);
+  }
+
+  /** The line under the title of a comic read from its file: "Astérix ·
+   * Volume 38", or "Volume 103" when its title is the series; of a series a
+   * comic service found: "1997 · Eiichirō Oda · Volume 2". */
+  function comicLine(row: Row): string {
+    const match = matchOf(row);
+    if (!match || match.series_number == null) return "";
+    const volume = t("batch_volume_n", "Volume {n}", { n: match.series_number });
+    if (match.service) {
+      // A series a comic service found: its year and authors, then the volume.
+      return [match.year, match.by, volume].filter(Boolean).join(" · ");
+    }
+    if (!match.from_file) return "";
+    return match.series && match.series !== match.title ? `${match.series} · ${volume}` : volume;
+  }
 
   /** The tracks of the videos of a row without a language, and those a
    * rename fills in. */
@@ -636,9 +1160,9 @@
 
   /** "Hard link to /media/Movies. The files also stay in /downloads…" */
   const modeNote = $derived.by(() => {
-    const folder = destinations[0];
-    if (!folder)
+    if (!destinations[0])
       return t("web_no_destination", "No destination folder yet: choose one in Settings.");
+    const folder = withComics(destinations[0]);
     switch (mode) {
       case "link":
         return t(
@@ -659,6 +1183,23 @@
     }
   });
 
+  /** The books folder, and the comics folder when comics go elsewhere:
+   * "/media/Books, the comics to /media/Comics". */
+  function withComics(folder: string): string {
+    const comics = books ? (settings.data?.folders.comics?.[0] ?? "") : "";
+    if (!comics || comics === folder || !rows?.some((row) => isComic(row.files[0]))) {
+      return folder;
+    }
+    return t("web_folder_with_comics", "{folder}, the comics to {comics}", { folder, comics });
+  }
+
+  /** The notches of a Ready row: 5 with the year of the file, 4 from its
+   * title only, 3 for a comic read from its file alone (as the desktop app). */
+  function readyNotches(row: Row): number {
+    if (matchOf(row)?.from_file) return 3;
+    return row.year ? 5 : 4;
+  }
+
   const FILTERS = $derived<[RowStatus | "all", string][]>([
     ["all", t("web_all", "All")],
     ["ok", t("web_ready_plural", "Ready")],
@@ -666,6 +1207,43 @@
     ["missing", t("web_not_found_plural", "Not found")],
   ]);
 </script>
+
+{#snippet suspectList(flac: FlacSummary)}
+  {@const hidden = flac.suspect.length - 3}
+  {@const clean = flac.tracks - flac.suspect.length}
+  <!-- Three suspect tracks are enough to see the clue; the others are counted. -->
+  <div class="mt-[18px] grid w-full">
+    {#each flac.suspect.slice(0, 3) as track (track.path)}
+      {@const [number, title] = suspectLine(track.path)}
+      <div
+        class="grid grid-cols-[30px_minmax(0,1fr)_auto] gap-2 border-t border-line py-[7px] text-[14px]"
+      >
+        <span class="font-mono text-[12.5px] text-faint">{number || "·"}</span>
+        <span class="truncate">{title}</span>
+        <span class="text-[13px] text-caution">{clueText(track)}</span>
+      </div>
+    {/each}
+    {#if hidden > 0 || clean > 0}
+      <div class="border-t border-line py-[7px] text-[13px] text-muted">
+        {[
+          hidden > 0
+            ? tn("flac_more_suspect", hidden, "+ {n} suspect track", "+ {n} suspect tracks")
+            : "",
+          clean > 0
+            ? tn(
+                "web_library_suspect_rest",
+                clean,
+                "{n} other track, nothing suspect",
+                "{n} other tracks, nothing suspect",
+              )
+            : "",
+        ]
+          .filter(Boolean)
+          .join(" · ")}
+      </div>
+    {/if}
+  </div>
+{/snippet}
 
 {#snippet languageQuestion(row: Row)}
   <!-- It waits for the languages of its tracks: the question first. -->
@@ -690,6 +1268,73 @@
   </div>
 {/snippet}
 
+{#snippet seriesRow(key: string, name: string, volumes: Row[])}
+  {@const first = matchOf(volumes[0])}
+  {@const isOpen = key === openSeries && !picking}
+  {@const format = [...new Set(volumes.map((row) => formatOf(row.files[0])).filter(Boolean))][0]}
+  <div
+    role="button"
+    aria-current={isOpen && openId === null ? "true" : undefined}
+    aria-expanded={isOpen && !folded}
+    class={[
+      "relative grid h-[66px] cursor-pointer grid-cols-[36px_minmax(0,1fr)_auto] items-center gap-x-3.5 rounded-xl px-3.5 transition-colors",
+      isOpen && openId === null
+        ? "bg-raised shadow-[inset_0_1px_0_var(--color-hi)]"
+        : "hover:bg-raised/60",
+    ]}
+    onclick={() => openSeriesRow(key)}
+    onkeydown={(event) => event.key === "Enter" && openSeriesRow(key)}
+    tabindex="0"
+  >
+    <Thumb book poster={first?.poster ?? null} selectable={false} label={name} />
+    <div class="min-w-0">
+      <div class="truncate text-[16px] font-semibold tracking-[-0.01em]">
+        {name}{#if seriesBy(volumes)}<span class="ml-2 text-[14px] font-normal text-muted">
+            {seriesBy(volumes)}
+          </span>{/if}{#if format}<span class="tag ml-2">{format}</span>{/if}
+      </div>
+      <div class="mt-[3px] truncate text-[13px] text-muted">{seriesNote(volumes)}</div>
+    </div>
+    {@render status(leastSure(volumes))}
+  </div>
+  {#if isOpen && !folded}
+    <!-- The volumes of the open series, under its row: a click opens one. -->
+    <div class="mt-0.5 mb-2 ml-16 grid">
+      {#each volumes as row (row.id)}
+        {@const title = volumeTitle(row)}
+        <button
+          type="button"
+          class={[
+            "grid cursor-pointer grid-cols-[62px_minmax(0,1fr)_auto] items-baseline gap-3 rounded-[7px] border-t border-line px-1.5 py-[7px] text-left",
+            row.id === openId ? "bg-raised" : "hover:bg-raised/60",
+          ]}
+          aria-current={row.id === openId ? "true" : undefined}
+          onclick={() => openRow(row)}
+        >
+          <span class="font-mono text-[12.5px] text-faint">{volumeCode(row)}</span>
+          <span class="min-w-0">
+            <span class={["block truncate text-[14px]", !title && "text-faint"]}>
+              {title || t("batch_untitled", "untitled")}
+            </span>
+            <span class="mt-0.5 block truncate font-mono text-[11.5px] text-faint">
+              {t("web_was", "was {name}", { name: row.files[0]?.name ?? "" })}
+            </span>
+          </span>
+          {#if statusOf(row) === "ok"}
+            <span class="text-[12.5px] text-faint">
+              {seriesSourceText(row.series?.source ?? "")}
+            </span>
+          {:else if row.status === "missing" && !row.kind_pending}
+            <span class="text-[12.5px] text-caution">{t("web_status_not_found", "not found")}</span>
+          {:else}
+            <span class="text-[12.5px] text-accent-text">{t("web_status_to_pick", "to pick")}</span>
+          {/if}
+        </button>
+      {/each}
+    </div>
+  {/if}
+{/snippet}
+
 {#snippet status(row: Row)}
   {#if row.folder_pending}
     <span class="text-[12.5px] text-accent-text">
@@ -699,8 +1344,23 @@
     <span class="text-[12.5px] text-accent-text">
       {t("web_status_language_to_pick", "language to pick")}
     </span>
+  {:else if row.kind_pending}
+    <span class="flex items-center gap-2.5 text-[12.5px] text-accent-text">
+      {t("web_status_to_pick", "to pick")}
+      <Gauge notches={row.status === "ok" ? 2 : 0} />
+    </span>
+  {:else if row.status === "ok" && copiesStatus(row)}
+    <span
+      class={[
+        "flex items-center gap-2.5 text-[12.5px]",
+        copiesStatus(row) === "left" ? "text-faint" : "text-accent-text",
+      ]}
+    >
+      {copiesWord(row)}
+      <Gauge notches={readyNotches(row)} />
+    </span>
   {:else if row.status === "ok"}
-    <Gauge notches={5} />
+    <Gauge notches={readyNotches(row)} />
   {:else if row.status === "ambiguous"}
     <span class="flex items-center gap-2.5 text-[12.5px] text-accent-text">
       {t("web_status_to_pick", "to pick")}
@@ -913,117 +1573,162 @@
                   {tn("web_n_tracks", row.files.length, "{n} track", "{n} tracks")}
                 {/if}
               </div>
+              {#if flacTile(row)}
+                {@const [text, tone] = flacTile(row) ?? ["", "faint"]}
+                <!-- Suspect FLAC, or read before they replace anything. -->
+                <div
+                  class={[
+                    "mt-0.5 truncate text-[12.5px]",
+                    tone === "caution" ? "text-caution" : "text-faint",
+                  ]}
+                >
+                  {text}
+                </div>
+              {:else if row.status === "ok" && row.copies}
+                <!-- An album the library has: its verdict, short. -->
+                <div
+                  class={[
+                    "mt-0.5 truncate text-[12.5px]",
+                    copiesStatus(row) === "replace" || copiesStatus(row) === "pick"
+                      ? "text-accent-text"
+                      : "text-faint",
+                  ]}
+                >
+                  {tileVerdict(row)}
+                </div>
+              {/if}
             </div>
           {/each}
         </div>
       {:else}
         <div class="-mx-2.5 grid content-start gap-0.5">
-          {#each shown as row (row.id)}
-            {@const isChosen = chosen.includes(row.id)}
-            {@const match = matchOf(row)}
-            <div
-              role="button"
-              aria-current={row.id === openId && !picking ? "true" : undefined}
-              aria-expanded={episodic ? row.id === openId && !picking && !folded : undefined}
-              class={[
-                "relative grid h-[66px] cursor-pointer grid-cols-[36px_minmax(0,1fr)_auto] items-center gap-x-3.5 rounded-xl px-3.5 transition-colors",
-                isChosen
-                  ? "bg-accent-soft"
-                  : row.id === openId && !picking
-                    ? "bg-raised shadow-[inset_0_1px_0_var(--color-hi)]"
-                    : "hover:bg-raised/60",
-              ]}
-              onclick={(event) => click(row, event)}
-              onkeydown={(event) => event.key === "Enter" && openRow(row)}
-              use:longpress={() => statusOf(row) === "ok" && mark(row)}
-              tabindex="0"
-            >
-              <Thumb
-                book={books}
-                poster={match?.poster ?? null}
-                chosen={isChosen}
-                marks={picking}
-                selectable={statusOf(row) === "ok"}
-                label={t("web_choose_row", "Choose {title}", { title: titleOf(row) })}
-                onmark={() => mark(row)}
-              />
-              <div class="min-w-0">
-                <div
-                  class={[
-                    "truncate text-[16px] font-semibold tracking-[-0.01em]",
-                    row.status === "missing" && "text-caution",
-                  ]}
-                >
-                  {row.status === "missing"
-                    ? t("web_unknown_title", "Unknown title")
-                    : titleOf(row)}
-                  {#if books}
-                    {#if match?.by}<span class="ml-2 text-[14px] font-normal text-muted">
-                        {match.by}
-                      </span>{/if}{#if formatOf(row.files[0])}<span class="tag ml-2">
-                        {formatOf(row.files[0])}
-                      </span>{/if}
-                  {:else if games && platformOf(row)}<span class="tag ml-2">{platformOf(row)}</span>
-                  {:else if match?.year}<small
-                      class="ml-2 font-mono text-[12.5px] font-normal text-faint"
-                    >
-                      {match.year}
-                    </small>{/if}
-                </div>
-                {#if episodic}
-                  <div class="mt-[3px] truncate text-[13px] text-faint">{seasonLine(row)}</div>
-                {:else}
-                  <div class="mt-[3px] truncate font-mono text-[12px] text-faint">{was(row)}</div>
-                {/if}
-              </div>
-              {@render status(row)}
-            </div>
-            {#if episodic && row.id === openId && !picking && !folded}
-              <!-- The episodes of the open series, under its row. -->
-              <div class="mt-0.5 mb-2 ml-16 grid">
-                {#each allEpisodes ? row.files : row.files.slice(0, EPISODES_SHOWN) as file (file.path)}
+          {#each items as item (item.kind === "row" ? item.row.id : item.key)}
+            {#if item.kind === "series"}
+              {@render seriesRow(item.key, item.name, item.rows)}
+            {:else}
+              {@const row = item.row}
+              {@const isChosen = chosen.includes(row.id)}
+              {@const match = matchOf(row)}
+              <div
+                role="button"
+                aria-current={row.id === openId && !picking ? "true" : undefined}
+                aria-expanded={episodic ? row.id === openId && !picking && !folded : undefined}
+                class={[
+                  "relative grid h-[66px] cursor-pointer grid-cols-[36px_minmax(0,1fr)_auto] items-center gap-x-3.5 rounded-xl px-3.5 transition-colors",
+                  isChosen
+                    ? "bg-accent-soft"
+                    : row.id === openId && !picking
+                      ? "bg-raised shadow-[inset_0_1px_0_var(--color-hi)]"
+                      : "hover:bg-raised/60",
+                ]}
+                onclick={(event) => click(row, event)}
+                onkeydown={(event) => event.key === "Enter" && openRow(row)}
+                use:longpress={() => statusOf(row) === "ok" && mark(row)}
+                tabindex="0"
+              >
+                <Thumb
+                  book={books}
+                  poster={match?.poster ?? null}
+                  chosen={isChosen}
+                  marks={picking}
+                  selectable={statusOf(row) === "ok"}
+                  label={t("web_choose_row", "Choose {title}", { title: titleOf(row) })}
+                  onmark={() => mark(row)}
+                />
+                <div class="min-w-0">
                   <div
-                    class="grid grid-cols-[62px_minmax(0,1fr)] gap-3 border-t border-line py-[7px]"
+                    class={[
+                      "truncate text-[16px] font-semibold tracking-[-0.01em]",
+                      row.status === "missing" && "text-caution",
+                    ]}
                   >
-                    <span class="font-mono text-[12.5px] text-faint">
-                      {episodeCode(file) ?? "—"}
-                    </span>
-                    <div class="min-w-0">
-                      <div class="truncate text-[14px]">{episodeTitle(file) ?? "—"}</div>
-                      <div class="mt-0.5 truncate font-mono text-[11.5px] text-faint">
-                        {t("web_was", "was {name}", { name: file.name })}
+                    {row.status === "missing"
+                      ? t("web_unknown_title", "Unknown title")
+                      : titleOf(row)}
+                    {#if books}
+                      {#if match?.by}<span class="ml-2 text-[14px] font-normal text-muted">
+                          {match.by}
+                        </span>{/if}{#if formatOf(row.files[0])}<span class="tag ml-2">
+                          {formatOf(row.files[0])}
+                        </span>{/if}
+                    {:else if games && platformOf(row)}<span class="tag ml-2"
+                        >{platformOf(row)}</span
+                      >
+                    {:else if match?.year}<small
+                        class="ml-2 font-mono text-[12.5px] font-normal text-faint"
+                      >
+                        {match.year}
+                      </small>{/if}
+                  </div>
+                  {#if episodic}
+                    <div class="mt-[3px] truncate text-[13px] text-faint">
+                      {seasonLine(row)}{#if row.copies}<span class="text-muted"
+                          >{` · ${packText(row)}`}</span
+                        >{/if}
+                    </div>
+                  {:else if copiesText(row)}
+                    {@const [line, ink] = copiesText(row) ?? ["", ""]}
+                    <!-- "Better version · 1080p → 4K · was …" -->
+                    <div class="mt-[3px] truncate text-[12.5px] text-muted">
+                      {line}{#if ink}<span class="text-ink">{ink}</span>{/if}<span
+                        class="font-mono text-[12px] text-faint"
+                      >
+                        · {was(row)}</span
+                      >
+                    </div>
+                  {:else}
+                    <div class="mt-[3px] truncate font-mono text-[12px] text-faint">{was(row)}</div>
+                  {/if}
+                </div>
+                {@render status(row)}
+              </div>
+              {#if episodic && row.id === openId && !picking && !folded}
+                <!-- The episodes of the open series, under its row. -->
+                <div class="mt-0.5 mb-2 ml-16 grid">
+                  {#each allEpisodes ? row.files : row.files.slice(0, EPISODES_SHOWN) as file (file.path)}
+                    <div
+                      class="grid grid-cols-[62px_minmax(0,1fr)] gap-3 border-t border-line py-[7px]"
+                    >
+                      <span class="font-mono text-[12.5px] text-faint">
+                        {episodeCode(file) ?? "—"}
+                      </span>
+                      <div class="min-w-0">
+                        <div class="truncate text-[14px]">{episodeTitle(file) ?? "—"}</div>
+                        <div class="mt-0.5 truncate font-mono text-[11.5px] text-faint">
+                          {t("web_was", "was {name}", { name: file.name })}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                {/each}
-                <div
-                  class="flex items-baseline justify-between gap-4 border-t border-line py-[7px]"
-                >
-                  {#if !allEpisodes && row.files.length > EPISODES_SHOWN}
+                  {/each}
+                  <div
+                    class="flex items-baseline justify-between gap-4 border-t border-line py-[7px]"
+                  >
+                    {#if !allEpisodes && row.files.length > EPISODES_SHOWN}
+                      <button
+                        type="button"
+                        class="cursor-pointer text-left text-[13px] text-muted hover:text-ink"
+                        onclick={() => (allEpisodes = true)}
+                      >
+                        {tn(
+                          "web_more_episodes",
+                          row.files.length - EPISODES_SHOWN,
+                          "+ {n} other episode",
+                          "+ {n} other episodes",
+                        )}
+                      </button>
+                    {:else}
+                      <span></span>
+                    {/if}
                     <button
                       type="button"
-                      class="cursor-pointer text-left text-[13px] text-muted hover:text-ink"
-                      onclick={() => (allEpisodes = true)}
+                      class="cursor-pointer text-[13px] text-faint hover:text-ink"
+                      onclick={() => (folded = true)}
                     >
-                      {tn(
-                        "web_more_episodes",
-                        row.files.length - EPISODES_SHOWN,
-                        "+ {n} other episode",
-                        "+ {n} other episodes",
-                      )}
+                      {t("web_hide_episodes", "Hide the episodes")}
                     </button>
-                  {:else}
-                    <span></span>
-                  {/if}
-                  <button
-                    type="button"
-                    class="cursor-pointer text-[13px] text-faint hover:text-ink"
-                    onclick={() => (folded = true)}
-                  >
-                    {t("web_hide_episodes", "Hide the episodes")}
-                  </button>
+                  </div>
                 </div>
-              </div>
+              {/if}
             {/if}
           {:else}
             <p class="px-3.5 py-6 text-[14px] text-muted">
@@ -1331,6 +2036,63 @@
             </div>
           {/if}
         </div>
+      {:else if !open && seriesOpen}
+        <!-- The scene of a series of books: its volumes stacked. -->
+        {@const volumes = seriesOpen.rows}
+        {@const covers = volumes
+          .slice(0, 4)
+          .map((row) => bigPosterUrl(matchOf(row)?.poster ?? null))}
+        <div class="relative h-[285px]" style:width="{190 + (covers.length - 1) * 14}px">
+          {#each covers as cover, i (i)}
+            <div
+              class="absolute top-0 h-[285px] w-[190px] rounded-[3px_8px_8px_3px] bg-raised bg-cover bg-center shadow-[0_30px_60px_var(--drop),inset_0_1px_0_rgb(255_255_255/0.25)]"
+              style:left="{i * 14}px"
+              style:top="{i * 3}px"
+              style:height="{285 - i * 6}px"
+              style:z-index={10 - i}
+              style:filter={i ? `brightness(${1 - 0.15 * i})` : undefined}
+              style:background-image={cover ? `url("${cover}")` : undefined}
+            ></div>
+          {/each}
+        </div>
+        <div
+          class="mt-[18px] h-5 w-[200px] rounded-[50%] bg-[radial-gradient(closest-side,var(--drop),transparent)]"
+        ></div>
+        <p class="mt-[22px] text-center text-[30px] leading-[1.1] font-[650] tracking-[-0.035em]">
+          {seriesOpen.name}
+        </p>
+        <p class="mt-2.5 text-center text-[14px] text-muted">
+          {[
+            seriesBy(volumes),
+            tn("batch_series_of", volumes.length, "series of {n} volume", "series of {n} volumes"),
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+        </p>
+        <div class="mt-[18px] flex flex-wrap justify-center gap-1.5">
+          {#each volumes as row (row.id)}
+            <button
+              type="button"
+              class={[
+                "cursor-pointer rounded-[7px] bg-raised px-2.5 py-[7px] font-mono text-[12px] shadow-[inset_0_1px_0_var(--color-hi)] hover:text-accent-text",
+                statusOf(row) !== "ok" && "text-accent-text",
+              ]}
+              title={volumeTitle(row) || row.files[0]?.name}
+              onclick={() => openRow(row)}
+            >
+              {volumeCode(row)}
+            </button>
+          {/each}
+        </div>
+        <div class="mt-[26px] w-full"><Facts facts={seriesFacts(volumes)} /></div>
+        {#if volumes[0].files[0]?.new_name && folderOf(volumes[0])}
+          <div class="mt-[22px] w-full">
+            <p class="text-[13px] text-muted">{t("web_will_go_here", "Will be put here")}</p>
+            <p class="mt-1.5 font-mono text-[13px] leading-[1.4] [overflow-wrap:anywhere]">
+              {#each breakable(targetOf(volumes[0])) as part, i (i)}{part}<wbr />{/each}
+            </p>
+          </div>
+        {/if}
       {:else if open}
         <!-- The scene of the open row. -->
         {@const match = matchOf(open)}
@@ -1378,6 +2140,37 @@
               </span>
             {/each}
           </div>
+          {#if open.copies}
+            <!-- The episodes of a pack the library has, and what each is. -->
+            <div class="mt-[18px] grid w-full">
+              {#each open.files as file, i (file.path)}
+                {@const [text, tone] = episodeVerdict(open.copies.files[i] ?? null)}
+                <div
+                  class="grid grid-cols-[52px_minmax(0,1fr)_auto] gap-3 border-t border-line py-[7px] text-[14px]"
+                >
+                  <span class="font-mono text-[12.5px] text-faint">
+                    {episodeCode(file)?.slice(3) ?? "—"}
+                  </span>
+                  <span class="truncate">{episodeTitle(file) ?? file.name}</span>
+                  <span
+                    class={[
+                      "font-mono text-[12.5px]",
+                      tone === "accent"
+                        ? "text-accent-text"
+                        : tone === "faint"
+                          ? "text-faint"
+                          : "text-ink",
+                    ]}
+                  >
+                    {text}
+                  </span>
+                </div>
+              {/each}
+            </div>
+            {#if packFacts.length}
+              <div class="mt-[18px] w-full"><Facts facts={packFacts} /></div>
+            {/if}
+          {/if}
           {#if open.language_pending}{@render languageQuestion(open)}{/if}
           {@const tracks = trackFacts(open)}
           {#if tracks.length}
@@ -1396,38 +2189,99 @@
               .filter(Boolean)
               .join(" · ")}
           </p>
-          <div class="mt-[18px] grid w-full">
-            {#each open.files.slice(0, TRACKS_SHOWN) as file (file.path)}
-              {@const track = trackOf(file)}
-              <div
-                class="grid grid-cols-[30px_minmax(0,1fr)] gap-2 border-t border-line py-[7px] text-[14px]"
-              >
-                <span class="font-mono text-[12.5px] text-faint">{track.number ?? "·"}</span>
-                <span class="truncate">{track.title}</span>
-              </div>
-            {/each}
-            {#if open.files.length > TRACKS_SHOWN}
-              <div class="border-t border-line py-[7px] text-[13px] text-muted">
-                {tn(
-                  "web_more_tracks",
-                  open.files.length - TRACKS_SHOWN,
-                  "+ {n} track",
-                  "+ {n} tracks",
-                )}
-              </div>
+          {@const verdict = rowVerdict(open)}
+          {#if verdict}
+            <!-- An album or a track the library has: its before / after
+                 instead of its tracks. -->
+            <div class="mt-[26px] w-full"><CompareTable {verdict} /></div>
+            {#if open.flac?.suspect.length}{@render suspectList(open.flac)}{/if}
+            {#if packFacts.length}
+              <div class="mt-[18px] w-full"><Facts facts={packFacts} /></div>
             {/if}
-          </div>
+          {:else if open.flac?.suspect.length}
+            <!-- The suspect tracks instead of the tracks. -->
+            {@render suspectList(open.flac)}
+          {:else if openTags}
+            <!-- What S.O.K writes into the tracks (music_write_tags). -->
+            <div class="mt-[26px] w-full"><TagsTable table={tracksTable(openTags)} /></div>
+          {:else}
+            <div class="mt-[18px] grid w-full">
+              {#each open.files.slice(0, TRACKS_SHOWN) as file (file.path)}
+                {@const track = trackOf(file)}
+                <div
+                  class="grid grid-cols-[30px_minmax(0,1fr)] gap-2 border-t border-line py-[7px] text-[14px]"
+                >
+                  <span class="font-mono text-[12.5px] text-faint">{track.number ?? "·"}</span>
+                  <span class="truncate">{track.title}</span>
+                </div>
+              {/each}
+              {#if open.files.length > TRACKS_SHOWN}
+                <div class="border-t border-line py-[7px] text-[13px] text-muted">
+                  {tn(
+                    "web_more_tracks",
+                    open.files.length - TRACKS_SHOWN,
+                    "+ {n} track",
+                    "+ {n} tracks",
+                  )}
+                </div>
+              {/if}
+            </div>
+          {/if}
+          {#if flacNote(open)}
+            {@const [before, bold, after] = boldParts(flacNote(open))}
+            <p class="mt-4 w-full text-[13px] leading-normal text-muted">
+              {before}<b class="font-medium text-ink">{bold}</b>{after}
+            </p>
+          {/if}
         {:else}
           <p class="mt-[26px] text-center text-[30px] leading-[1.1] font-[650] tracking-[-0.035em]">
             {titleOf(open)}
           </p>
-          {#if match?.year || match?.by}
+          {#if comicLine(open)}
+            <p class="mt-1.5 text-center text-[15px] text-muted">{comicLine(open)}</p>
+          {:else if match?.year || match?.by}
             <p class="mt-1.5 text-center text-[15px] text-muted">
               {[match?.year, match?.by].filter(Boolean).join(" · ")}
             </p>
           {/if}
           {#if open.language_pending}{@render languageQuestion(open)}{/if}
-          <div class="mt-[26px] w-full"><Facts {facts} /></div>
+          {#if copiesPlace && open.copies?.files[0]}
+            <!-- The before / after of a movie the library has. -->
+            <div class="mt-[26px] w-full"><CompareTable verdict={open.copies.files[0]} /></div>
+            {#if copiesFacts.length}
+              <div class="mt-[18px] w-full"><Facts facts={copiesFacts} /></div>
+            {/if}
+          {:else if openSheet && openSheet.state !== "cannot"}
+            <!-- What S.O.K writes into the sheet (book_write_series). -->
+            <div class="mt-[26px] w-full"><TagsTable table={sheetTable(openSheet)} /></div>
+            <div class="mt-[18px] w-full"><Facts {facts} /></div>
+          {:else}
+            <div class="mt-[26px] w-full">
+              <Facts
+                facts={openSheet
+                  ? [
+                      ...facts,
+                      {
+                        label: t("sheet_in_file", "In the file"),
+                        value: sheetStateText(openSheet),
+                      },
+                    ]
+                  : facts}
+              />
+            </div>
+          {/if}
+          {#if match?.from_file}
+            {@const [before, bold, after] = boldParts(
+              t(
+                "batch_comic_from_file",
+                "No database knows it. <b>The file is enough to put it away</b>; check the title first.",
+              ),
+            )}
+            <!-- A comic no service knows: the file is enough. -->
+            <p class="mt-3 w-full text-[13px] leading-normal text-muted">
+              {before}<b class="font-medium text-ink">{bold}</b>{after}
+            </p>
+          {/if}
         {/if}
         {@const existing = existingFolder(open)}
         {#if episodic && open.series_folder && (open.folder_pending || askFolder)}
@@ -1491,6 +2345,20 @@
               {/each}
             </div>
           </div>
+        {:else if copiesPlace}
+          <!-- A movie the library has: where its old copy is, or goes. -->
+          <div class="mt-[22px] w-full">
+            {#if copiesPlace.note}
+              {@const [before, bold, after] = boldParts(copiesPlace.note)}
+              <p class="mb-3.5 text-[13px] leading-normal text-muted">
+                {before}<b class="font-medium text-ink">{bold}</b>{after}
+              </p>
+            {/if}
+            <p class="text-[13px] text-muted">{copiesPlace.label}</p>
+            <p class="mt-1.5 font-mono text-[13px] leading-[1.4] [overflow-wrap:anywhere]">
+              {#each breakable(copiesPlace.path) as part, i (i)}{part}<wbr />{/each}
+            </p>
+          </div>
         {:else if open.files[0]?.new_name && folderOf(open)}
           <div class="mt-[22px] w-full">
             <p class="text-[13px] text-muted">{t("web_will_go_here", "Will be put here")}</p>
@@ -1518,7 +2386,7 @@
                 {t("web_change_folder", "Change folder")}
               </button>
             {/if}
-            {#if destinations.length > 1 && !existing}
+            {#if destinations.length > 1 && !existing && !comicsFolder(open)}
               <div class="mt-2.5 flex flex-wrap gap-3.5 font-mono text-[13px] text-faint">
                 {#each destinations as folder, index (folder)}
                   {@const on =
@@ -1540,10 +2408,34 @@
             {/if}
           </div>
         {/if}
-        <div class="mt-6 flex gap-2.5">
+        <div class="mt-6 flex flex-wrap justify-center gap-2.5">
+          {#if open.copies && open.status === "ok"}
+            {@const copies = open.copies}
+            <!-- A copy the library has: Replace it, or keep it after all. -->
+            <button type="button" class="key key-sm" onclick={() => setReplace(!copies.replace)}>
+              {copies.replace
+                ? t("copies_keep_old", "Keep the old one")
+                : copies.state === "better" || copies.state === "unsure"
+                  ? t("copies_replace", "Replace")
+                  : t("copies_replace_anyway", "Replace anyway")}
+            </button>
+          {/if}
           <button type="button" class="key key-sm" onclick={() => openPicker(open)}>
             {t("web_not_it", "That's not it")}
           </button>
+          {#if open.pdf}
+            <!-- A PDF: a comic or a book? Both while it waits (only images). -->
+            {#if open.kind_pending || !isComic(open.files[0])}
+              <button type="button" class="key key-sm" onclick={() => setPdfKind("comic")}>
+                {t("batch_is_comic", "It's a comic")}
+              </button>
+            {/if}
+            {#if open.kind_pending || isComic(open.files[0])}
+              <button type="button" class="key key-sm" onclick={() => setPdfKind("book")}>
+                {t("batch_is_book", "It's a book")}
+              </button>
+            {/if}
+          {/if}
         </div>
       {/if}
     {/snippet}

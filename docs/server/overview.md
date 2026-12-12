@@ -28,7 +28,7 @@ SOK_CONFIG_DIR=/tmp/sok-config uv run sok-server
 | `SOK_AFTER_RENAME`             | A command run after each rename (see [Notifications](#notifications))  |
 | `SOK_AUTH=none`                | Turns the login off, behind a reverse proxy that asks for one          |
 | `SOK_LOG_LEVEL`                | Level of the log: `DEBUG`, `INFO` (default)…                           |
-| `SOK_MKVMERGE`                 | Path of `mkvmerge`, when it is not in the `PATH` (conversion to MKV)   |
+| `SOK_MKVMERGE`                 | Path of `mkvmerge` when not in the `PATH` (MKV); wins over the settings|
 | `SOK_MKVPROPEDIT`              | Path of `mkvpropedit` (track languages); next to `mkvmerge` by default |
 | `SOK_MKVEXTRACT`               | Path of `mkvextract` (subtitle text); next to `mkvmerge` by default    |
 | `SOK_WEB_DIR`                  | Folder of the built interface, `web/dist` of the repository by default |
@@ -82,27 +82,33 @@ pull it without logging in.
 
 ## Code
 
-| File                                          | Contents                                                                             |
-| --------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `server/app.py`                               | `create_app(folder)`, the logging and `main()`                                       |
-| `server/db.py`                                | `Database`: `sok.db` and its migrations                                              |
-| `server/auth.py`                              | `Accounts`: the account, the password check, the sessions; `auth_disabled()`         |
-| `server/api/auth.py`                          | The routes of the account and the session, and `require_login`                       |
-| `server/api/health.py`                        | `GET /api/health`                                                                    |
-| `server/settings.py`                          | `Settings`: the settings, the keys, the folders, the notifications; `check_link()`   |
-| `server/api/settings.py`                      | The routes of the settings                                                           |
-| `server/scans.py`                             | `Scans`: the analyses, the rows, the files to check                                  |
-| `server/events.py`                            | `EventBus`: the events sent to the browsers                                          |
-| `server/api/scans.py`, `server/api/events.py` | The routes of the analyses and `GET /api/events`                                     |
-| `server/search.py`, `server/api/rows.py`      | `Searcher`: the search of the rows, their changes and what the tabs show; its routes |
-| `server/jobs.py`                              | `Jobs`: the slot of the background work, one analysis or one rename at a time        |
-| `server/renames.py`                           | `Renamer`: the renames                                                               |
-| `server/metadata.py`                          | What a rename writes into a video: `video_info()` of a row (`write_metadata`)        |
-| `server/history.py`                           | `History`: the rename history in the database                                        |
-| `server/api/renames.py`                       | The routes of the renames and of the history                                         |
-| `server/api/web.py`                           | Serves the built interface (`web/dist`)                                              |
-| `server/watcher.py`, `server/api/watch.py`    | `Watcher`: the automatic sorting of the source folders; `GET /api/watch`             |
-| `server/notify.py`                            | `Notifier`: Discord, Jellyfin, Plex, a webhook and a script after each rename        |
+| File                                          | Contents                                                                                    |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `server/app.py`                               | `create_app(folder)`, the logging and `main()`                                              |
+| `server/db.py`                                | `Database`: `sok.db` and its migrations                                                     |
+| `server/auth.py`                              | `Accounts`: the account, the password check, the sessions; `auth_disabled()`                |
+| `server/api/auth.py`                          | The routes of the account and the session, and `require_login`                              |
+| `server/api/health.py`                        | `GET /api/health`                                                                           |
+| `server/settings.py`                          | `Settings`: the settings, the keys, the folders, the notifications; `check_link()`          |
+| `server/api/settings.py`                      | The routes of the settings                                                                  |
+| `server/scans.py`                             | `Scans`: the analyses, the rows, the files to check                                         |
+| `server/events.py`                            | `EventBus`: the events sent to the browsers                                                 |
+| `server/api/scans.py`, `server/api/events.py` | The routes of the analyses and `GET /api/events`                                            |
+| `server/search.py`, `server/api/rows.py`      | `Searcher`: the search of the rows, their changes and what the tabs show; its routes        |
+| `server/jobs.py`                              | `Jobs`: the slot of the background work, one analysis, rename or library check at a time    |
+| `server/renames.py`                           | `Renamer`: the renames                                                                      |
+| `server/copies.py`                            | A movie or an episode the library already has: what a rename takes and what the row shows   |
+| `server/metadata.py`                          | What a rename writes into a video: `video_info()` of a row (`write_metadata`)               |
+| `server/history.py`                           | `History`: the rename history in the database                                               |
+| `server/api/renames.py`                       | The routes of the renames and of the history                                                |
+| `server/api/web.py`                           | Serves the built interface (`web/dist`)                                                     |
+| `server/watcher.py`, `server/api/watch.py`    | `Watcher`: the automatic sorting of the source folders; `GET /api/watch`                    |
+| `server/notify.py`                            | `Notifier`: the events to each target (Discord, ntfy, Gotify, Telegram, e-mail, Apprise, Jellyfin, Plex, a webhook, a script); the queue |
+| `server/notify_render.py`                     | What a notification says (`message()`), and how each service shows it                       |
+| `server/library.py`, `server/api/library.py`  | `Library`: the check of the library, its last report, its fixes, the night work; its routes |
+| `server/seedbox.py`                           | `Fetcher`: one pass that fetches the finished files of a seedbox; `check_connection()`      |
+| `server/flac.py`                              | `FlacReader`: the fake FLAC check of the new tracks, in the background                      |
+| `server/tracks.py`                            | `TrackCache`: the audio and subtitle tracks of the videos read by an analysis; what a row says of them |
 
 `create_app()` opens the database when the application starts (its lifespan),
 creates the account from `SOK_USERNAME` and `SOK_PASSWORD` if needed, and puts
@@ -129,6 +135,7 @@ JSON under `/api`. FastAPI's own `/docs` page is turned off.
 | `GET /api/settings/disks`              | Yes   | The disks of the folders and the average size of the movies waiting (see [Analyses](#analyses))                                  |
 | `GET /api/settings/browse?path=`       | Yes   | The subfolders of a folder of the server, for the folder browser (`404` `unreadable_folder`)                                     |
 | `POST /api/settings/test-key`          | Yes   | `{service, key?, secret?}`: whether a key works (see [Testing a key](#testing-a-key))                                            |
+| `POST /api/settings/telegram-chats`    | Yes   | `{token}`: the chats that wrote to the Telegram bot (see [Notifications](#notifications)); answers `{"chats", "error"}` |
 | `POST /api/settings/test-notification` | Yes   | `{target}`: sends a test (see [Notifications](#notifications)); answers `{"ok", "error"}`                                        |
 | `POST /api/scans`                      | Yes   | Starts an analysis (`202`, `{"id"}`); `409` with `already_running`, `rename_running` or `no_sources`                             |
 | `GET /api/scans/current`               | Yes   | The last analysis, the counts of the rows and the files to check (see [Analyses](#analyses))                                     |
@@ -139,12 +146,26 @@ JSON under `/api`. FastAPI's own `/docs` page is turned off.
 | `GET /api/rows/{id}`                   | Yes   | One row                                                                                                                          |
 | `PATCH /api/rows/{id}`                 | Yes   | `{selected?, destination?, folder?}`: picks a candidate (the row is then Ready), a destination folder, or the folder of a series |
 | `POST /api/rows/{id}/search`           | Yes   | `{query?}`: searches the row again, with the text typed; `409` when a key stops it                                               |
+| `GET /api/rows/{id}/tags`              | Yes   | What a rename writes into the tracks of a music row (`{tags: {rows, completed, total}}`), `{tags: null}` when it writes nothing |
+| `GET /api/rows/{id}/sheet`             | Yes   | What a rename writes into the sheet of a book or a comic (`{sheet: {rows, state, kind}}`), `{sheet: null}` when it writes nothing |
 | `POST /api/renames`                    | Yes   | `{type, rows?}`: renames the Ready rows of a tab (`202`, `{"id"}`); see [Renames](#renames)                                      |
 | `GET /api/renames/current`             | Yes   | The last rename: its progress, then its result                                                                                   |
 | `GET /api/history`                     | Yes   | The operations of the history, newest first (see [History](#history))                                                            |
 | `POST /api/history/{id}/undo`          | Yes   | `{index?}`: undoes the operation, or one of its files; answers what was put back                                                 |
 | `GET /api/processed`                   | Yes   | The files already processed (see [Files already processed](#files-already-processed))                                            |
 | `POST /api/processed/forget`           | Yes   | `{paths}`: the next analysis takes these files again; answers `{"forgotten"}`                                                    |
+| `GET /api/library`                     | Yes   | The library check: running, last report, next weekly check (see [Library check](#library-check))                                 |
+| `POST /api/library/check`              | Yes   | Starts a check (`202`); `409` with `already_running`, `scan_running`, `rename_running` or `no_destination`                       |
+| `POST /api/library/stop`               | Yes   | Stops the running check; the report before it stays (`409` `not_running`)                                                        |
+| `POST /api/library/fix`                | Yes   | `{ids, keep?}`: fixes findings as one operation of the history; answers `{fixed, left, operation}`                               |
+| `POST /api/library/leave`              | Yes   | `{id, left?}`: leaves a finding as it is, or shows it again (`left: false`)                                                      |
+| `POST /api/library/choose`             | Yes   | `{id, candidate?, searched?}`: which series or album an `unidentified` finding is, looked up at once                             |
+| `POST /api/library/search`             | Yes   | `{id, title?, artist?, album?}`: searches by hand the series or album of an `unidentified` finding (`details.searched`)          |
+| `GET /api/seedbox`                     | Yes   | The seedbox: `settings` (no password, no key) and `status` (see [Seedbox](#seedbox))                                             |
+| `PATCH /api/seedbox`                   | Yes   | `{fields}`: changes its settings; a secret given empty is removed, one left out is kept; answers like `GET`                      |
+| `POST /api/seedbox/test`               | Yes   | `{fields}`: connects with them over the saved ones, without saving; answers `{ok, error, remote_count, to_fetch, free}`          |
+| `POST /api/seedbox/pass`               | Yes   | A pass now (`202`); `409` with `seedbox_off` or `already_running`                                                                |
+| `POST /api/seedbox/trust-key`          | Yes   | Trusts the next key of the seedbox, after `host_key_changed`                                                                     |
 
 The interface starts with `GET /api/session`: no account → the first launch
 assistant; an account and no session → the login page; a session on a server
@@ -199,8 +220,8 @@ interface at each change and sends the `/api` requests to the server.
 | File                         | Contents                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `src/App.svelte`             | The first page: the assistant without an account or until the server is configured, the login without a session, else the app (directly with `SOK_AUTH=none`)                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `src/pages/`                 | `Setup` (the first launch assistant), `Login`, `Shell` (the navigation, the light of the scene and the page of the address), `Analysis`, `MediaScreen` (the screen of a media type), `History` (with `/history/processed`), `Settings`                                                                                                                                                                                                                                                                                                                                         |
-| `src/components/`            | `nav/NavBar` (the typographic navigation) and `nav/Cube` (the logo cube), `layout/Split` (a screen: the list, then the scene), `scene/Fan` (covers fanned out) and `scene/Facts` (a dotted sheet), `media/Thumb` (a poster, a cover, a book or a tile, with the mark of the selection) and `media/Gauge` (the 5 notches), `settings/*` (the lines of the Settings, the folder browser `FolderPicker`, the dial `SortDial`, the name preview `NamePreview`), `layout/Mark` (the mark alone) and `layout/SceneLight` (the light of the scene, painted behind everything), `Icon` |
+| `src/pages/`                 | `Setup` (the first launch assistant), `Login`, `Shell` (the navigation, the light of the scene and the page of the address), `Analysis`, `MediaScreen` (the screen of a media type), `Library` (the library check), `History` (with `/history/processed`), `Settings`                                                                                                                                                                                                                                                                                                                                         |
+| `src/components/`            | `nav/NavBar` (the typographic navigation) and `nav/Cube` (the logo cube), `layout/Split` (a screen: the list, then the scene), `scene/Fan` (covers fanned out) and `scene/Facts` (a dotted sheet: a label keeps up to 60% of the width, a long value goes on several lines), `media/Thumb` (a poster, a cover, a book or a tile, with the mark of the selection) and `media/Gauge` (the 5 notches), `settings/*` (the lines of the Settings, the folder browser `FolderPicker`, the dial `SortDial`, the name preview `NamePreview`), `layout/Mark` (the mark alone) and `layout/SceneLight` (the light of the scene, painted behind everything), `Icon` |
 | `src/lib/api.ts`             | `api()`: calls `/api` with the session cookie; an error is an `ApiError` with the `code` of `detail`; `openEvents()`: `GET /api/events`; in the demo build, both go to `src/demo/server.ts`                                                                                                                                                                                                                                                                                                                                                                                    |
 | `src/lib/errors.ts`          | The texts of the errors of the API, of a stopped analysis, of a hard link problem and of an automatic sorting                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `src/lib/format.ts`          | `fill()`, `pickLanguage()`, `parentFolder()`, `splitName()`, `dayKey()`, `daysAgo()`, `pluralForm()` (the plural rules of the desktop app)                                                                                                                                                                                                                                                                                                                                                                                                                                     |
@@ -210,6 +231,7 @@ interface at each change and sends the `/api` requests to the server.
 | `src/lib/scan.svelte.ts`     | The summary of the analysis, kept live by `listen()` (`GET /api/events`); `startScan()`, `confirmType()`                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `src/lib/rows.ts`            | `loadRows()`, `changeRow()`, `searchRow()`, `posterUrl()`, `bigPosterUrl()`, `matchOf()`, `titleOf()`, and what the screens read from the names: `episodeCode()`, `episodeTitle()`, `seasonsOf()`, `trackOf()`, `formatOf()`, `platformOf()`                                                                                                                                                                                                                                                                                                                                   |
 | `src/lib/renames.svelte.ts`  | The last rename, kept live by the `rename` and `progress` events; `startRename()`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `src/lib/library.svelte.ts`  | The library check (`GET /api/library`), kept live by the `library` events; `startCheck()`, `stopCheck()`, `fixFindings()`, `leaveFinding()`, `chooseIdentity()`, `searchIdentity()` |
 | `src/lib/history.ts`         | `loadHistory()`, `undo()`, `loadProcessed()`, `forgetProcessed()`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `src/lib/settings.svelte.ts` | `loadSettings()`, `saveSettings(change)`, `testKey(service, key?, secret?)`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `src/lib/theme.svelte.ts`    | The theme of the browser (`dark`, the default, `light` or `system`, in `localStorage`; the old `orange` becomes `light`), set as `data-theme` on `<html>`; `startTheme()`, `chooseTheme()`                                                                                                                                                                                                                                                                                                                                                                                     |
@@ -297,8 +319,11 @@ interface at each change and sends the `/api` requests to the server.
   time: a key (its fields, Save, Test, Remove, "Get a key"; Test tries the
   key typed, else the saved one), a target of the notifications (its fields,
   Save, Test once set, Remove), a name model (its field and its fields
-  `{title}`…). A refused change shows its error at the top (a folder: under
-  its role). **Browse…** opens the folder browser in the scene
+  `{title}`…). Comics have a destination role (`comics`, "Same as books"
+  while empty) and a model of their own, right after the books; under the
+  book model, "Book layout" (By author, By series) saves one of the two
+  ready-made book models (`BOOK_LAYOUTS` in `lib/namePreview.ts`). A refused
+  change shows its error at the top (a folder: under its role). **Browse…** opens the folder browser in the scene
   (`FolderPicker`: the folders of the server, its path can be typed), next
   to the last folder of the role, or next to the sources. In `link` mode,
   each hard link that cannot be made shows under the file mode, in a caution
@@ -383,7 +408,8 @@ interface at each change and sends the `/api` requests to the server.
   "6 movies put away", from where to where, the tag `auto` and "Undone" /
   "Partly undone". Its scene: the covers fanned out, when, the title, a
   dotted sheet (put away by you or the automatic sorting, from, to, the
-  transfer), the first files with "was …" (a subtitle "follows its video")
+  transfer; a long folder keeps its last folders, "…/torrents/complete/music",
+  whole under the mouse), the first files with "was …" (a subtitle "follows its video")
   and ↺ to put one back, then **Undo this** (or **Undo the rest**). Every
   undo is confirmed in the scene, then the scene says what came back and
   what stayed, and why. **Already processed** (`/history/processed`, linked
@@ -400,10 +426,41 @@ interface at each change and sends the `/api` requests to the server.
   each problem shows with the others (`watchProblemText` in `errors.ts`: the
   stop of the analysis, or the tab and why its rename was refused). An
   automatic analysis says so after its date.
-- **Notifications.** One line per target, on or off; open, its fields (an
-  address is shown again, a secret only as saved), Save, Remove, and a test
-  once it is set (`POST /api/settings/test-notification`). The script line
-  only says whether `SOK_AFTER_RENAME` is set.
+- **Seedbox.** A block of the settings, above the automatic sorting
+  (`SeedboxForm`): a switch, then its fields on an open panel (protocol, with
+  a warning in FTP; address and port; user; password, or SSH key in SFTP;
+  folder on the seedbox; arrival, picked with the folder browser of the
+  scene; maximum rate; minutes). The password and the key are never shown:
+  a field left empty keeps them. **Test the connection** sends the typed
+  fields (`POST /api/seedbox/test`) and its answer shows on the scene: the
+  files on the seedbox, those not fetched yet, the room free for the arrival,
+  or the problem in words (`seedboxProblemText` in `errors.ts`). The store is
+  `lib/seedbox.svelte.ts`; the events `seedbox` keep its status up to date.
+  The Analysis page shows a Seedbox section under the sources
+  (`components/scene/SeedboxStatus.svelte`, only when it is on): the transfer
+  with its bar, speed, time left and a resume after a cut, the last problem
+  (with **Trust the new key** after `host_key_changed`), the items waiting for
+  room, those still downloading there, the files fetched today, the next pass
+  and **Look now**. The arrival is marked "· Seedbox" among the sources.
+- **Notifications.** First the address of the server seen from outside
+  (`public_url`, for the links) and the threshold of the disks
+  (`low_disk_gb`). Then one line per target (`NotifyLine.svelte`), off, or
+  on with what it gets ("On · 3 events", "On · summary at 20:00", "On ·
+  after each sorting" for Jellyfin and Plex); open, its fields (an address
+  or a word is shown again, a secret only as saved, a choice as words:
+  priority of ntfy, security of the e-mail), and, once it is set, how it is
+  told (`NotifyPrefs.svelte`: the six events, detail, delivery and the time
+  of the daily summary, quiet hours, media, and the mention of Discord),
+  saved at each change in `notify_prefs`; then Save, Test (`POST
+/api/settings/test-notification`) and Remove. Telegram has **Find my
+  chat** (`POST /api/settings/telegram-chats`, with the token typed or the
+  saved one): a chat found fills its field. The script line only says
+  whether `SOK_AFTER_RENAME` is set. The scene shows what the open target
+  gets (`lib/notifyPreview.ts`, worded as `notify_render.py`): the last
+  sorting, or the summary it waits for, then a problem of the seedbox, as a
+  message of a chat (Discord, Telegram), of a phone (ntfy, Gotify,
+  Apprise), an e-mail, or the JSON of the webhook and the script; short
+  keeps one line. Under it, the targets on.
 - **Language at startup.** Without an account, the interface asks
   `GET /api/i18n` for the languages, then loads the first language of the
   browser that S.O.K has (`pickLanguage`); the setup sends it to the server.
@@ -457,30 +514,40 @@ interface at each change and sends the `/api` requests to the server.
 
 `GET /api/settings` answers:
 
-| Field           | Contents                                                                                                                                                                                                                                                                 |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `settings`      | `language`, `file_mode`, the behavior switches, the five name formats, the service of each media type (`preferred_api_video`, `_music`, `_books`, `_games`), `auto_sort`, `auto_sort_minutes`, `free_space_margin_gb`, `convert_to_mkv`, `fill_track_languages`, `unsure_languages` and `write_metadata` (`SETTINGS` in `settings.py`) |
-| `languages`     | The languages of the interface                                                                                                                                                                                                                                           |
-| `services`      | The services each `preferred_api_*` can pick, per media type (`video`, `music`, `books`, `games`): `{"id", "name"}`                                                                                                                                                      |
-| `keys`          | Each service (`service`, `name`, `media_type`, `url` to get a key) and its keys: `{"key", "set", "locked"}`, never the value                                                                                                                                             |
-| `folders`       | `sources`, and the destination folders of `movies`, `tv`, `music`, `books`, `games`, in order                                                                                                                                                                            |
-| `link_checks`   | In `link` mode, one check per source and destination: `ok`, `problem`, `tested`                                                                                                                                                                                          |
-| `notifications` | `discord`, `webhook`: `{"set"}`; `jellyfin`, `plex`: `{"url", "set"}`; `script`: whether `SOK_AFTER_RENAME` is set (see [Notifications](#notifications))                                                                                                                 |
-| `mkvmerge`      | Whether `mkvmerge` is installed (`mkvmerge_path()`), for `convert_to_mkv`                                                                                                                                                                                                |
-| `mkvpropedit`   | Whether `mkvpropedit` is installed (`mkvpropedit_path()`), for `fill_track_languages` and the MKV videos of `write_metadata`                                                                                                                                            |
-| `track_languages` | The languages a track can be given by hand (`LANGUAGE_CODES`)                                                                                                                                                                                                          |
-| `about`         | `version` of the server, and `data`: the folder of its database (`SOK_CONFIG_DIR`, `/config` in Docker)                                                                                                                                                                  |
+| Field             | Contents                                                                                                                                                                                                                                                                                                                                                                       |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `settings`        | `language`, `file_mode`, the behavior switches, the five name formats, the service of each media type (`preferred_api_video`, `_music`, `_books`, `_games`), `auto_sort`, `auto_sort_minutes`, `free_space_margin_gb`, `public_url`, `low_disk_gb`, `convert_to_mkv`, `fill_track_languages`, `unsure_languages`, `write_metadata`, `library_weekly`, `library_trash_days`, `find_suspect_flac`, `auto_replace`, `music_better_version`, `music_write_tags`, `music_replace_tags`, `book_write_series` and `book_replace_series` (`SETTINGS` in `settings.py`) |
+| `languages`       | The languages of the interface                                                                                                                                                                                                                                                                                                                                                 |
+| `services`        | The services each `preferred_api_*` can pick, per media type (`video`, `music`, `books`, `games`): `{"id", "name"}`; and `comics`, the comic services (AniList)                                                                                                                                                                                                                |
+| `keys`            | Each service (`service`, `name`, `media_type`, `url` to get a key) and its keys: `{"key", "set", "locked"}`, never the value                                                                                                                                                                                                                                                   |
+| `folders`         | `sources`, and the destination folders of `movies`, `tv`, `music`, `books`, `games`, in order; `comics`, the folder of the comics and manga of the Books tab (empty: with the books; checked with the books)                                                                                                                                                                                                                                                                                  |
+| `link_checks`     | In `link` mode, one check per source and destination: `ok`, `problem`, `tested`                                                                                                                                                                                                                                                                                                |
+| `notifications`   | `discord`, `webhook`, `apprise`: `{"set"}`; `jellyfin`, `plex`, `gotify`: `{"url", "set"}`; `ntfy`: `{"url", "topic", "priority", "token_set", "set"}`; `telegram`: `{"chat", "token_set", "set"}`; `email`: `{"host", "port", "security", "user", "from", "to", "password_set", "set"}`; `script`: whether `SOK_AFTER_RENAME` is set (see [Notifications](#notifications)) |
+| `notify_prefs`    | How each target is told: `events`, `media`, `detail`, `delivery`, `daily_at`, `quiet`, `quiet_from`, `quiet_to`, `mention` (see [Notifications](#notifications))                                                                                                                                                                                                               |
+| `mkvmerge`        | Whether `mkvmerge` is installed (`mkvmerge_path()`), for `convert_to_mkv`                                                                                                                                                                                                                                                                                                      |
+| `mkvpropedit`     | Whether `mkvpropedit` is installed (`mkvpropedit_path()`), for `fill_track_languages` and the MKV videos of `write_metadata`                                                                                                                                                                                                                                                   |
+| `track_languages` | The languages a track can be given by hand (`LANGUAGE_CODES`)                                                                                                                                                                                                                                                                                                                  |
+| `about`           | `version` of the server, and `data`: the folder of its database (`SOK_CONFIG_DIR`, `/config` in Docker)                                                                                                                                                                                                                                                                        |
 
 - **Where they are kept.** The settings and the keys shared with the desktop
   app stay in `config.json`, through the `ConfigManager`: the core reads them
   there. The folders, which only the server has, are in the `folders` table,
   and the settings of the server only (`SERVER_SETTINGS`: `auto_sort`, off by
   default, `auto_sort_minutes`, 5 by default, from 1 to 1440, and
-  `free_space_margin_gb`, 1 by default, from 0 to 10000, and
+  `free_space_margin_gb`, 1 by default, from 0 to 10000, `public_url`, empty
+  by default (`http://` or `https://`, without its last `/`), `low_disk_gb`,
+  50 by default, from 0 to 100000, and
   `convert_to_mkv`, `fill_track_languages` and `write_metadata`, off by
-  default, and `unsure_languages`, `sort` by default) in the `options` table.
+  default, `unsure_languages`, `sort` by default, `library_weekly`, on by
+  default, `library_trash_days`, 30 by default, from 1 to 365,
+  `find_suspect_flac`, on by default, and
+  `auto_replace`, `music_better_version`, `music_write_tags`,
+  `music_replace_tags`, `book_write_series` and `book_replace_series`, off by
+  default) in the `options`
+  table. The web settings no longer show `skip_duplicates`: a movie or an
+  episode is compared first.
 - **Changing them.** `PATCH /api/settings` takes any of `settings`, `keys`,
-  `folders` and `notifications`. Everything is checked before anything is saved; the first problem
+  `folders`, `notifications` and `notify_prefs`. Everything is checked before anything is saved; the first problem
   answers `422` with `{"code", "item"}` in `detail`: `unknown_setting`,
   `invalid_value`, `unknown_key`, `key_locked`, `unknown_folder_role`,
   `invalid_folder` (not an absolute path to an existing folder, as the server
@@ -632,20 +699,24 @@ analysis only searches the new rows.
 
 `GET /api/rows?type=movies` gives the rows of a tab:
 
-| Field                                 | Contents                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`, `media_type`, `kind`, `title`   | The row; `title` is the one of a series or an album                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `query`, `year`, `status`, `selected` | The search                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `candidates`                          | `id`, `title`, `original_title`, `by` (the artist of an album or a track, the authors of a book), `year`, `poster`, `overview` (300 characters), and for a book `publisher` and `isbn` (or `null`) of each result                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `files`                               | `path`, `name` and `new_name` of each file, or `null` before a match: for movies the file name the formats give (`generate_new_filename`); for episodes the series and season folders with that name (`Severance/Season 1/Severance S01E01 Good News About Hell.mkv`, or a season folder that already exists in the destination: `episode_folder`); for the other kinds the path under the destination, as the desktop batches move them (`batch_target`): `Daft Punk - Discovery/01 - One More Time.mp3`, `Frank Herbert/Frank Herbert - Dune (1965)/Frank Herbert - Dune (1965).epub`, `Super Nintendo/Chrono Trigger (USA).smc` |
-| `files[].error`                       | Why the last rename left the file: `{"code": "already_exists" or "failed", "message"}`, or `null`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `files[].tracks`                      | The audio and subtitle tracks without a language and the languages a rename fills in: `{"audio", "subtitles", "filled"}`, or `null` (see [Track languages](#track-languages))                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `destination`                         | Index of the destination folder of its type                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `size`                                | The size of its files still there, in bytes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `quality`                             | The quality read from the first file name (`"2160p · x265 · DTS"`), or `null`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `episodes_found`                      | For a series: how many episode titles were found, or `null`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `series_folder`, `folder_pending`     | For a series: the folders it already has (see below), or `null`, and whether the row waits for a choice among them                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `language_pending`, `track_languages` | Whether it waits for the languages of its tracks (`unsure_languages`), and its tracks without a language, or `null` (see [Track languages](#track-languages))                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Field                                 | Contents                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`, `media_type`, `kind`, `title`   | The row; `title` is the one of a series or an album                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `query`, `year`, `status`, `selected` | The search                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `candidates`                          | `id`, `title`, `original_title`, `by` (the artist of an album or a track, the authors of a book), `year`, `poster`, `overview` (300 characters), and for a book `publisher` and `isbn` (or `null`) of each result; `from_file` (a comic read from its own file, no service knows it: `BookFileOperations.comic_from_file`), with its `series`, `series_number` and `series_source` (`name`, `comicinfo`, `folder`); for a comic series `service` (`anilist`, `comicvine`) and `comic_kind` (`manga`, `comics`, or `null` when unsure)                                                                                                                     |
+| `files`                               | `path`, `name` and `new_name` of each file, or `null` before a match: for movies the file name the formats give (`generate_new_filename`); for episodes the series and season folders with that name (`Severance/Season 1/Severance S01E01 Good News About Hell.mkv`, or a season folder that already exists in the destination: `episode_folder`); for the other kinds the path under the destination, as the desktop batches move them (`batch_target`): `Daft Punk - Discovery/01 - One More Time.mp3`, `Frank Herbert/Dune/02 - Le Messie de Dune.epub`, `Super Nintendo/Chrono Trigger (USA).smc`; a comic under the `comics` folder when one is set |
+| `files[].error`                       | Why the last rename left the file: `{"code": "already_exists" or "failed", "message"}`, or `null`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `files[].tracks`                      | The audio and subtitle tracks without a language and the languages a rename fills in: `{"audio", "subtitles", "filled"}`, or `null` (see [Track languages](#track-languages))                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `destination`                         | Index of the destination folder of its type                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `size`                                | The size of its files still there, in bytes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `quality`                             | The quality read from the first file name (`"2160p · x265 · DTS"`), or `null`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `episodes_found`                      | For a series: how many episode titles were found, or `null`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `series_folder`, `folder_pending`     | For a series: the folders it already has (see below), or `null`, and whether the row waits for a choice among them                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `language_pending`, `track_languages` | Whether it waits for the languages of its tracks (`unsure_languages`), and its tracks without a language, or `null` (see [Track languages](#track-languages))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `series`                              | For a book: the series it is a volume of, read from the file at the scan and kept in `rows.series` (`book_series`): `{"key", "name", "number", "source"}`, or `null`; the web interface gathers the rows of one `key`, two or more, under one series row. Matched with a comic service: `name` as the service writes it when it is the same name, and `volume_title`, the title of the volume read from its file                                                                                                                                                                                                                                          |
+| `copies`, `copies_pending`            | For a Ready movie or episode the library already has (see [A copy the library has](#a-copy-the-library-has)): `{"state", "replace", "answer", "files", "pack"}`, else `null`; and whether it waits for Replace or is left (it is then to pick)                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `flac`                                | For a music row with lossless tracks and `find_suspect_flac` on: what the fake FLAC check says of them, `{"tracks", "pending", "suspect"}` (`flac_check.summary()`: how many, how many not read yet, the suspect ones with their clue), else `null` |
+| `pdf`, `kind_pending`                 | For a book row of one PDF: `{"images_only", "choice"}` (`"comic"`, `"book"` or `null`), else `null`; and whether it waits for "comic or book" (a PDF of images with no answer, set at the scan): it is then to pick. Each file also gives `comic`, whether it is a comic (an archive, or a PDF said to be one)                                                                                                                                                                                                                                                                                                                                            |
 
 `PATCH /api/rows/{id}` with `selected` makes the row Ready, as picking a match
 does in the desktop app; for a series, it reads the episodes of the new choice.
@@ -656,6 +727,83 @@ one (`invalid_folder` otherwise). `track_language` (`{"kind", "position",
 "language"}`) gives a track of its videos a language, or `null` to give it back
 to S.O.K (see [Track languages](#track-languages); `invalid_track_language` for
 a row that is not a video, a kind, place or language it does not know).
+`pdf_kind` (`"comic"` or `"book"`) says what the PDF of a book row is: kept in
+`comic-pdfs.json` next to the database (see the PDF comics of
+[Organizing](../architecture/organizing.md)), the row stops waiting, its
+`series` is read again, and when it changes between book and comic the row is
+searched again (409 like a search when a key stops it; `invalid_pdf_kind` for
+a row that is not one PDF of a book). A PDF of images with no answer is to pick
+(`kind_pending`): never sorted, by hand or by the automatic sorting, until the
+user answers or picks a result (picking keeps it a book).
+`replace` (`true` or `false`) answers for a movie, an episode or a track the
+library already has: Replace (Replace anyway for a row left) or keep the old copy
+(`invalid_replace` for a row the library has none of).
+
+### A copy the library has
+
+The rows of movies and episodes, and of music with `music_better_version` on
+(`Searcher.copy_types()`), are compared with the copies the library already
+has, as on the desktop (see
+[A copy the library already has](../architecture/organizing.md#a-copy-the-library-already-has)):
+`Searcher.refresh_copies()` (`server/copies.py`, with the rules of
+`sok.library.copies`) runs at the end of each analysis, after a search, a new
+match, destination or folder of a row, after each rename of a compared tab
+(the library changed) and when the settings or the folders change. For each
+Ready row, it takes the targets of its files (`new_names()` under its
+destination), finds the copy there (`find_existing`) and compares from the
+names and the History, then from the files with mkvmerge (always in the image)
+when a name does not tell the resolution. A track is judged by the family of
+its format only: lossless (FLAC) over lossy (MP3) is better; its header (bit
+rate, bits, sample rate) is read for the screens. Turning
+`music_better_version` off forgets the copies of the music rows.
+
+**Suspect FLAC.** With `find_suspect_flac` on, `Searcher.flac_checks()` gives
+the shared cache of the data folder and a lossless track is judged by the
+fake FLAC check too (`flac_rule()`, see
+[The fake FLAC check](../architecture/library-check.md#the-fake-flac-check)):
+not read yet, it waits as `unsure` (`checking`); suspect, it is `unsure`
+(`suspect`) and never replaces anything on its own, `auto_replace` included.
+`FlacReader` (`server/flac.py`) reads the sound: each `refresh_copies()` calls
+`on_copies`, and it reads, beside the jobs and never in their slot, the
+lossless tracks of the Ready music rows not read yet (4 at once), saves the
+cache, then compares those rows again (`release=True`, so the automatic
+sorting can take them). It publishes `flac` events: `{"running": true,
+"done", "total"}` while it reads, `{"running": false}` at the end, when the web
+interface reads the rows again.
+
+- `rows.copies` keeps what the row was compared for (`for`: its destination
+  and targets) and a verdict per file (`null` for a file the library lacks);
+  `rows.replace_old` the user's answer (`1`, `0`, or `NULL`), kept while the
+  row is compared for the same targets and against the same copies.
+- Without an answer, `auto_replace` (off by default) replaces a better version
+  that is sure: better, and no copy unsure.
+- `rows.copies_pending` is `1` while a rename would take none of its files: a
+  better or unsure copy without Replace, every file already there as good. The
+  row is then to pick in the counts and never sorted, by hand or by the
+  automatic sorting.
+- A rename takes `copies.files_to_sort()` (a season pack sorts its new
+  episodes and, with Replace, the better and unsure ones) and passes
+  `replacing` (source file → old copy) to the organize methods, which send each
+  old copy to `<destination>/.sok-trash/<date>/` in the same operation of the
+  history: undoing the rename puts it back. The episodes already there as good
+  stay in their row, without an error.
+
+In the API, `copies.files[]` gives `verdict` (`better`, `not_better`,
+`unsure`), `reason`, `new` and `old` (`resolution`, `hdr`, `codec`, `source`
+ranks and `read_from`: `name`, `history`, `file`; for a track also `format`,
+`lossless`, `bitrate`, `bits` and `sample_rate`), `old_path`, `trash` (where
+Replace sends it today), `new_size`, `old_size` and `kept_subtitles`. The web
+interface shows them like the desktop app (`src/lib/copies.ts`,
+`components/scene/CompareTable.svelte`): the row line ("Better version ·
+1080p → 4K", "MP3 → FLAC"), the status word, the before / after or the
+episodes of a pack, and the Replace key. A music tile adds a short line ("MP3
+→ FLAC · to replace"), and the scene of an album shows its before / after
+(format, quality, the sizes of all its tracks) instead of its tracks. With
+suspect FLAC (`src/lib/flac.ts`), the tile says "Suspect FLAC · ready" or
+"· to pick" in the caution color, or "Reading the sound…" while it waits; the
+before / after adds a "Checked" line ("nothing suspect", the clue, "—" for a
+lossy track); the scene lists up to three suspect tracks with their clue and
+says why the album waits or is sorted.
 
 ### Existing series folders
 
@@ -704,7 +852,11 @@ season folders the series already has (`Season 05` next to `Season 01`).
 it happens, and a comment every 15 seconds so that proxies keep it open. Every
 change of an analysis publishes a `scan` event with the new summary, every
 change of a rename a `rename` event with `GET /api/renames/current`, and every
-check of the automatic sorting a `watch` event with `GET /api/watch`. A listener
+check of the automatic sorting a `watch` event with `GET /api/watch`, and every
+change of a library check a `library` event (its status: `GET /api/library`
+without the report), and the reading of new FLAC `flac` events (see
+[A copy the library has](#a-copy-the-library-has)), and each change of the
+seedbox a `seedbox` event with its status (see [Seedbox](#seedbox)). A listener
 that reads too slowly loses its oldest events (100 are kept).
 
 ## Renames
@@ -714,13 +866,13 @@ tab (status `ok` with a candidate selected); `rows` limits it to some of them,
 and the rows not Ready are left out. `Renamer` checks before starting, and
 answers `409` with a code:
 
-| Code                                                  | Why                                                                                         |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `nothing_to_rename`                                   | No Ready row among those asked                                                              |
-| `no_destination`                                      | The media type has no destination folder                                                    |
-| `scan_running`, `already_running`                     | An analysis or a rename runs (`Jobs`); an analysis answers `rename_running` during a rename |
-| `different_drives`, `no_hard_links`, `missing_folder` | In link mode: `{"code", "source", "destination"}`, the folders that cannot be linked        |
-| `not_enough_space`                                    | In copy or move mode: `{"code", "destination", "needed", "free", "margin"}`, bytes as text  |
+| Code                                                  | Why                                                                                                          |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `nothing_to_rename`                                   | No Ready row among those asked                                                                               |
+| `no_destination`                                      | The media type has no destination folder                                                                     |
+| `scan_running`, `already_running`, `library_running`  | An analysis, a rename or a library check runs (`Jobs`); an analysis answers `rename_running` during a rename |
+| `different_drives`, `no_hard_links`, `missing_folder` | In link mode: `{"code", "source", "destination"}`, the folders that cannot be linked                         |
+| `not_enough_space`                                    | In copy or move mode: `{"code", "destination", "needed", "free", "margin"}`, bytes as text                   |
 
 In link mode, one test link (`can_hard_link`) is made for each drive of the
 files and each destination: a pair that fails stops the whole rename before
@@ -749,7 +901,8 @@ translation files, read by `ConfigManager.load_language()`).
 
 At the end, the files renamed leave their row; a row left without files is
 deleted. A file skipped (`skip_duplicates`) or failed stays, with its reason in
-`rows.errors`. `GET /api/renames/current` gives the last rename: `status`
+`rows.errors`; an episode of a pack left because the library has it as good
+stays without one. `GET /api/renames/current` gives the last rename: `status`
 (`running`, `done`, `failed`, `interrupted`), `progress` (`{"done",
 "total"}`, also sent as `progress` events with `"phase": "rename"`), and once
 done `result`: `renamed`, `subtitles`, `skipped`, `errors`, `languages` (the
@@ -933,6 +1086,38 @@ writes it; `sok.server.metadata` says what to write.
   warning. **Undo** keeps the information; a copy written into is deleted
   while its original is there (as for the track languages).
 
+### Tags of the music
+
+With `music_write_tags` on (`Settings.writes_tags()`: never in `link` mode), a
+rename of music writes the tags of the album into its tracks, as the desktop
+app does ([Tags of the tracks](/architecture/organizing/#tags-of-the-tracks)).
+Before the files move, the `Renamer` asks `Searcher.album_details()` for the
+details of each album (`_album_details`); `AlbumTagger` writes into each track
+of each batch. The result and the summary of the rename give `tags` (the
+tracks written) and `tags_warnings`; the history gives `tags` (the fields
+written) and `tags_error` on each file. Undo puts the old tags back.
+
+### Series of the books
+
+With `book_write_series` on (`Settings.writes_series()`: never in `link`
+mode), a rename of books writes the series into the CBZ and EPUB files, as
+the desktop app does ([Books and comics](/architecture/organizing/#names-and-safety-settings)).
+Before the files move, `SheetWriter.prepare()` reads what each file should say;
+after each batch, `SheetWriter.write()` writes it. The files written count in
+`tags` and the failures in `tags_warnings`, like the tracks; the history gives
+`tags` (the fields written) and `tags_error` on each file. Undo puts the old
+sheet back.
+
+The scene of a book row asks `GET /api/rows/{id}/sheet` (`Searcher.sheet`):
+`{"sheet": {"rows", "state", "kind"}}` from `describe_sheet()` (each row a
+field with the `Cell` of what the file has and of what S.O.K writes; `state`
+`added`, `completed` or `complete`), `{"rows": [], "state": "cannot", "kind":
+"cbr"}` for a file S.O.K cannot write into, or `{"sheet": null}` when the
+series is not written or the row has no match. The web shows the table on the
+scene (`TagsTable.svelte` with `sheetTable()` of `lib/tags.ts`, the same table
+as the tags of an album), a Books block in its settings (the two switches,
+greyed with hard links) and counts the files written in its history.
+
 ## Automatic sorting
 
 `Watcher` (`server/watcher.py`) runs as a task of the server from its start.
@@ -978,16 +1163,181 @@ The files seen by the last sorting are kept in memory only: after a restart,
 one analysis runs again once the files are finished; it finds the rows it
 knows and searches nothing again.
 
+## Library check
+
+`Library` (`server/library.py`) runs the check of the library of
+`sok.library` (see [Library check](/architecture/library-check/)) on the
+destination folders of the settings, in the slot of `Jobs`: never during an
+analysis or a rename, which answer `library_running` meanwhile. A check:
+
+1. empties the days of the S.O.K trash older than `library_trash_days`;
+2. reads the folders (`check_library`, in a thread);
+3. asks the services what the series and albums lack (`check_online`);
+4. keeps the report in the `options` table (`library_report`: `date`,
+   `finished`, `auto` and the report with its series and albums), so it stays
+   after a restart. A check stopped (`POST /api/library/stop`) or failed keeps
+   the one before.
+
+`GET /api/library` answers `running` (`null`, or `started`, `auto`, `phase`:
+`purge`, `read`, `flac` or `online`, the `folder` read and the `folders` read
+so far, the lossless tracks read with `done` and `total` in the `flac` phase,
+the `media_type` looked up online with `done` and `total`), `error` (`failed`
+or `null`), `last` (`date`, `finished`, `auto`), `next` (the next weekly
+check, local time, or `null`), `counts` (the last count of the library for
+the home page, or `null`: see below) and `report` (`roots`, `counts`, `findings`,
+`online`, `complete`). Each finding adds `ready` (`is_ready()`: "Fix" takes it
+as it is) and `left` (left as it is). The events send the same without the
+report, at most every 0.25 s.
+
+The Analysis page shows "Your library" between the sources and the disks:
+`counts` (`counts`, `unavailable`, `gone`, `date`, `mark`) from
+`sok.library.counts`, kept in `options` (`library_counts`). The task of
+`Library` counts at start, then each minute when the history changed since
+(`counts_due()`: a rename, an undo, a fix) and no check runs; a check counts
+too. Each count sends a `library` event.
+
+- **Fix.** `POST /api/library/fix` with `{ids, keep?}` runs `fix_findings()`
+  in the slot: one operation of the history, kind `library`. `keep` gives the
+  copy kept of a duplicate (its index); the best copy otherwise. It answers
+  `fixed` (ids), `left` (id → why: `changed`, `occupied`, `not_empty`,
+  `no_choice`, `not_fixable`, `failed`, or `unknown` for an id the report no
+  longer has or a finding left as it is) and `operation`. The fixed findings
+  leave the report.
+- **Leave as is.** `POST /api/library/leave` keeps the id in
+  `library-choices.json` of the data folder; the next checks still find the
+  point, marked `left`, until `{"left": false}`.
+- **Identify.** `POST /api/library/choose` keeps the series or album
+  (`candidate`: its index in `details.candidates`; absent for "none of
+  these"), then looks it up at once (`check_item()`): the finding becomes what
+  it lacks, or goes. `lookup` says whether the lookup happened: `done`, or
+  `no_key`, `quota`, `offline`, `error` (the choice is kept all the same, and
+  the next check uses it).
+- **Search by hand.** When the right one is not among the candidates,
+  `POST /api/library/search` searches with the user's words: `title` for a
+  series, `artist` and `album` for an album (`422` `empty_search` without
+  them). The results go to `details.searched` of the finding (8 at most, with
+  the shape of the candidates; `search_candidates()`), and `search` says
+  whether the search happened (`done`, `no_key`, `quota`, `offline`,
+  `error`). `POST /api/library/choose` with `searched: true` picks one of
+  them, by its index in `details.searched`.
+- **At night.** A task looks every minute (`TICK`), from 4:00 local time
+  (`NIGHT_HOUR`), when the slot is free: with `library_weekly` on, it checks
+  the library a week after the last check (never checked: the first night to
+  come), marked `auto`; otherwise it empties the trash once a day
+  (`library_purged_on`).
+
+**The screen.** `Library.svelte` (`/library`, the library icon of the
+navigation) shows the last report, by media type, with the words of each
+action (To the trash, Rename, Move, Delete, To pick, To identify, For info,
+Left) and filters by state. The scene shows the point open: the copy kept of
+a duplicate (to change), the new name or folder, what a series or album
+lacks, the candidates of an `unidentified` finding (a choice is compared at
+once) with a search by hand under them (artist and album, or the title of the
+series, filled with what S.O.K read), the folder removed; and the library (its counts, the next check)
+when nothing is open. "Fix" (⌘↩ or Ctrl↩) fixes the points ready at once,
+as one operation the History undoes; the History shows it as "N files fixed
+in the library", with its trash moves, its removed folders and the files
+emptied from the trash (`purged`). Never checked, the screen is one sentence
+and "Check now". The Settings have a Library block for `library_weekly` and
+`library_trash_days`. `src/lib/library.svelte.ts` keeps the report, live
+from the `library` events; the demo answers the same routes from
+`src/demo/library.ts`.
+
+## Seedbox
+
+`server/seedbox.py` fetches the finished downloads of a seedbox into an arrival
+folder. `Settings.sources()` adds that folder to the source folders while the
+seedbox is on: the analyses, the automatic sorting, the link checks and the
+disks read it like the others, and the summary of an analysis marks it
+(`"seedbox": true`). It is never written in the `folders` table.
+
+- `Seedbox` holds the place: `protocol` (`sftp`, `ftps`, `ftp`), `host`,
+  `port` (22 or 21 when empty), `username`, `password` or `key` (a private key
+  in OpenSSH or PEM text, SFTP only), `remote_folder`, `arrival`, `rate_mb`
+  (MB/s, empty for no limit) and an `id`: the data model allows several
+  seedboxes.
+- `SftpClient` uses asyncssh (the `server` extra). `FtpClient` uses `ftplib` in a
+  thread; FTPS (`FTP_TLS`) checks the certificate like a browser and protects
+  the data channel (`PROT P`).
+- `Fetcher.run_pass()` lists the remote folder with its subfolders. A file is
+  stable when its size and date are the same as at the pass before: a file
+  seen for the first time, or still growing, waits for the next pass. Hidden
+  files and the partial files of a download client (`.part`, `.!qb`…) are
+  never taken.
+- Files arrive by item: a file at the top of the remote folder, or a top
+  folder (an album, a season) with all its files. An item waits while one of
+  its files is not stable. Its files are fetched into the hidden folder
+  `.sok-incoming` of the arrival (`STAGING`), each as `<name>.part` then under
+  its name; once all are there, they move into the arrival under the same
+  subfolders. The analysis and the automatic sorting skip hidden folders, so
+  they never see half an album. After a cut, the next pass appends to the
+  `.part` from its size (`REST` in FTP, `seek` in SFTP). A name already taken
+  in the arrival gets ` (2)`.
+- Before each file, the room left on the disk of the arrival, less
+  `free_space_margin_gb`, must hold what is left to fetch; else the item waits,
+  its finished files staying in `.sok-incoming`, and the pass reports the file
+  in `no_room`.
+- `Throttle` keeps the rate: the callback of each chunk returns the seconds to
+  wait. It may also raise `SeedboxError("cut")`: `Fetcher.stop()` uses it, and
+  the `.part` keeps whole chunks only.
+- In SFTP, the key of the seedbox is trusted the first time and kept in
+  `options` (`seedbox_host_key:<id>`). Another key later stops the pass with
+  `host_key_changed`; `forget_host_key()` trusts the next one.
+- The file stays on the seedbox. The table `seedbox_files` remembers the size,
+  date and state of each remote file; a file gone from the seedbox is forgotten.
+- Errors carry a `code` for the screens: `unreachable`, `refused`,
+  `host_key_changed`, `no_folder`, `certificate`, `arrival`, `cut`.
+  `check_connection()` (the Test key) connects and counts the files without
+  fetching.
+
+The settings are one JSON object in `options` (`seedbox`): `enabled`,
+`protocol`, `host`, `port`, `username`, `auth` (`password`, or `key` in SFTP),
+`password`, `key`, `key_type`, `remote_folder`, `arrival`, `rate_mb` and
+`minutes` (5 by default, apart from `auto_sort_minutes`). The password and the
+key are encrypted with the key of the server (`ConfigManager.fernet`, `ENC:`
+like the API keys) and never sent back: `Settings.seedbox()` says
+`password_set`, `key_set` and the `key_type` read when the key was saved. A key
+with a passphrase is refused (`invalid_key`). Saving creates the arrival
+folder. A new protocol, host or port forgets the kept host key.
+
+`SeedboxRunner` is a task of the server beside the jobs: every `minutes` it
+runs a pass, never holding the slot of the analyses and renames. What it
+fetches waits in the arrival until the automatic sorting finds it, or the next
+analysis by hand. Its `status()` (`GET /api/seedbox` and the events `seedbox`,
+once a second during a transfer) gives the transfer running with its speed,
+the last pass (`fetched`, `waiting`, `no_room`, `error`, what is left to
+fetch), the next pass and the files fetched today. The host key kept in
+`options` is JSON, like every value there: `Settings.values()` reads them all.
+
+`tests/server/test_seedbox.py` runs real small servers on `127.0.0.1`: an
+asyncssh SFTP server with a password and an ed25519 key, and pyftpdlib for FTP
+and FTPS (with a self-signed certificate made by `cryptography`). pyftpdlib is a
+development dependency only.
+
 ## Notifications
 
-After each rename that moved files, by hand or automatic, the `Renamer` hands
-it to the `Notifier` (`server/notify.py`), which sends it in the background to
-every target set. A target that fails is logged and leaves the others, and
-the rename, as they are.
+The `Notifier` (`server/notify.py`) sends the events of the server to every
+target set, in the background. A target that fails is logged and leaves the
+others, and the rename, as they are. Each event belongs to a box of the
+settings (`NOTIFY_EVENTS`):
+
+| Box               | Events (`"event"`)                                        | Sent by                                                                                     |
+| ----------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `renamed`         | `renamed`                                                 | The `Renamer`, after each rename that moved files                                           |
+| `blocked`         | `not_enough_space`                                        | The `Renamer`, when the automatic sorting has no room for a tab                             |
+| `seedbox`         | `seedbox_problem`, `seedbox_back`, `seedbox_no_room`      | `SeedboxRunner.on_pass` → `Notifier.seedbox_pass()`, after each pass                        |
+| `library_checked` | `library_checked`                                         | `Library.on_checked`, when a check ends (by hand or weekly)                                 |
+| `better_version`  | `better_version`                                          | `Searcher.on_better` (a row starts to wait for Replace), and the `Renamer` (`auto_replace`) |
+| `low_disk`        | `low_disk`                                                | The notifier itself, once an hour                                                           |
 
 | Target   | Settings (`notifications` of `PATCH /api/settings`) | Sends                                                                           |
 | -------- | --------------------------------------------------- | ------------------------------------------------------------------------------- |
-| Discord  | `discord_url` (a webhook of a channel)              | A message in the language of the settings: the tab, the count, 10 names at most |
+| Discord  | `discord_url` (a webhook of a channel)              | An embed: title, sentence, fields, 10 names at most, poster, link; its color is the accent, or the caution of a problem |
+| ntfy     | `ntfy_url` (empty: `https://ntfy.sh`), `ntfy_topic`, `ntfy_token` (optional), `ntfy_priority` (`high` or `urgent`, for the problems) | `POST` of a JSON publication: title, message, priority, tag, `click`, the poster as `attach`, a `view` button to S.O.K |
+| Gotify   | `gotify_url`, `gotify_token` (of an application)    | `POST /message` with `X-Gotify-Key`: Markdown, priority 8 for a problem (else 5), `click` and `bigImageUrl` |
+| Telegram | `telegram_token` (a bot), `telegram_chat`           | `sendPhoto` (the poster, the text as caption) or `sendMessage`, in HTML, the link as a button; refused, the text alone |
+| E-mail   | `smtp_host`, `smtp_port` (empty: 465, 587 or 25), `smtp_security` (`ssl`, `starttls`, `none`), `smtp_user`, `smtp_password`, `smtp_from`, `smtp_to` (commas between several) | An HTML page (color band, posters, fields, names, button) and its text, through `smtplib` |
+| Apprise  | `apprise_url` (any address Apprise knows: `pover://`, `matrix://`…) | The title and a Markdown body, a warning for a problem, the poster attached |
 | Jellyfin | `jellyfin_url`, `jellyfin_key` (an API key)         | `POST /Library/Refresh` with `X-Emby-Token`                                     |
 | Plex     | `plex_url`, `plex_token`                            | `GET /library/sections/all/refresh` with `X-Plex-Token`                         |
 | Webhook  | `webhook_url`                                       | `POST` of the event as JSON                                                     |
@@ -1005,9 +1355,12 @@ the rename, as they are.
 "needed", "free", "margin"}` (`Notifier.problem()`) to Discord, the webhook
   and the script only: Jellyfin and Plex have nothing to refresh.
 - **Where they are kept**: the `options` table (`notify_<field>`). The URL of
-  Discord and of the webhook, the key of Jellyfin and the token of Plex are
-  secrets: `GET /api/settings` only says whether they are set. An empty value
-  removes a field; an address loses its last `/`.
+  Discord, of the webhook and of Apprise, the key of Jellyfin, the tokens of
+  Plex, ntfy, Gotify and Telegram and the SMTP password are secrets: `GET
+/api/settings` only says whether they are set (`NOTIFY_FIELDS`). An empty
+  value removes a field; an address loses its last `/`. A wrong port,
+  security, priority, e-mail address, Telegram chat or Apprise address
+  answers `422` `invalid_value`.
 - **The script** is never set from the interface: a command typed in a web page
   would run anything on the server. `SOK_AFTER_RENAME` is split like a shell
   command line (`shlex`) but run without a shell, with `SOK_EVENT`,
@@ -1016,10 +1369,61 @@ the rename, as they are.
   line it wrote on its error output. In Docker, the script is a file of a
   mounted volume, run by the user of `PUID`.
 - **Testing**: `POST /api/settings/test-notification` with a `target`
-  (`discord`, `jellyfin`, `plex`, `webhook`, `script`) answers `{"ok": true,
-"error": null}`, or the error: `not_set`, `HTTP 401`, a network error, the
-  exit code of the script. An unknown target is `422` `unknown_target`.
+  (`discord`, `ntfy`, `gotify`, `telegram`, `email`, `apprise`, `jellyfin`,
+  `plex`, `webhook`, `script`) answers `{"ok": true, "error": null}`, or the
+  error: `not_set`, `HTTP 401`, a network error, the exit code of the script.
+  An unknown target is `422` `unknown_target`.
 - The requests have 15 seconds (`aiohttp`).
+- **What a message says** (`notify_render.py`): `message()` turns an event
+  into a `Message` in the language of the settings (`notify_*` keys): a
+  title, a sentence, fields, names, the posters (`posters` of the event:
+  those of the rows renamed, or of the better versions) and the link
+  (`url`). Each service then shows it (`discord()`, `ntfy()`, `gotify()`,
+  `telegram()`, `email()`, `apprise_body()`). A target on `short` gets one
+  line: the title and the sentence. The links only open S.O.K: no button
+  acts on the server from outside. The webhook and the script get the
+  event itself.
+- **Apprise** (the `server` extra) is imported only when an Apprise target
+  sends. The e-mail uses `smtplib`; both run in a thread.
+- **Finding the chat of Telegram**: `POST /api/settings/telegram-chats` with
+  `{token}` (empty: the saved one) reads the last updates of the bot
+  (`getUpdates`) and answers `{"chats": [{"id", "title"}], "error"}`, newest
+  first: write once to the bot, then pick the chat.
+- **The other events** (`date`, `media_type`, `auto` and `renamed` are always
+  there):
+  - `seedbox_problem`: `host`, `error` (a code of the seedbox), `detail`,
+    `since`; told when a pass fails after one that worked, never again while
+    it fails. `seedbox_back`: `host`, `down_minutes`, `fetched`, once when a
+    pass works again. `seedbox_no_room`: `host`, `name` (the item at the top
+    of the seedbox), `left` and `free` in bytes, once per item while it waits.
+    What was told is kept in `options` (`notify_state_seedbox`).
+  - `library_checked`: `points`, `kinds` (the count per kind of finding),
+    `seconds`.
+  - `better_version`: `media_type`, `replaced` (`false`: they wait for
+    Replace, told once when they start to wait; `true`: `auto_replace` took
+    them), `names`.
+  - `low_disk`: `path`, `folders`, `free`, `total`, `threshold` in bytes; a
+    disk of the destinations and sources under `low_disk_gb` (50 by default,
+    0: never), told once until it is above it again (`notify_state_low_disk`).
+  - With `public_url` set (the address of the server seen from outside),
+    each event has `url`: the page it is about (`PAGES`). The Discord message
+    ends with it.
+- **How each target is told** (`notify_prefs` of `GET` and `PATCH
+/api/settings`, one JSON object in `options`, `notification_prefs`): per
+  target, `events` (its boxes), `media` (the tabs), `detail` (`long` or
+  `short`: the first two lines of the message), `delivery` (`now`, `hourly`
+  or `daily` at `daily_at`, `"HH:MM"`), `quiet` with `quiet_from` and
+  `quiet_to` (only the problems pass), and for Discord `mention` (`@here`, a
+  role), put before the problems. A `PATCH` changes only the fields given;
+  a wrong one answers `422` `invalid_value` or `unknown_setting`. The webhook
+  and the script start with `renamed` and `blocked` only: their readers
+  expect those. Jellyfin and Plex get the renames only.
+- **The queue**: the problems (`PROBLEMS`) always go at once. Another event
+  waits in `notify_queue` when its target is in its quiet hours or not on
+  `now`. Once a minute, `Notifier.flush()` sends what is due: at the end of
+  the quiet hours, at the top of the next hour, or at `daily_at`. Several
+  events go as one `{"event": "summary", "period": "quiet" | "hour" | "day",
+"events": [...]}`; a single one goes as itself, except in a daily summary.
 
 ## History
 
@@ -1040,15 +1444,19 @@ to 3 posters of the rows it renamed, kept in the result of its rename by
 [Conversion to MKV](#conversion-to-mkv)), `languages` and `languages_error`
 (see [Track languages](#track-languages)), `metadata` and `metadata_error`
 (see [Information in the files](#information-in-the-files)), `undone`,
-`follows` (the new path of the video of a subtitle). The scene says "moved,
+`follows` (the new path of the video of a subtitle), `purged` (the day the
+S.O.K trash was emptied of it: it can no longer be put back). An operation of
+the library check (kind `library`, no `media_type`) also gives
+`removed_folders` (the empty folders it removed) and `folders_back` (undoing
+made them again). The scene says "moved,
 converted to MKV", the track languages written and the videos whose
 languages were not, and the videos whose information was written or not.
 
 `POST /api/history/{id}/undo` undoes the whole operation, or with `{"index"}`
 one file and its subtitles. It answers `restored` (the paths put back),
 `skipped` (`source`, `target` and `reason`: `missing`, `occupied`, `failed`)
-and the `operation`. It waits while a rename runs (`409`
-`rename_running`); an unknown id or index answers `404` `unknown_operation`.
+and the `operation`. It waits while a rename or a library check runs (`409`
+`rename_running`, `library_running`); an unknown id or index answers `404` `unknown_operation`.
 An undone file is not a row again until the next analysis finds it.
 
 ### Files already processed
@@ -1080,21 +1488,23 @@ user_version` says how many are applied, and the missing ones run when the
 database opens. A released entry is never changed: a change of the schema is a
 new entry.
 
-| Table            | Contents                                                                                                                                                                                                          |
-| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `account`        | The account: `username`, `password_hash`, `created`                                                                                                                                                               |
-| `sessions`       | The open sessions: `token_hash`, `created`, `expires`                                                                                                                                                             |
-| `folders`        | The folders: `role` (`sources` or a media type), `position`, `path`                                                                                                                                               |
-| `scans`          | The analyses: `started`, `finished`, `status`, `error`, `missing_sources`, `processed`, `auto`                                                                                                                    |
-| `rows`           | The rows of the tabs: `key`, `media_type`, `kind`, `title`, `files`, then the search (`query`, `year`, `candidates`, `selected`, `status`), `destination`, `details`, `errors`, `series_folder`, `folder_pending`, `track_choices`, `language_pending`, `released` |
-| `series_folders` | The folders S.O.K put each series in: `series` (`tmdb:1396`), `path`, `date`                                                                                                                                      |
-| `to_check`       | The files to check of the last analysis                                                                                                                                                                           |
-| `type_choices`   | The types the user gave to files to check                                                                                                                                                                         |
-| `renames`        | The renames: `media_type`, `started`, `finished`, `status`, `error`, `result`, `auto`                                                                                                                             |
-| `options`        | The settings of the server only, the notification fields and the last automatic sorting: `key`, `value` (JSON)                                                                                                    |
-| `processed`      | The files already processed: `path`, `size`, `mtime_ns`, `target`, `operation_id`, `date`                                                                                                                         |
-| `history`        | The rename history: `id`, `position`, `date`, `kind`, `media_type`, and the `operation` as JSON                                                                                                                   |
-| `tracks`         | The tracks read of the videos: `path`, `size`, `mtime_ns`, `tracks` (JSON, `null` when `mkvmerge` cannot read the file)                                                                                           |
+| Table            | Contents                                                                                                                                                                                                                                                           |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `account`        | The account: `username`, `password_hash`, `created`                                                                                                                                                                                                                |
+| `sessions`       | The open sessions: `token_hash`, `created`, `expires`                                                                                                                                                                                                              |
+| `folders`        | The folders: `role` (`sources` or a media type), `position`, `path`                                                                                                                                                                                                |
+| `scans`          | The analyses: `started`, `finished`, `status`, `error`, `missing_sources`, `processed`, `auto`                                                                                                                                                                     |
+| `rows`           | The rows of the tabs: `key`, `media_type`, `kind`, `title`, `files`, then the search (`query`, `year`, `candidates`, `selected`, `status`), `destination`, `details`, `errors`, `series_folder`, `folder_pending`, `track_choices`, `language_pending`, `released`, `series`, `kind_pending`, `copies`, `replace_old`, `copies_pending` |
+| `series_folders` | The folders S.O.K put each series in: `series` (`tmdb:1396`), `path`, `date`                                                                                                                                                                                       |
+| `to_check`       | The files to check of the last analysis                                                                                                                                                                                                                            |
+| `type_choices`   | The types the user gave to files to check                                                                                                                                                                                                                          |
+| `renames`        | The renames: `media_type`, `started`, `finished`, `status`, `error`, `result`, `auto`                                                                                                                                                                              |
+| `options`        | The settings of the server only, the notification fields and how each target is told, what the notifier told, and the last automatic sorting: `key`, `value` (JSON)                                                                                                |
+| `processed`      | The files already processed: `path`, `size`, `mtime_ns`, `target`, `operation_id`, `date`                                                                                                                                                                          |
+| `history`        | The rename history: `id`, `position`, `date`, `kind`, `media_type`, and the `operation` as JSON                                                                                                                                                                    |
+| `tracks`         | The tracks read of the videos: `path`, `size`, `mtime_ns`, `tracks` (JSON, `null` when `mkvmerge` cannot read the file)                                                                                                                                            |
+| `seedbox_files`  | The files seen on a seedbox: `seedbox`, `path`, `size`, `mtime`, `fetched`, `date`                                                                                                                                                                                 |
+| `notify_queue`   | The events waiting for a target (quiet hours, hourly, daily summary): `target`, `event` (JSON), `date`                                                                                                                                                             |
 
 `Database.transaction()` runs a block of statements together, under a lock: the
 requests of the server share one connection.

@@ -7,10 +7,12 @@
   import Split from "../components/layout/Split.svelte";
   import Facts, { type Fact } from "../components/scene/Facts.svelte";
   import Fan from "../components/scene/Fan.svelte";
+  import SeedboxStatus from "../components/scene/SeedboxStatus.svelte";
   import { posterColor } from "../lib/color";
   import { loadDisks, sizeText, type Disks } from "../lib/disks";
   import { errorText, stopText, watchProblemText } from "../lib/errors";
   import { loadHistory, undo, type Operation } from "../lib/history";
+  import { checkedWhen, countFacts, library, loadLibrary } from "../lib/library.svelte";
   import { i18n, t, tn } from "../lib/i18n.svelte";
   import { setLight } from "../lib/light.svelte";
   import { MEDIA_PAGES } from "../lib/pages";
@@ -20,6 +22,7 @@
   import { session } from "../lib/session.svelte";
   import { loadSettings, settings } from "../lib/settings.svelte";
   import { loadWatch, watch } from "../lib/watch.svelte";
+  import { loadSeedbox } from "../lib/seedbox.svelte";
 
   let error = $state("");
   // The file confirmed, while its row is searched.
@@ -54,7 +57,9 @@
 
   onMount(() => {
     loadWatch().catch(() => {});
+    loadSeedbox().catch(() => {});
     if (!settings.data) loadSettings().catch(() => {});
+    if (!library.summary) loadLibrary().catch(() => {});
     return () => setLight(null);
   });
 
@@ -66,7 +71,11 @@
       .then((found) => (disks = found))
       .catch(() => {});
     loadHistory()
-      .then((operations) => (last = operations.find((op) => !op.undone) ?? null))
+      // The last rename: a fix of the library check is not one.
+      .then(
+        (operations) =>
+          (last = operations.find((op) => !op.undone && op.kind !== "library") ?? null),
+      )
       .catch(() => {});
   });
 
@@ -116,6 +125,47 @@
       undoing = false;
     }
   }
+
+  // "Your library": what the destination folders hold, and the last check.
+  const libraryCounts = $derived(library.summary?.counts ?? null);
+  const libraryFacts = $derived.by((): Fact[] => {
+    return libraryCounts ? countFacts(libraryCounts.counts, libraryCounts.unavailable) : [];
+  });
+  /** The line under the counts: a folder gone, points to look at, nothing
+   * to report, or not checked yet. */
+  const libraryLine = $derived.by((): { text: string; caution: boolean } => {
+    const summary = library.summary;
+    if (libraryCounts?.gone.length) {
+      return {
+        text: t("web_home_library_gone", "{path} is not there.", { path: libraryCounts.gone[0] }),
+        caution: true,
+      };
+    }
+    if (!summary?.last || !summary.report) {
+      return { text: t("web_home_library_never", "Not checked yet."), caution: false };
+    }
+    const when = checkedWhen(summary.last.date);
+    const points = summary.report.findings.filter((f) => !f.left).length;
+    if (!points) {
+      return {
+        text: t("web_home_library_clean", "Nothing to report · checked {when}", { when }),
+        caution: false,
+      };
+    }
+    return {
+      text: tn("web_home_library_points", points, "{n} point to look at", "{n} points to look at"),
+      caution: true,
+    };
+  });
+  const libraryWhen = $derived(
+    library.summary?.last &&
+      !libraryCounts?.gone.length &&
+      library.summary.report?.findings.some((f) => !f.left)
+      ? t("web_home_library_checked", "checked {when}", {
+          when: checkedWhen(library.summary.last.date),
+        })
+      : "",
+  );
 
   function time(value: string): string {
     return new Intl.DateTimeFormat(i18n.language, { timeStyle: "short" }).format(new Date(value));
@@ -229,7 +279,7 @@
 
   const sourceFacts = $derived<Fact[]>(
     (summary?.sources ?? []).map((source) => ({
-      label: source.path,
+      label: source.seedbox ? `${source.path} · ${t("web_seedbox", "Seedbox")}` : source.path,
       value: source.missing
         ? t("web_folder_missing", "not found")
         : tn("web_n_files", source.files, "{n} file", "{n} files"),
@@ -387,13 +437,15 @@
           <div class="min-w-0">
             <div class="text-[19px] font-semibold tracking-[-0.02em]">
               {t(page.key, page.english)}<small
-                class="ml-1.5 font-mono text-[13px] font-medium text-faint">{counts.total}</small
+                class="ml-1.5 font-mono text-[13px] font-medium text-faint"
               >
+                {counts.total}
+              </small>
             </div>
             <div class="mt-[3px] text-[13.5px] text-muted">
-              {#each detail(page.mediaType!) as part, i (i)}{i ? ", " : ""}<span class={part.tone}
-                  >{part.text}</span
-                >{/each}
+              {#each detail(page.mediaType!) as part, i (i)}{i ? ", " : ""}<span class={part.tone}>
+                  {part.text}
+                </span>{/each}
             </div>
           </div>
           <a href={href(page.path)} onclick={follow} class="key key-sm">{t("web_see", "See")}</a>
@@ -522,6 +574,20 @@
     {#if sourceFacts.length}
       <p class="label mt-[30px] mb-3">{t("web_sources", "Sources")}</p>
       <Facts facts={sourceFacts} />
+    {/if}
+    <SeedboxStatus />
+    {#if libraryFacts.length}
+      <p class="label mt-[30px] mb-3">{t("web_library_yours", "Your library")}</p>
+      <Facts facts={libraryFacts} />
+      <div class="mt-3 flex w-full items-center justify-between gap-3 text-[13.5px] text-muted">
+        <span>
+          <span class={libraryLine.caution ? "text-caution" : ""}>{libraryLine.text}</span>
+          {#if libraryWhen}· {libraryWhen}{/if}
+        </span>
+        <a href={href("/library")} onclick={follow} class="key key-sm shrink-0">
+          {library.summary?.last ? t("web_see", "See") : t("web_library_check", "Check")}
+        </a>
+      </div>
     {/if}
     {#if disks?.disks.length}
       <p class="label mt-[30px] mb-3">{t("web_your_disks", "Your disks")}</p>

@@ -191,10 +191,17 @@ def test_the_automatic_sorting_tells_the_lack_of_room(client, free):
     # Jellyfin has nothing to refresh.
     assert hosts == ["discord.com", "hooks.example"]
     by_host = {call["url"].split("/")[2]: call["body"] for call in sent}
-    assert by_host["discord.com"]["content"].splitlines()[1] == (
-        f"Not sorted: not enough room on {state.settings.folders()['movies'][0]}"
-        " (0.0 GB needed + 1.0 GB kept free, 0.5 GB free)."
+    embed = by_host["discord.com"]["embeds"][0]
+    assert embed["title"] == "Automatic sorting blocked"
+    assert embed["description"] == (
+        f"Not enough room on {state.settings.folders()['movies'][0]}."
     )
+    assert [(f["name"], f["value"]) for f in embed["fields"]] == [
+        ("Tab", "Movies"),
+        ("Needed", "0.0 GB"),
+        ("Free", "0.5 GB"),
+        ("Kept free", "1.0 GB"),
+    ]
     event = by_host["hooks.example"]
     assert (event["event"], event["media_type"], event["auto"]) == (
         "not_enough_space",

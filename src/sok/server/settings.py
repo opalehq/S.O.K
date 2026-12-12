@@ -19,9 +19,12 @@ is set, and whether an environment variable locks it.
 
 import json
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
+
+from cryptography.fernet import InvalidToken
 
 from sok.config.api_registry import get_all_services, get_services_by_media_type
 from sok.config.config_manager import ConfigManager
@@ -43,6 +46,7 @@ FORMAT_SETTINGS = (
     "video_format",
     "music_format",
     "book_format",
+    "comic_format",
     "game_format",
 )
 # The service searched for each media type of the registry.
@@ -74,10 +78,125 @@ SERVER_SETTINGS: Dict[str, Any] = {
     # row waits for a choice ("wait_audio": for an audio track, "wait_all":
     # for an audio or subtitle track). See tracks.unsure.
     "unsure_languages": "sort",
+    # Check the library each week, at night (server/library.py).
+    "library_weekly": True,
+    # The days a file stays in the S.O.K trash of the library check.
+    "library_trash_days": 30,
+    # A movie or an episode the library has in a lower quality, when that is
+    # sure: replaced without asking, the old copy to the S.O.K trash
+    # (server/copies.py). Off, it waits for Replace.
+    "auto_replace": False,
+    # Music: a track in a lossless format (FLAC) replaces the same track in
+    # a lossy one (MP3) the library has, as a better version; off, both stay.
+    "music_better_version": False,
+    # Music: read the sound of each FLAC, WAV and AIFF with trueflac
+    # (library/flac_check.py), at the analysis and at the library check; a
+    # suspect one (likely made from a lossy file) is flagged, never a better
+    # version.
+    "find_suspect_flac": True,
+    # Write the artist, album, title, numbers, year, genre, cover and
+    # MusicBrainz ids of the album found into the music tracks, in copy or
+    # move mode only (file_operations/album_tags.py): the empty fields, or
+    # all of them with music_replace_tags.
+    "music_write_tags": False,
+    "music_replace_tags": False,
+    # Write the series and the number of a book or a comic into the file,
+    # ComicInfo.xml of a CBZ or the package of an EPUB, in copy or move mode
+    # only (file_operations/book_sheets.py): the empty fields, or all of
+    # them with book_replace_series.
+    "book_write_series": False,
+    "book_replace_series": False,
+    # The address of S.O.K Server seen from outside (https://sok.example),
+    # for the links of the notifications; empty: no links.
+    "public_url": "",
+    # Tell when a disk of the folders has less free room than this, in GB;
+    # 0: never (server/notify.py).
+    "low_disk_gb": 50,
 }
 UNSURE_LANGUAGES = ("sort", "wait_audio", "wait_all")
+
+# The seedbox (server/seedbox.py), kept as one JSON object in the options
+# table. The password and the key are encrypted with the key of the server
+# (ConfigManager.fernet) and never sent back. The data model allows several
+# seedboxes; the settings show one, "main".
+SEEDBOX_OPTION = "seedbox"
+SEEDBOX_PROTOCOLS = ("sftp", "ftps", "ftp")
+SEEDBOX_SECRETS = ("password", "key")
+SEEDBOX_DEFAULTS: Dict[str, Any] = {
+    "enabled": False,
+    "protocol": "sftp",
+    "host": "",
+    "port": None,
+    "username": "",
+    # "password", or "key" (SFTP only).
+    "auth": "password",
+    "password": "",
+    "key": "",
+    "key_type": "",
+    "remote_folder": "",
+    "arrival": "",
+    # MB/s; None for no limit.
+    "rate_mb": None,
+    # Minutes between two passes, apart from the automatic sorting.
+    "minutes": 5,
+}
+SEEDBOX_RATE_MB = (0, 10_000)
 AUTO_SORT_MINUTES = (1, 1440)
 FREE_SPACE_MARGIN_GB = (0, 10_000)
+LIBRARY_TRASH_DAYS = (1, 365)
+LOW_DISK_GB = (0, 100_000)
+
+# How each target of the notifications is told (server/notify.py), kept as
+# one JSON object in the options table: per target, the events it gets
+# (the boxes of the settings), the media types, the detail, the delivery
+# (now, hourly or a daily summary at daily_at), the quiet hours (only the
+# problems pass) and, for Discord, a mention on the problems. Not under
+# "notify_": those options are the fields of the targets.
+NOTIFY_PREFS_OPTION = "notification_prefs"
+NOTIFY_EVENTS = (
+    "renamed",
+    "blocked",
+    "seedbox",
+    "library_checked",
+    "better_version",
+    "low_disk",
+)
+NOTIFY_TARGETS = (
+    "discord",
+    "ntfy",
+    "gotify",
+    "telegram",
+    "email",
+    "apprise",
+    "jellyfin",
+    "plex",
+    "webhook",
+    "script",
+)
+# Jellyfin and Plex refresh their libraries after a rename: nothing else.
+REFRESH_TARGETS = ("jellyfin", "plex")
+NOTIFY_DETAILS = ("long", "short")
+NOTIFY_DELIVERIES = ("now", "hourly", "daily")
+NOTIFY_PREF_DEFAULTS: Dict[str, Any] = {
+    "events": list(NOTIFY_EVENTS),
+    "media": ["movies", "tv", "music", "books", "games"],
+    "detail": "long",
+    "delivery": "now",
+    "daily_at": "20:00",
+    "quiet": False,
+    "quiet_from": "23:00",
+    "quiet_to": "08:00",
+    "mention": "",
+}
+# The webhook and the script get the new events only once chosen: their
+# readers expect the JSON of a rename or of a problem of the sorting.
+NOTIFY_FIRST_EVENTS = {
+    "webhook": ["renamed", "blocked"],
+    "script": ["renamed", "blocked"],
+    "jellyfin": ["renamed"],
+    "plex": ["renamed"],
+}
+CLOCK = re.compile(r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
 
 # Where the server tells that files were renamed (see notify.py), kept in
 # the options table as notify_<field>. The secret ones are never sent back:
@@ -89,8 +208,39 @@ NOTIFY_FIELDS = {
     "jellyfin_key": True,
     "plex_url": False,
     "plex_token": True,
+    # ntfy: its server (https://ntfy.sh when empty), a topic, an optional
+    # token, and the priority of the problems (high or urgent).
+    "ntfy_url": False,
+    "ntfy_topic": False,
+    "ntfy_token": True,
+    "ntfy_priority": False,
+    "gotify_url": False,
+    "gotify_token": True,
+    # Telegram: the token of a bot, and the chat it writes to.
+    "telegram_token": True,
+    "telegram_chat": False,
+    # E-mail: an SMTP server, its security (ssl, starttls or none), a login
+    # and who sends and gets the mails.
+    "smtp_host": False,
+    "smtp_port": False,
+    "smtp_security": False,
+    "smtp_user": False,
+    "smtp_password": True,
+    "smtp_from": False,
+    "smtp_to": False,
+    # Apprise: an address of any service it knows (pover://, matrix://…).
+    "apprise_url": True,
 }
-NOTIFY_URLS = ("discord_url", "webhook_url", "jellyfin_url", "plex_url")
+NOTIFY_URLS = (
+    "discord_url",
+    "webhook_url",
+    "jellyfin_url",
+    "plex_url",
+    "ntfy_url",
+    "gotify_url",
+)
+SMTP_SECURITY = ("ssl", "starttls", "none")
+NTFY_PRIORITIES = ("high", "urgent")
 # The command run after each rename; only an environment variable sets it:
 # a command typed in a web page would run anything on the server.
 SCRIPT_VARIABLE = "SOK_AFTER_RENAME"
@@ -105,6 +255,10 @@ SETTINGS = (
 # The tabs of the interface, each with its destination folders.
 MEDIA_TYPES = ("movies", "tv", "music", "books", "games")
 SOURCES = "sources"
+# The destination of the comics and manga, which live in the Books tab: empty,
+# they go with the books.
+COMICS = "comics"
+FOLDER_ROLES = (SOURCES,) + MEDIA_TYPES + (COMICS,)
 
 # Why a hard link fails between two folders (LinkCheck.problem).
 DIFFERENT_DRIVES = "different_drives"
@@ -190,7 +344,7 @@ class Settings:
 
     def folders(self) -> Dict[str, List[str]]:
         """The source folders, and the destination folders of each type."""
-        result: Dict[str, List[str]] = {role: [] for role in (SOURCES,) + MEDIA_TYPES}
+        result: Dict[str, List[str]] = {role: [] for role in FOLDER_ROLES}
         with self._db.transaction() as db:
             rows = db.execute(
                 "SELECT role, path FROM folders ORDER BY role, position"
@@ -209,7 +363,7 @@ class Settings:
         """
         cleaned: Dict[str, List[str]] = {}
         for role, paths in folders.items():
-            if role not in (SOURCES,) + MEDIA_TYPES:
+            if role not in FOLDER_ROLES:
                 raise InvalidSetting("unknown_folder_role", role)
             kept: List[str] = []
             for path in paths:
@@ -235,13 +389,13 @@ class Settings:
         """A check of every source with every destination folder."""
         folders = self.folders()
         destinations = []
-        for media_type in MEDIA_TYPES:
+        for media_type in MEDIA_TYPES + (COMICS,):
             for path in folders[media_type]:
                 if path not in destinations:
                     destinations.append(path)
         return [
             check_link(source, destination)
-            for source in folders[SOURCES]
+            for source in self.sources()
             for destination in destinations
         ]
 
@@ -292,6 +446,20 @@ class Settings:
             self._config.get("file_mode", MOVE) != LINK
         )
 
+    def writes_tags(self) -> bool:
+        """Whether the renames write the tags of the album into the music
+        tracks: the setting is on and the file mode is not a hard link."""
+        return bool(self.value("music_write_tags")) and (
+            self._config.get("file_mode", MOVE) != LINK
+        )
+
+    def writes_series(self) -> bool:
+        """Whether the renames write the series into the books and comics:
+        the setting is on and the file mode is not a hard link."""
+        return bool(self.value("book_write_series")) and (
+            self._config.get("file_mode", MOVE) != LINK
+        )
+
     # ------------------------------------------------------ Notifications
 
     def notify_values(self) -> Dict[str, str]:
@@ -317,8 +485,95 @@ class Settings:
                 "set": "jellyfin_key" in values,
             },
             "plex": {"url": values.get("plex_url", ""), "set": "plex_token" in values},
+            "ntfy": {
+                "url": values.get("ntfy_url", ""),
+                "topic": values.get("ntfy_topic", ""),
+                "priority": values.get("ntfy_priority", "high"),
+                "token_set": "ntfy_token" in values,
+                "set": "ntfy_topic" in values,
+            },
+            "gotify": {
+                "url": values.get("gotify_url", ""),
+                "set": "gotify_url" in values and "gotify_token" in values,
+            },
+            "telegram": {
+                "chat": values.get("telegram_chat", ""),
+                "token_set": "telegram_token" in values,
+                "set": "telegram_token" in values and "telegram_chat" in values,
+            },
+            "email": {
+                "host": values.get("smtp_host", ""),
+                "port": values.get("smtp_port", ""),
+                "security": values.get("smtp_security", "ssl"),
+                "user": values.get("smtp_user", ""),
+                "from": values.get("smtp_from", ""),
+                "to": values.get("smtp_to", ""),
+                "password_set": "smtp_password" in values,
+                "set": "smtp_host" in values and "smtp_to" in values,
+            },
+            "apprise": {"set": "apprise_url" in values},
             "script": bool(os.environ.get(SCRIPT_VARIABLE, "").strip()),
         }
+
+    def notify_prefs(self) -> Dict[str, Dict[str, Any]]:
+        """How each target is told: NOTIFY_PREF_DEFAULTS, the first events
+        of the webhook, the script, Jellyfin and Plex, then what was saved.
+        Jellyfin and Plex get the renames only."""
+        with self._db.transaction() as db:
+            row = db.execute(
+                "SELECT value FROM options WHERE key = ?", (NOTIFY_PREFS_OPTION,)
+            ).fetchone()
+        saved = json.loads(row["value"]) if row else {}
+        prefs = {}
+        for target in NOTIFY_TARGETS:
+            pref = {**NOTIFY_PREF_DEFAULTS, "events": list(NOTIFY_EVENTS)}
+            if target in NOTIFY_FIRST_EVENTS:
+                pref["events"] = list(NOTIFY_FIRST_EVENTS[target])
+            pref.update(saved.get(target, {}))
+            if target in REFRESH_TARGETS:
+                pref["events"] = ["renamed"]
+            prefs[target] = pref
+        return prefs
+
+    @staticmethod
+    def _check_notify_prefs(changes: Dict[str, Any]) -> None:
+        """Raises InvalidSetting for an unknown target, field or value."""
+        for target, fields in changes.items():
+            if target not in NOTIFY_TARGETS or not isinstance(fields, dict):
+                raise InvalidSetting("unknown_setting", str(target))
+            for key, value in fields.items():
+                item = f"{target}.{key}"
+                if key not in NOTIFY_PREF_DEFAULTS:
+                    raise InvalidSetting("unknown_setting", item)
+                valid = (
+                    (
+                        key == "events"
+                        and isinstance(value, list)
+                        and all(v in NOTIFY_EVENTS for v in value)
+                        and target not in REFRESH_TARGETS
+                    )
+                    or (
+                        key == "media"
+                        and isinstance(value, list)
+                        and all(v in MEDIA_TYPES for v in value)
+                    )
+                    or (key == "detail" and value in NOTIFY_DETAILS)
+                    or (key == "delivery" and value in NOTIFY_DELIVERIES)
+                    or (
+                        key in ("daily_at", "quiet_from", "quiet_to")
+                        and isinstance(value, str)
+                        and CLOCK.match(value) is not None
+                    )
+                    or (key == "quiet" and isinstance(value, bool))
+                    or (
+                        key == "mention"
+                        and isinstance(value, str)
+                        and len(value) <= 100
+                        and target == "discord"
+                    )
+                )
+                if not valid:
+                    raise InvalidSetting("invalid_value", item)
 
     @staticmethod
     def _check_notifications(fields: Dict[str, str]) -> None:
@@ -335,6 +590,18 @@ class Settings:
                 and not value.lower().startswith(("http://", "https://"))
             ):
                 raise InvalidSetting("invalid_url", key)
+            if value and not (
+                (key != "smtp_port" or (value.isdigit() and 0 < int(value) < 65536))
+                and (key != "smtp_security" or value in SMTP_SECURITY)
+                and (key != "ntfy_priority" or value in NTFY_PRIORITIES)
+                and (key not in ("smtp_from", "smtp_to") or "@" in value)
+                and (
+                    key != "telegram_chat"
+                    or re.fullmatch(r"-?\d+|@\w{4,}", value) is not None
+                )
+                and (key != "apprise_url" or "://" in value)
+            ):
+                raise InvalidSetting("invalid_value", key)
 
     def _check_values(self, values: Dict[str, Any]) -> None:
         """Raises InvalidSetting for an unknown setting or a wrong value."""
@@ -351,14 +618,42 @@ class Settings:
                         "convert_to_mkv",
                         "fill_track_languages",
                         "write_metadata",
+                        "library_weekly",
+                        "auto_replace",
+                        "music_better_version",
+                        "find_suspect_flac",
+                        "music_write_tags",
+                        "music_replace_tags",
+                        "book_write_series",
+                        "book_replace_series",
                     )
                     and isinstance(value, bool)
+                )
+                or (
+                    key == "library_trash_days"
+                    and isinstance(value, int)
+                    and not isinstance(value, bool)
+                    and LIBRARY_TRASH_DAYS[0] <= value <= LIBRARY_TRASH_DAYS[1]
                 )
                 or (
                     key == "auto_sort_minutes"
                     and isinstance(value, int)
                     and not isinstance(value, bool)
                     and AUTO_SORT_MINUTES[0] <= value <= AUTO_SORT_MINUTES[1]
+                )
+                or (
+                    key == "low_disk_gb"
+                    and isinstance(value, int)
+                    and not isinstance(value, bool)
+                    and LOW_DISK_GB[0] <= value <= LOW_DISK_GB[1]
+                )
+                or (
+                    key == "public_url"
+                    and isinstance(value, str)
+                    and (
+                        not value.strip()
+                        or value.strip().lower().startswith(("http://", "https://"))
+                    )
                 )
                 or (
                     key == "free_space_margin_gb"
@@ -398,13 +693,15 @@ class Settings:
 
     @staticmethod
     def services() -> Dict[str, List[Dict[str, str]]]:
-        """The services a preferred_api_* setting can pick, per media type."""
+        """The services a preferred_api_* setting can pick, per media type,
+        and the comic services (AniList always, Comic Vine with a key: no
+        setting picks them)."""
         return {
             media_type: [
                 {"id": s.id, "name": s.name}
                 for s in get_services_by_media_type(media_type)
             ]
-            for media_type in PREFERRED_API_SETTINGS.values()
+            for media_type in (*PREFERRED_API_SETTINGS.values(), "comics")
         }
 
     def keys(self) -> List[Dict[str, Any]]:
@@ -449,9 +746,11 @@ class Settings:
         keys: Optional[Dict[str, str]] = None,
         folders: Optional[Dict[str, List[str]]] = None,
         notifications: Optional[Dict[str, str]] = None,
+        notify_prefs: Optional[Dict[str, Dict[str, Any]]] = None,
     ) -> None:
-        """Change settings, keys (an empty value removes one), folders and
-        notification fields (an empty value removes one).
+        """Change settings, keys (an empty value removes one), folders,
+        notification fields (an empty value removes one) and how the
+        targets are told (only the fields given change).
 
         Everything is checked first: all of it is saved, or nothing.
 
@@ -462,9 +761,12 @@ class Settings:
         self._check_values(values)
         self._check_keys(keys)
         self._check_notifications(notifications)
+        self._check_notify_prefs(notify_prefs or {})
         cleaned = self._clean_folders(folders or {})
         for key, value in values.items():
             if key in SERVER_SETTINGS:
+                if key == "public_url":
+                    value = value.strip().rstrip("/")
                 with self._db.transaction() as db:
                     db.execute(
                         "INSERT OR REPLACE INTO options (key, value) VALUES (?, ?)",
@@ -475,6 +777,18 @@ class Settings:
         for key, value in keys.items():
             self._config.set(key, value.strip())
         self._write_folders(cleaned)
+        if notify_prefs:
+            with self._db.transaction() as db:
+                row = db.execute(
+                    "SELECT value FROM options WHERE key = ?", (NOTIFY_PREFS_OPTION,)
+                ).fetchone()
+                saved = json.loads(row["value"]) if row else {}
+                for target, fields in notify_prefs.items():
+                    saved[target] = {**saved.get(target, {}), **fields}
+                db.execute(
+                    "INSERT OR REPLACE INTO options (key, value) VALUES (?, ?)",
+                    (NOTIFY_PREFS_OPTION, json.dumps(saved)),
+                )
         with self._db.transaction() as db:
             for key, value in notifications.items():
                 value = (
@@ -487,6 +801,206 @@ class Settings:
                     )
                 else:
                     db.execute("DELETE FROM options WHERE key = ?", (f"notify_{key}",))
+
+    # ------------------------------------------------------------ Seedbox
+
+    def _seedbox_raw(self) -> Dict[str, Any]:
+        """The stored seedbox, secrets still encrypted."""
+        with self._db.transaction() as db:
+            row = db.execute(
+                "SELECT value FROM options WHERE key = ?", (SEEDBOX_OPTION,)
+            ).fetchone()
+        stored = json.loads(row["value"]) if row else {}
+        return {**SEEDBOX_DEFAULTS, **stored}
+
+    def seedbox(self) -> Dict[str, Any]:
+        """What the settings show of the seedbox: no password, no key; only
+        whether they are set, and the type of the key."""
+        raw = self._seedbox_raw()
+        shown = {k: v for k, v in raw.items() if k not in SEEDBOX_SECRETS}
+        shown["password_set"] = bool(raw["password"])
+        shown["key_set"] = bool(raw["key"])
+        return shown
+
+    def seedbox_box(self) -> Optional[Any]:
+        """The seedbox to fetch from, secrets decrypted; None when it is off
+        or not complete."""
+        from sok.server.seedbox import Seedbox
+
+        raw = self._seedbox_raw()
+        if not raw["enabled"] or not raw["host"] or not raw["arrival"]:
+            return None
+        return Seedbox(
+            host=raw["host"],
+            remote_folder=raw["remote_folder"] or "/",
+            arrival=Path(raw["arrival"]),
+            protocol=raw["protocol"],
+            port=raw["port"],
+            username=raw["username"],
+            password=self._decrypt(raw["password"])
+            if raw["auth"] == "password"
+            else "",
+            key=self._decrypt(raw["key"]) if raw["auth"] == "key" else "",
+            rate_mb=raw["rate_mb"],
+        )
+
+    def seedbox_with(self, fields: Dict[str, Any]) -> Any:
+        """The seedbox as these unsaved fields would make it (the Test key).
+
+        Raises:
+            InvalidSetting: A field that cannot be saved.
+        """
+        merged = self._check_seedbox(fields)
+        merged["enabled"] = True
+        saved = self._seedbox_raw()
+        for secret in SEEDBOX_SECRETS:
+            if secret in fields:
+                merged[secret] = self._encrypt(fields[secret].strip())
+            else:
+                merged[secret] = saved[secret]
+        from sok.server.seedbox import Seedbox
+
+        if not merged["host"]:
+            raise InvalidSetting("invalid_value", "host")
+        return Seedbox(
+            host=merged["host"],
+            remote_folder=merged["remote_folder"] or "/",
+            arrival=Path(merged["arrival"] or "."),
+            protocol=merged["protocol"],
+            port=merged["port"],
+            username=merged["username"],
+            password=self._decrypt(merged["password"])
+            if merged["auth"] == "password"
+            else "",
+            key=self._decrypt(merged["key"]) if merged["auth"] == "key" else "",
+            rate_mb=merged["rate_mb"],
+        )
+
+    def _encrypt(self, value: str) -> str:
+        if not value:
+            return ""
+        return "ENC:" + self._config.fernet.encrypt(value.encode()).decode()
+
+    def _decrypt(self, value: str) -> str:
+        if not value.startswith("ENC:"):
+            return value
+        try:
+            return self._config.fernet.decrypt(value[4:].encode()).decode()
+        except (InvalidToken, ValueError):
+            # Another server's key (a database moved): set it again.
+            return ""
+
+    def _check_seedbox(self, fields: Dict[str, Any]) -> Dict[str, Any]:
+        """The stored seedbox with these fields over it, checked.
+
+        Raises:
+            InvalidSetting: An unknown field or a wrong value.
+        """
+        merged = self._seedbox_raw()
+        for key, value in fields.items():
+            if key not in SEEDBOX_DEFAULTS or key == "key_type":
+                raise InvalidSetting("unknown_setting", key)
+            if key in SEEDBOX_SECRETS:
+                if not isinstance(value, str):
+                    raise InvalidSetting("invalid_value", key)
+                if key == "key" and value.strip():
+                    _check_key(value)
+                continue
+            if isinstance(value, str):
+                value = value.strip()
+            valid = {
+                "enabled": isinstance(value, bool),
+                "protocol": value in SEEDBOX_PROTOCOLS,
+                "auth": value in ("password", "key"),
+                "host": isinstance(value, str)
+                and " " not in value
+                and "/" not in value,
+                "port": value is None or (type(value) is int and 1 <= value <= 65535),
+                "username": isinstance(value, str),
+                "remote_folder": isinstance(value, str)
+                and (not value or value.startswith("/")),
+                "arrival": isinstance(value, str)
+                and (not value or Path(value).is_absolute()),
+                "rate_mb": value is None
+                or (
+                    type(value) in (int, float)
+                    and SEEDBOX_RATE_MB[0] < value <= SEEDBOX_RATE_MB[1]
+                ),
+                "minutes": type(value) is int
+                and AUTO_SORT_MINUTES[0] <= value <= AUTO_SORT_MINUTES[1],
+            }[key]
+            if not valid:
+                raise InvalidSetting("invalid_value", key)
+            merged[key] = value
+        if merged["protocol"] != "sftp":
+            merged["auth"] = "password"
+        if merged["enabled"]:
+            for key in ("host", "arrival"):
+                if not merged[key]:
+                    raise InvalidSetting("invalid_value", key)
+        return merged
+
+    def update_seedbox(self, fields: Dict[str, Any]) -> bool:
+        """Change the seedbox; a secret given empty is removed, one left out
+        is kept.
+
+        Returns:
+            Whether the place changed (protocol, host or port): its key is
+            then trusted again.
+
+        Raises:
+            InvalidSetting: A field that cannot be saved; nothing is saved.
+        """
+        before = self._seedbox_raw()
+        merged = self._check_seedbox(fields)
+        for secret in SEEDBOX_SECRETS:
+            if secret in fields:
+                merged[secret] = self._encrypt(fields[secret].strip())
+        if "key" in fields:
+            merged["key_type"] = (
+                _key_type(fields["key"]) if fields["key"].strip() else ""
+            )
+        if merged["arrival"]:
+            try:
+                Path(merged["arrival"]).mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                raise InvalidSetting("invalid_folder", "arrival") from exc
+        with self._db.transaction() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO options (key, value) VALUES (?, ?)",
+                (SEEDBOX_OPTION, json.dumps(merged)),
+            )
+        return any(before[k] != merged[k] for k in ("protocol", "host", "port"))
+
+    def sources(self) -> List[str]:
+        """The source folders, and the arrival of the seedbox when it is on."""
+        sources = list(self.folders()[SOURCES])
+        arrival = self.seedbox_arrival()
+        if arrival and arrival not in sources:
+            sources.append(arrival)
+        return sources
+
+    def seedbox_arrival(self) -> Optional[str]:
+        """The arrival folder of the seedbox, when it is on."""
+        raw = self._seedbox_raw()
+        return raw["arrival"] if raw["enabled"] and raw["arrival"] else None
+
+
+def _check_key(text: str) -> None:
+    """Raises InvalidSetting when the text is not a private key S.O.K can
+    use (one with a passphrase cannot)."""
+    try:
+        import asyncssh
+
+        asyncssh.import_private_key(text.strip())
+    except Exception as exc:  # noqa: BLE001 - any refusal of the key
+        raise InvalidSetting("invalid_key", "key") from exc
+
+
+def _key_type(text: str) -> str:
+    import asyncssh
+
+    return asyncssh.import_private_key(text.strip()).get_algorithm()
 
 
 class UnreadableFolder(OSError):

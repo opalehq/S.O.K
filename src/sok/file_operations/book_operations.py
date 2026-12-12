@@ -13,7 +13,8 @@ File operations for electronic books.
 
 This module handles:
 - Detection and extraction of information from ebook file names
-- Reading metadata (EPUB, MOBI, PDF)
+- Reading metadata (EPUB, PDF, ComicInfo.xml of a CBZ)
+- The series of a book or a comic (see book_series)
 - Automatic renaming
 - Organization by author/series
 """
@@ -21,10 +22,11 @@ This module handles:
 import os
 import re
 import logging
-from typing import Dict, Any, List, Optional
+from pathlib import Path
+from typing import Callable, Dict, Any, List, Optional, Tuple
 from sok.core.interfaces import FileOperations, MediaItem
 from sok.core.name_patterns import BOOK, match_user_pattern
-from sok.config.config_manager import get_config_manager
+from sok.config.config_manager import BOOK_FORMAT, COMIC_FORMAT, get_config_manager
 from sok.core.utils import fill_format, format_name
 from sok.file_operations.base_operations import (
     FileParsingMixin,
@@ -32,12 +34,62 @@ from sok.file_operations.base_operations import (
     make_folders,
     move_file,
 )
+from sok.file_operations.book_series import (
+    FROM_COMICINFO,
+    FROM_EPUB,
+    FROM_FOLDER,
+    FROM_NAME,
+    Number,
+    epub_series,
+    is_comic,
+    merge_series,
+    numbered_title,
+    parse_comic_name,
+    read_comicinfo,
+    same_name,
+)
+from sok.file_operations.comic_pdfs import comic_pdfs, is_pdf
 from sok.file_operations.organize import FileListOrganizerMixin
 import zipfile
 import xml.etree.ElementTree as ET
 from PyPDF2 import PdfReader
+from PyPDF2.errors import PyPdfError
 
 logger = logging.getLogger(__name__)
+
+# The fields that hold a volume number: a letter glued to one ("T{volume}")
+# goes with it when the file has no number.
+_VOLUME_FIELD = re.compile(r"[^\s/{}\-]*\{(?:volume|series_number)\}")
+
+
+def volume_text(number: Optional[Number]) -> str:
+    """A volume number on two digits: 1 gives "01", 1.5 gives "01.5"."""
+    if number is None:
+        return ""
+    whole = int(number)
+    rest = "" if number == whole else str(number)[len(str(whole)) :]
+    return f"{whole:02d}{rest}"
+
+
+def fill_parts(fmt: str, values: Dict[str, str], fallback: str) -> List[str]:
+    """The folders and the name a format gives, without the extension.
+
+    Each part between two "/" is a folder, the last one the file name. A
+    folder left empty is left out: "{author}/{series}/..." without a series
+    gives Author/. Without a number, "T{volume}" is left out whole.
+
+    Args:
+        fmt: The format of the settings.
+        values: The value of each field.
+        fallback: The name when the format gives none.
+
+    Returns:
+        The folder names, then the file name.
+    """
+    if not values.get("volume") and not values.get("series_number"):
+        fmt = _VOLUME_FIELD.sub("", fmt)
+    *folders, last = [format_name(fill_format(part, values)) for part in fmt.split("/")]
+    return [f for f in folders if f] + [last or format_name(fallback)]
 
 
 class BookFileOperations(
@@ -67,6 +119,7 @@ class BookFileOperations(
             ".fb2",
             ".cbz",
             ".cbr",
+            ".cb7",
             ".lit",
             ".pdb",
             ".txt",
@@ -131,6 +184,14 @@ class BookFileOperations(
         }
 
         name_without_ext = os.path.splitext(filename)[0]
+
+        if is_comic(filename):
+            # "One Piece - T101 - Title.cbz": a series and a volume, rarely
+            # an author.
+            info.update(parse_comic_name(name_without_ext))
+            if not info["title"]:
+                info["title"] = name_without_ext.strip()
+            return info
 
         pattern_series = r"^(?P<author>[^-\[]+)\s*-\s*\[(?P<series>[^\]]+?)\s+(?P<number>\d+)\]\s*-\s*(?P<title>.+)$"
         match = re.match(pattern_series, name_without_ext)
@@ -206,6 +267,8 @@ class BookFileOperations(
         try:
             if extension == ".epub":
                 metadata.update(self._read_epub_metadata(file_path))
+            elif extension == ".cbz":
+                metadata.update(read_comicinfo(file_path))
             elif extension == ".pdf":
                 metadata.update(self._read_pdf_metadata(file_path))
             elif extension in [".mobi", ".azw", ".azw3"]:
@@ -221,9 +284,11 @@ class BookFileOperations(
 
         try:
             with zipfile.ZipFile(file_path, "r") as epub:
-                # Find the content.opf file
-                for name in epub.namelist():
-                    if name.endswith(".opf") or "content.opf" in name:
+                # The package document named by the container, else the
+                # first .opf of the archive.
+                names = [self._epub_package(epub)] + epub.namelist()
+                for name in names:
+                    if name and (name.endswith(".opf") or "content.opf" in name):
                         opf_content = epub.read(name)
 
                         # Parse the XML
@@ -280,6 +345,7 @@ class BookFileOperations(
                         if desc_elem is not None:
                             metadata["description"] = desc_elem.text
 
+                        metadata.update(epub_series(root))
                         break
 
         except ImportError:
@@ -288,6 +354,57 @@ class BookFileOperations(
             logger.exception("Erreur lecture EPUB %s", file_path, exc_info=e)
 
         return metadata
+
+    @staticmethod
+    def _epub_package(epub: zipfile.ZipFile) -> str:
+        """The path of the package document that META-INF/container.xml names."""
+        try:
+            root = ET.fromstring(epub.read("META-INF/container.xml"))
+        except (KeyError, ET.ParseError):
+            return ""
+        for element in root.iter():
+            if element.tag.rsplit("}", 1)[-1] == "rootfile":
+                return element.get("full-path") or ""
+        return ""
+
+    def series_info(self, file_path: str) -> Dict[str, Any]:
+        """The series of a book or a comic and its number in the series.
+
+        The file name first, then the sheet inside the file: the EPUB 3
+        collection or the calibre fields of an EPUB, ComicInfo.xml of a
+        CBZ. Nothing is guessed: no series found gives None.
+
+        Args:
+            file_path: The book or comic file.
+
+        A book named with only its number ("02 - Le Messie de Dune.epub")
+        takes the series from its folder: the name S.O.K gives a book filed
+        by series.
+
+        Returns:
+            series, series_number, and series_source: "name", "epub",
+            "comicinfo", "folder", or None when no series is known.
+        """
+        from_name = self.extract_info_from_filename(os.path.basename(file_path))
+        extension = os.path.splitext(file_path)[1].lower()
+        if not os.path.isfile(file_path):
+            sheet, source = {}, FROM_EPUB
+        elif extension == ".epub":
+            sheet, source = self._read_epub_metadata(file_path), FROM_EPUB
+        elif extension == ".cbz":
+            sheet, source = read_comicinfo(file_path), FROM_COMICINFO
+        else:
+            sheet, source = {}, FROM_EPUB
+        found = merge_series(from_name, sheet, source)
+        numbered = numbered_title(os.path.splitext(os.path.basename(file_path))[0])
+        folder = os.path.basename(os.path.dirname(os.path.abspath(file_path)))
+        if not found["series"] and numbered and folder:
+            found = {
+                "series": folder,
+                "series_number": numbered[0],
+                "series_source": FROM_FOLDER,
+            }
+        return found
 
     def _read_pdf_metadata(self, file_path: str) -> Dict[str, Any]:
         """Reads metadata from a PDF file"""
@@ -315,7 +432,7 @@ class BookFileOperations(
                 # PyPDF2 is not installed
                 return metadata
 
-        except (OSError, ValueError) as e:
+        except (OSError, ValueError, PyPdfError) as e:
             logger.exception("Error reading PDF %s", file_path, exc_info=e)
 
         return metadata
@@ -340,6 +457,10 @@ class BookFileOperations(
         extension = info["extension"]
 
         if media_item is not None and getattr(media_item, "title", None):
+            fmt = get_config_manager().get("book_format", "") or BOOK_FORMAT
+            if is_comic(original_filename) or "/" in fmt:
+                # The name batch_target gives, read from the name alone.
+                return self.batch_target(media_item, Path(original_filename), True)[1]
             published = getattr(media_item, "published_date", None) or ""
             number = info["series_number"]
             values = {
@@ -348,13 +469,10 @@ class BookFileOperations(
                 "year": published.split("-")[0],
                 # The services give no series: they come from the file name.
                 "series": info["series"] or "",
-                "series_number": str(number).zfill(2) if number else "",
+                "series_number": volume_text(number) if info["series"] else "",
             }
-            fmt = get_config_manager().get("book_format", "") or (
-                "{author} - {title} ({year})"
-            )
-            name = fill_format(fmt, values) or media_item.get_formatted_name()
-            return f"{format_name(name)}{extension}"
+            name = fill_parts(fmt, values, media_item.get_formatted_name())[-1]
+            return f"{name}{extension}"
 
         if not info["author"] or not info["title"]:
             return original_filename
@@ -370,6 +488,210 @@ class BookFileOperations(
             return f"{author} - {title} ({info['year']}){extension}"
         else:
             return f"{author} - {title}{extension}"
+
+    def _values(self, media_item: Optional[MediaItem], file: Path) -> Dict[str, str]:
+        """The values of the formats for one file: author, title and year of
+        the book found online (else of the file name), and its series, read
+        from the file name then the sheet inside the file (series_info)."""
+        info = self.extract_info_from_filename(file.name)
+        series = self.series_info(str(file))
+        if series["series_source"] == FROM_FOLDER:
+            # "02 - Le Messie de Dune.epub": the title after the number, and
+            # no author in the name.
+            info["title"] = numbered_title(file.stem)[1]  # type: ignore[index]
+            info["author"] = None
+        published = str(getattr(media_item, "published_date", None) or "")
+        year = published.split("-")[0] or str(info.get("year") or "")
+        number = volume_text(series["series_number"]) if series["series"] else ""
+        return {
+            "author": getattr(media_item, "author", None) or info["author"] or "",
+            "title": getattr(media_item, "title", None) or info["title"] or file.stem,
+            "year": year,
+            "series": series["series"] or "",
+            "series_number": number,
+            "volume": number,
+        }
+
+    def _comic_values(
+        self, media_item: Optional[MediaItem], file: Path
+    ) -> Dict[str, str]:
+        """The values of the comic format for one file.
+
+        The series and the volume come from the file (series_info), and so
+        does the title of the volume: what a book service finds for a comic
+        is rarely the title of one volume. A comic without a series is its
+        own series: Watchmen/Watchmen.cbz.
+        """
+        values = self._values(media_item, file)
+        if values["series"]:
+            # The title of the volume, never the whole file name: "One
+            # Piece - T103.cbz" has none, and a name that gave no series
+            # ("scan.cbz" with a ComicInfo.xml) gives no title either.
+            numbered = numbered_title(file.stem)
+            named = parse_comic_name(file.name)
+            title = (
+                numbered[1] if numbered else named["title"] if named["series"] else None
+            )
+            if not title and file.suffix.lower() == ".cbz":
+                title = read_comicinfo(file).get("title")
+            values["title"] = title or ""
+            # The same name as the series found online: written as the
+            # service writes it ("one piece" gives One Piece, "asterix"
+            # Astérix). Another name (a translation) is never taken.
+            found = str(getattr(media_item, "title", None) or "")
+            if found and same_name(found, values["series"]):
+                values["series"] = found
+        else:
+            values["series"], values["title"] = values["title"], ""
+        return values
+
+    def comic_from_file(self, file_path: Path) -> Optional[Dict[str, Any]]:
+        """A comic described by its own file, for when no service knows it.
+
+        A comic whose file gives its series and its volume number for sure
+        (its name with a volume key, its ComicInfo.xml, or its number in a
+        series folder) can be filed without a service: the comic format
+        uses only the series, the volume and its title. A bare number in
+        the name ("scan_0034.cbz") is a guess and does not count.
+
+        Args:
+            file_path: The comic file.
+
+        Returns:
+            A search result shaped like the ones of the book services, with
+            from_file set, series, series_number and series_source; None
+            for a book, or a comic without a sure series and volume.
+        """
+        if not is_comic(file_path):
+            return None
+        found = self.series_info(str(file_path))
+        if not found["series"] or found["series_number"] is None:
+            return None
+        named = parse_comic_name(file_path.name)
+        if found["series_source"] == FROM_NAME and named["guessed"]:
+            return None
+        sheet = read_comicinfo(file_path) if file_path.suffix.lower() == ".cbz" else {}
+        values = self._comic_values(None, file_path)
+        year = sheet.get("year") or named["year"]
+        return {
+            "id": f"file:{file_path.name}",
+            "from_file": True,
+            # The kind ComicInfo.xml gives: a manga, or nothing sure.
+            **({"comic_kind": "manga"} if sheet.get("manga") else {}),
+            "title": values["title"] or found["series"],
+            "authors": sheet.get("authors") or [],
+            "publisher": sheet.get("publisher"),
+            "published_date": str(year) if year else "",
+            "series": found["series"],
+            "series_number": found["series_number"],
+            "series_source": found["series_source"],
+        }
+
+    def batch_target(
+        self, media_item: MediaItem, file_path: Path, alone: bool
+    ) -> Tuple[List[str], str]:
+        """Folders and file name of a book or a comic of a batch.
+
+        A comic follows the comic format: One Piece/One Piece - T101 -
+        Title.cbz. A book follows the book format: with a "/", the folders
+        it names (Author/Series/02 - Title.epub, by series); without one, its
+        own folder (Author/Author - Title (Year)/).
+        """
+        config = get_config_manager()
+        extension = file_path.suffix.lower()
+        if is_comic(file_path):
+            fmt = config.get("comic_format", "") or COMIC_FORMAT
+            values = self._comic_values(media_item, file_path)
+        else:
+            fmt = config.get("book_format", "") or BOOK_FORMAT
+            if "/" not in fmt:
+                return super().batch_target(media_item, file_path, alone)
+            values = self._values(media_item, file_path)
+        parts = fill_parts(fmt, values, values["title"] or file_path.stem)
+        return parts[:-1], parts[-1] + extension
+
+    def organize_items_batch(
+        self,
+        mappings: List[Tuple[Path, MediaItem]],
+        dest_path: str,
+        dry_run: bool = False,
+        progress_callback: Optional[Callable[[int, int, str], None]] = None,
+        comics_path: Optional[str] = None,
+        *,
+        replacing: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """Organize books, and the comics into their own folder.
+
+        Args:
+            mappings: (file, media item) pairs.
+            dest_path: Destination folder of the books.
+            dry_run: If True, simulate without making changes.
+            progress_callback: Function called with (current, total, filename).
+            comics_path: Destination folder of the comics and manga; None
+                takes the setting of the desktop app (default_comics_path).
+                Empty, the comics go with the books.
+            replacing: Unused: a book never replaces a copy (better
+                versions are videos and tracks).
+
+        Returns:
+            Organization report, for the books and the comics together.
+        """
+        report = self._organize_books_and_comics(
+            mappings, dest_path, dry_run, progress_callback, comics_path
+        )
+        if not dry_run:
+            # A PDF the user said is a comic (or a book) stays one under
+            # its new name.
+            store = comic_pdfs()
+            for moved in report.get("moved", []):
+                if is_pdf(moved["to"]):
+                    store.renamed(moved["from"], moved["to"])
+        return report
+
+    def _organize_books_and_comics(
+        self,
+        mappings: List[Tuple[Path, MediaItem]],
+        dest_path: str,
+        dry_run: bool,
+        progress_callback: Optional[Callable[[int, int, str], None]],
+        comics_path: Optional[str],
+    ) -> Dict[str, Any]:
+        if comics_path is None:
+            comics_path = get_config_manager().get("default_comics_path", "") or ""
+        comics = [m for m in mappings if is_comic(m[0])]
+        if (
+            not comics
+            or not comics_path
+            or os.path.normpath(comics_path) == (os.path.normpath(dest_path))
+        ):
+            return super().organize_items_batch(
+                mappings, dest_path, dry_run, progress_callback
+            )
+        books = [m for m in mappings if not is_comic(m[0])]
+        total = len(mappings)
+
+        def shifted(offset: int) -> Optional[Callable[[int, int, str], None]]:
+            if progress_callback is None:
+                return None
+            callback = progress_callback
+            return lambda current, _total, name: callback(offset + current, total, name)
+
+        organize = super().organize_items_batch
+        reports = [
+            organize(batch, root, dry_run, shifted(offset))
+            for batch, root, offset in (
+                (books, dest_path, 0),
+                (comics, comics_path, len(books)),
+            )
+            if batch
+        ]
+        merged: Dict[str, Any] = {"moved": [], "errors": [], "skipped": []}
+        for report in reports:
+            for key in merged:
+                merged[key].extend(report.get(key, []))
+        merged["total_files"] = total
+        merged["total_moved"] = sum(r.get("total_moved", 0) for r in reports)
+        return merged
 
     def organize_by_author(
         self,

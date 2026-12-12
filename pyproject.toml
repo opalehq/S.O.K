@@ -19,6 +19,7 @@ dependencies = [
     "packaging>=23.0",
     "python-dotenv>=1.2.1",
     "langdetect>=1.0.9",
+    "trueflac>=0.1.2,<0.2",
 ]
 
 [project.optional-dependencies]
@@ -29,7 +30,9 @@ desktop = [
 ]
 # S.O.K Server: the web API that the Docker image runs.
 server = [
+    "apprise>=1.9",
     "argon2-cffi>=23.1.0",
+    "asyncssh>=2.21",
     "fastapi>=0.115.0",
     "uvicorn>=0.34.0",
 ]
@@ -55,6 +58,7 @@ dev = [
     "ruff>=0.9.0",
     "mypy>=1.5.0",
     "ty>=0.0.8",
+    "pyftpdlib[ssl]>=2.0",
 ]
 
 [project.scripts]
@@ -67,11 +71,14 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
 package-dir = {"" = "src"}
-packages = ["sok", "sok.apis", "sok.apis.video", "sok.apis.music", "sok.apis.books", "sok.apis.games", "sok.core", "sok.media", "sok.media.video", "sok.media.music", "sok.media.books", "sok.media.games", "sok.file_operations", "sok.server", "sok.server.api", "sok.ui", "sok.ui.components", "sok.config"]
 include-package-data = true
 
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["sok*"]
+
 [tool.setuptools.package-data]
-"sok" = ["*.json", "*.ui", "*.ico", "*.png"]
+"sok" = ["*.json", "*.ui", "*.ico", "*.png", "resources/**/*"]
 "sok.ui" = ["*.ui", "designer/*.ui", "generated/*.py"]
 "sok.config" = ["*.json"]
 

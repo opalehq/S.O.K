@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import logging
 import os
+import dataclasses
 import re
 import time
 from dataclasses import dataclass, field
@@ -35,7 +36,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, QUrl, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -51,7 +52,8 @@ from PySide6.QtWidgets import (
 )
 
 from sok.config import get_config_manager
-from sok.core.history import COPY, LINK
+from sok.core.history import COPY, LINK, get_history
+from sok.file_operations.remux import mkvmerge_path
 from sok.core.batch import (
     STATUS_AMBIGUOUS,
     STATUS_MISSING,
@@ -84,7 +86,7 @@ from sok.ui.components.organize.media_list import (
     one_item_per_file,
 )
 from sok.ui.components.organize.pick_panel import Choice, PickPanel
-from sok.ui.components.scene import Scene, SceneItem, Shape
+from sok.ui.components.scene import Scene, SceneItem, SceneScroll, Shape
 from sok.ui.components.search import load_poster
 from sok.ui.controllers.default_paths import default_destination
 from sok.ui.controllers.file_mode import hard_link_blocked
@@ -103,7 +105,9 @@ from sok.ui.responsive import (
     side_width,
 )
 from sok.ui.theme import Theme, ui_font
+from sok.ui.components.organize import copies as copies_ui
 from sok.ui.workers import BatchOrganizeWorker, BatchSearchWorker
+from sok.ui.workers.batch_worker import CopiesWorker
 
 logger = logging.getLogger(__name__)
 
@@ -192,6 +196,8 @@ SERVICE_NAMES = {
     "spotify": "Spotify",
     "musicbrainz": "MusicBrainz",
     "lastfm": "Last.fm",
+    "anilist": "AniList",
+    "comicvine": "Comic Vine",
 }
 
 TMDB_SIZES = {"thumb": "w92", "scene": "w500"}
@@ -322,6 +328,26 @@ class SearchSpec:
 
 
 @dataclass
+class ReadyPlan:
+    """What "Sort all" of the home page sorts on a media page.
+
+    Attributes:
+        count: Ready items, counted as the page counts them.
+        files: Their files.
+        size: Bytes of their files.
+        destination: The destination folder, or None when it is not set or
+            not there.
+        sizes: (file, bytes) of each file.
+    """
+
+    count: int = 0
+    files: int = 0
+    size: int = 0
+    destination: Optional[Path] = None
+    sizes: List[Tuple[Path, int]] = field(default_factory=list)
+
+
+@dataclass
 class PageSummary:
     """What the home page shows of a media page.
 
@@ -387,6 +413,10 @@ class BatchPage(QWidget):
     history_requested = Signal()
     # The light of the page moved: the window paints it again.
     light_changed = Signal()
+    # A rename runs: files done, of total (for "Sort all" of the home page).
+    rename_progress = Signal(int, int)
+    # A rename ended: its report, or {"error": text}.
+    rename_finished = Signal(dict)
 
     kind = "movies"
     scene_shape = Shape.POSTER
@@ -408,6 +438,11 @@ class BatchPage(QWidget):
     show_found_in = True
     # Size the thumbnails of the list are loaded at.
     thumb_size = (72, 108)
+    # Gather the volumes of a series under one row (series_of, books).
+    groups_series = False
+    # Compare each Ready item with the copy the library already has
+    # (movies and episodes): components/organize/copies.py.
+    compares_copies = False
 
     def __init__(self, parent: Optional[QWidget] = None):
         """Initialize the page."""
@@ -419,6 +454,9 @@ class BatchPage(QWidget):
         self._search_runner = WorkerRunner(self)
         self._rescan_runner = WorkerRunner(self)
         self._organize_runner = WorkerRunner(self)
+        self._copies_runner = WorkerRunner(self)
+        # The items whose files are still to read (mkvmerge), by key.
+        self._copies_pending: Dict[Path, Any] = {}
         self._search_queue: List[Tuple[SearchSpec, List[List[Path]]]] = []
         self._sizes: Dict[Path, int] = {}
         self._dest_drop = _Destination()
@@ -474,10 +512,12 @@ class BatchPage(QWidget):
                 continue
             count = self.count_of(entry)
             result.total += count
-            if entry.status == STATUS_OK and entry.candidate:
-                result.ready += count
-            elif entry.status in (STATUS_AMBIGUOUS, STATUS_MISSING):
+            if entry.status in (STATUS_AMBIGUOUS, STATUS_MISSING) or (
+                self.compares_copies and copies_ui.waits(entry)
+            ):
                 result.waiting += count
+            else:
+                result.ready += self.sort_count(entry)
             for file in entry.files:
                 if file not in self._sizes:
                     try:
@@ -489,6 +529,42 @@ class BatchPage(QWidget):
                 data = self._row_data(entry)
                 result.covers.append((data.thumbnail, data.title))
         return result
+
+    def ready_plan(self) -> ReadyPlan:
+        """The Ready items "Sort all" would rename now (none while a rename
+        runs)."""
+        plan = ReadyPlan()
+        if self._phase == "running":
+            return plan
+        for entry in self._list.entries():
+            files = self.sortable(entry)
+            if not files:
+                continue
+            plan.count += self.sort_count(entry)
+            for file in files:
+                plan.files += 1
+                if file not in self._sizes:
+                    try:
+                        self._sizes[file] = file.stat().st_size
+                    except OSError:
+                        self._sizes[file] = 0
+                plan.size += self._sizes[file]
+                plan.sizes.append((file, self._sizes[file]))
+        dest = self._dest_drop.get_path()
+        plan.destination = dest if dest is not None and Path(dest).exists() else None
+        return plan
+
+    def sort_ready(self) -> bool:
+        """Rename the Ready items, as the action of the page does; False
+        when nothing started."""
+        if self._phase == "running":
+            return False
+        self._start_rename()
+        return self._phase == "running"
+
+    def stop_sort(self) -> None:
+        """Stop the rename after the file in progress."""
+        self._stop_rename()
 
     def search_spec(self, files: Optional[List[Path]] = None) -> SearchSpec:
         """How the item of these files is searched: the class attributes,
@@ -504,6 +580,257 @@ class BatchPage(QWidget):
     def count_of(self, entry: Entry) -> int:
         """How much an item counts in the sentences: 1, or its files."""
         return 1
+
+    def sortable(self, entry: Entry) -> List[Path]:
+        """The files of an item a sort moves now: those of a Ready item,
+        once its copies in the library are checked (copies.files_to_sort)."""
+        if entry.status != STATUS_OK or not entry.candidate:
+            return []
+        if not self.compares_copies or self._dest_drop.get_path() is None:
+            return list(entry.files)
+        if entry.copies is None:
+            return []
+        return copies_ui.files_to_sort(entry)
+
+    def sort_count(self, entry: Entry) -> int:
+        """How much the sortable files of an item count (count_of when all
+        of them go)."""
+        files = self.sortable(entry)
+        if not files:
+            return 0
+        return self.count_of(entry) if len(files) == len(entry.files) else len(files)
+
+    def planned_target(self, item: Any, file: Path, dest: Path) -> Path:
+        """Where a file of a Ready item goes in dest, to find the copy the
+        library has of it."""
+        return dest / self.preview_name(item, file)
+
+    # -------------------------------------------------------------- Copies
+
+    def _check_copies(self) -> None:
+        """Look for the copies the library has of the Ready items not
+        checked for their destination and target yet."""
+        if not self.compares_copies or self._phase == "running":
+            return
+        dest = self._dest_drop.get_path()
+        if dest is None:
+            return
+        jobs = []
+        for entry in self._list.entries():
+            if entry.status != STATUS_OK or not entry.candidate:
+                continue
+            item = self._media_item(entry.candidate, entry.files)
+            if item is None:
+                continue
+            pairs = [
+                (file, self.planned_target(item, file, Path(dest)))
+                for file in entry.files
+            ]
+            checked_for = (str(dest), tuple(str(target) for _, target in pairs))
+            if entry.copies_for == checked_for:
+                continue
+            entry.replace, entry.copies_for = False, checked_for
+            # From the names and the History at once; the files are read
+            # in the background when a name does not tell the resolution.
+            try:
+                entry.copies = copies_ui.compare_pairs(
+                    pairs, get_history(), False, self.flac_checks()
+                )
+            except OSError as exc:
+                logger.warning("Copies of %s not checked: %s", entry.key, exc)
+                entry.copies = [None] * len(entry.files)
+            if copies_ui.needs_file(entry.copies) and mkvmerge_path():
+                jobs.append((entry.key, checked_for, pairs))
+        for job in jobs:
+            self._copies_pending[job[0]] = job
+        self._read_copies()
+
+    def _read_copies(self) -> None:
+        """Read the files of the items waiting for it, one batch at a time."""
+        if not self._copies_pending or self._copies_runner.is_running():
+            return
+        jobs = list(self._copies_pending.values())
+        self._copies_pending.clear()
+        self._copies_runner.run(
+            CopiesWorker(jobs, flac=self.flac_checks()),
+            self._on_copies,
+            self._on_copies_error,
+        )
+
+    def _on_copies(self, results: Dict[Path, Any]) -> None:
+        for key, (checked_for, verdicts) in results.items():
+            entry = self._list.entry(key)
+            if entry is not None and entry.copies_for == checked_for:
+                entry.copies = verdicts
+        self._after_copies()
+
+    def _on_copies_error(self, error: str) -> None:
+        """The files could not be read: the verdicts from the names stay."""
+        logger.warning("Copies of the library not read: %s", error)
+        self._after_copies()
+
+    def _after_copies(self) -> None:
+        self._list.refresh_rows()
+        self._update_summary()
+        self._refresh_action_state()
+        key = self._list.current()
+        if key is not None and self._right.currentWidget() is self._scene_scroll:
+            self._show_scene(key)
+        # The runner ends once this returns.
+        QTimer.singleShot(0, self._read_copies)
+
+    def _toggle_replace(self) -> None:
+        """Replace the copy of the library with the item, or no longer."""
+        entry = self._list.entry(self._list.current())
+        if entry is None:
+            return
+        entry.replace = not entry.replace
+        self._list.refresh_row(entry.key)
+        self._update_summary()
+        self._refresh_action_state()
+        self._show_scene(entry.key)
+
+    def _show_replace_key(self, entry: Optional[Entry]) -> None:
+        """The Replace key of the scene: for an item the library has."""
+        now = copies_ui.state(entry) if entry is not None else ""
+        shown = (
+            self.compares_copies
+            and bool(now)
+            and self._phase != "running"
+            and entry is not None
+            and entry.status == STATUS_OK
+        )
+        self._replace_btn.setVisible(shown)
+        if shown and entry is not None:
+            if entry.replace:
+                text = tr("copies_keep_old", "Keep the old one")
+            elif now in (copies_ui.BETTER, copies_ui.UNSURE):
+                text = tr("copies_replace", "Replace")
+            else:
+                text = tr("copies_replace_anyway", "Replace anyway")
+            self._replace_btn.setText(text)
+
+    def copies_extra(self, entry: Entry) -> Optional[QWidget]:
+        """What the scene shows between the title and the sheet for an item
+        the library has: the before / after of a file."""
+        found = copies_ui.verdicts(entry)
+        if len(entry.files) != 1 or not found:
+            return None
+        return copies_ui.CompareTable(
+            found[0], lambda size: human_size(size) if size else "—"
+        )
+
+    def _copies_scene(
+        self, entry: Entry
+    ) -> Optional[Tuple[str, str, str, List[Tuple[str, str]]]]:
+        """(destination label, path, note, fields) of the scene of an item
+        the library has; None for one it lacks."""
+        found = copies_ui.verdicts(entry)
+        dest = self._dest_drop.get_path()
+        if not self.compares_copies or not found or dest is None:
+            return None
+        now = copies_ui.state(entry)
+        days = copies_ui.trash_days(get_config_manager())
+        # A pack shows what Replace would do; a file, once it is sure.
+        goes = entry.replace or now == copies_ui.BETTER
+        if len(entry.files) > 1:
+            leaving = [
+                v for f, v in zip(entry.files, entry.copies or []) if v is not None
+            ]
+            # Before Replace, what it would do.
+            ask = goes or now == copies_ui.UNSURE
+            preview = dataclasses.replace(entry, replace=True) if ask else entry
+            sorted_now = set(copies_ui.files_to_sort(preview))
+            trashed = [
+                v
+                for f, v in zip(entry.files, entry.copies or [])
+                if v is not None and f in sorted_now
+            ]
+            stays = [f for f in entry.files if f not in sorted_now]
+            pack: List[Tuple[str, str]] = []
+            read_from = {v.old.read_from for v in leaving if v.old.resolution}
+            if read_from:
+                pack.append(
+                    (
+                        tr("copies_old_read_in", "Old quality read in"),
+                        ", ".join(sorted(self._read_from_text(r) for r in read_from)),
+                    )
+                )
+            if trashed:
+                size = sum(v.old_size or 0 for v in trashed)
+                count = self.copies_count(len(trashed))
+                pack.append(
+                    (
+                        tr("copies_to_trash", "Goes to the trash"),
+                        f"{count} · {human_size(size)}" if size else count,
+                    )
+                )
+            if stays:
+                pack.append(
+                    (
+                        tr("copies_stays", "Stays in the downloads"),
+                        ", ".join(self.copy_code(f) for f in stays),
+                    )
+                )
+            return "", "", "", pack
+        verdict = found[0]
+        old = verdict.old_path
+        fields: List[Tuple[str, str]] = []
+        note = ""
+        if goes:
+            from sok.library.better_version import trash_path
+
+            label = trn(
+                "copies_old_to_trash",
+                days,
+                "The old one goes to the trash, {n} day",
+                "The old one goes to the trash, {n} days",
+            )
+            path = str(trash_path(Path(old), [Path(dest)]))
+            if verdict.kept_subtitles:
+                fields.append(
+                    (
+                        tr("copies_subtitles_kept", "Subtitles kept"),
+                        ", ".join(verdict.kept_subtitles),
+                    )
+                )
+        else:
+            label, path = tr("copies_already_here", "Already here"), old
+            if now == copies_ui.UNSURE:
+                note = tr(
+                    "copies_note_unsure",
+                    "S.O.K cannot read the quality of the old file. <b>Your call.</b>",
+                )
+            elif verdict.reason == "same":
+                note = tr(
+                    "copies_note_same",
+                    "Your library already has it, <b>in the same quality</b>. "
+                    "This file stays where it is.",
+                )
+            else:
+                note = tr(
+                    "copies_note_better",
+                    "Your library already has it, <b>better</b>. "
+                    "This file stays where it is.",
+                )
+        return label, copies_ui.short_path(path), note, fields
+
+    @staticmethod
+    def _read_from_text(read_from: str) -> str:
+        return {
+            "name": tr("copies_from_name", "file name"),
+            "history": tr("copies_from_history", "original name"),
+            "file": tr("copies_from_file", "the file"),
+        }.get(read_from, read_from)
+
+    def copies_count(self, n: int) -> str:
+        """ "3 episodes": the files of a pack that go to the trash."""
+        return trn("copies_episodes", n, "{n} episode", "{n} episodes")
+
+    def copy_code(self, file: Path) -> str:
+        """ "E06": a file of a pack that stays in the downloads."""
+        found = re.search(r"(?i)s\d{1,3}[\s._-]*e(\d{1,4})", file.stem)
+        return f"E{int(found.group(1)):02d}" if found else file.name
 
     def lead_prefix(self, entries: List[Entry]) -> List[str]:
         """Sentences put first in the line under the title."""
@@ -684,6 +1011,9 @@ class BatchPage(QWidget):
             group_files=self.group_files,
             make_detail=self.row_detail,
             grid=self.grid,
+            series_of=self.series_of if self.groups_series else None,
+            make_series_row=self._phased_series_row,
+            make_series_detail=self._series_detail,
         )
         self._list.row_changed.connect(self._refresh_previews_and_action)
         self._list.row_rescan_requested.connect(self._rescan_row)
@@ -737,7 +1067,12 @@ class BatchPage(QWidget):
         self._right = QStackedWidget()
         self._right.setFixedWidth(side_width(1440))
         self._scene = Scene()
-        self._not_it_btn = self._scene.add_action()
+        # For an item the library has: Replace first. In a narrow column
+        # "This is not it" is the first key to go to the row under.
+        self._replace_btn = self._scene.add_action()
+        self._replace_btn.clicked.connect(self._toggle_replace)
+        self._replace_btn.setVisible(False)
+        self._not_it_btn = self._scene.add_action(wraps_first=True)
         self._not_it_btn.clicked.connect(self._open_picker)
         self._leave_btn = self._scene.add_action()
         self._leave_btn.clicked.connect(self._leave_current)
@@ -746,14 +1081,9 @@ class BatchPage(QWidget):
         self._picker.chosen.connect(self._on_picker_chosen)
         self._picker.cancelled.connect(self._close_picker)
         # Scrolls when the window is too low for the poster and the details.
-        self._scene_scroll = QScrollArea()
+        # Its keys stay in view, pinned at the bottom.
+        self._scene_scroll = SceneScroll(self._scene)
         thin_scroll_bar(self._scene_scroll)
-        self._scene_scroll.setWidgetResizable(True)
-        self._scene_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self._scene_scroll.setHorizontalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
-        )
-        self._scene_scroll.setWidget(self._scene)
         self._summary = RenameSummary()
         self._summary.open_clicked.connect(self._open_destination)
         self._summary.undo_clicked.connect(self._undo_last)
@@ -854,6 +1184,7 @@ class BatchPage(QWidget):
         self._search_runner.stop()
         self._rescan_runner.stop()
         self._organize_runner.stop()
+        self._copies_runner.stop()
 
     def retranslateUi(self) -> None:
         """Refresh translatable labels."""
@@ -945,7 +1276,18 @@ class BatchPage(QWidget):
                 f"<span style='font-family: \"Geist Mono\"; color: {c['ink']}'>"
                 f"{display_path(dest)}</span>"
             )
-            text = tr("batch_to", "To {path}.").format(path=path)
+            comics = self.comics_destination()
+            if comics is not None:
+                text = tr("batch_to_with_comics", "To {path}, the comics to {comics}.")
+                text = text.format(
+                    path=path,
+                    comics=(
+                        f"<span style='font-family: \"Geist Mono\"; color: {c['ink']}'>"
+                        f"{display_path(comics)}</span>"
+                    ),
+                )
+            else:
+                text = tr("batch_to", "To {path}.").format(path=path)
             waiting = sum(
                 len(e.files)
                 for e in self._list.entries()
@@ -961,6 +1303,10 @@ class BatchPage(QWidget):
         else:
             text = tr("batch_no_destination", "Choose where to store them.")
         self._dest_lbl.setText(text)
+
+    def comics_destination(self) -> Optional[Path]:
+        """Where the comics of the list go when not with the rest, else None."""
+        return None
 
     def _open_destination(self) -> None:
         dest = self._dest_drop.get_path()
@@ -1096,8 +1442,11 @@ class BatchPage(QWidget):
         def loaded(pixmap: QPixmap, u: str = source, k: Path = key) -> None:
             self._images[u] = pixmap
             self._list.refresh_row(k)
-            if k == self._list.current():
-                self._show_scene(k)
+            current = self._list.current()
+            if current is not None and (
+                k == current or self._list.series_of_item(k) == current
+            ):
+                self._show_scene(current)
 
         load_poster(url, width, height, self, loaded)
         return None
@@ -1128,6 +1477,75 @@ class BatchPage(QWidget):
             data.action = tr("batch_action_retry", "Retry")
         return data
 
+    # ----------------------------------------------------------- Series
+
+    def series_of(self, entry: Entry) -> Optional[Tuple[str, float]]:
+        """The series of an item and its place in it, when the page gathers
+        the volumes of a series (groups_series); None for an item alone."""
+        return None
+
+    def series_row(self, entries: List[Entry]) -> RowData:
+        """What the row of a series shows (groups_series)."""
+        return self._row_data(entries[0])
+
+    def series_detail(
+        self, entries: List[Entry], current: Optional[Path]
+    ) -> Optional[QWidget]:
+        """What an open series shows under its row: its volumes."""
+        return None
+
+    def series_scene(self, entries: List[Entry]) -> Tuple[SceneItem, Optional[QWidget]]:
+        """The scene of a series and the widget under its title."""
+        first = entries[0]
+        return SceneItem(first.query, shape=self.scene_shape), None
+
+    def _series_detail(
+        self, entries: List[Entry], current: Optional[Path]
+    ) -> Optional[QWidget]:
+        detail = self.series_detail(entries, current)
+        chosen = getattr(detail, "chosen", None)
+        if chosen is not None:
+            chosen.connect(self._on_volume_chosen)
+        return detail
+
+    def _on_volume_chosen(self, key: Path) -> None:
+        """A volume clicked under its series: the series row stays open."""
+        self._list.set_current(key)
+        self._panel.open()
+
+    def _phased_series_row(self, entries: List[Entry]) -> RowData:
+        """The row of a series, with where its volumes are in a rename: the
+        state of the one moving, else of one that failed, waits or stays,
+        else sorted when all are."""
+        data = self.series_row(entries)
+        phases = [e.phase for e in entries]
+        for phase in ("current", "failed", "waiting", "stays"):
+            if phase in phases:
+                shown = self._phased_row(entries[phases.index(phase)])
+                break
+        else:
+            if not phases or any(p != "done" for p in phases):
+                return data
+            shown = self._phased_row(entries[0])
+            shown.line = ""
+        data.phase, data.state, data.action = shown.phase, shown.state, shown.action
+        if shown.phase == "failed":
+            data.line, data.line_tone = shown.line, shown.line_tone
+        return data
+
+    def _show_series_scene(self, key: Path) -> None:
+        entries = self._list.series_entries(key)
+        if not entries:
+            return
+        item, extra = self.series_scene(entries)
+        self._scene.set_item(item)
+        self._scene.set_extra(extra)
+        self._show_replace_key(None)
+        # The result of each volume is changed on its own scene.
+        self._not_it_btn.setVisible(False)
+        self._leave_btn.setText(tr("batch_leave_series", "Leave this series"))
+        self._fit_scene()
+
     def _row_data(self, entry: Entry) -> RowData:
         """What the row of an item shows."""
         was = entry.files[0].name
@@ -1147,7 +1565,7 @@ class BatchPage(QWidget):
             )
         url = sized_image_url(getattr(item, "poster_url", None), "thumb")
         year = getattr(item, "year", None)
-        return RowData(
+        data = RowData(
             item.title,
             was,
             year=str(year) if year else "",
@@ -1156,6 +1574,10 @@ class BatchPage(QWidget):
             confidence=entry.confidence,
             thumbnail=self._image(url, entry.key, *self.thumb_size),
         )
+        if self.compares_copies and entry.status == STATUS_OK:
+            data.verdict, data.verdict_ink = copies_ui.row_line(entry)
+            data.status, data.status_tone = copies_ui.status_word(entry)
+        return data
 
     def _quality_tags(self, file: Path) -> List[str]:
         info = FileParsingMixin.extract_quality_metadata(file.name)
@@ -1171,11 +1593,25 @@ class BatchPage(QWidget):
             self._right.setVisible(True)
             self._right.setCurrentWidget(self._summary_scroll)
             return
+        if key is not None and self._list.is_series(key):
+            volumes = self._list.series_entries(key)
+            if self._phase == "end" and all(e.status == STATUS_DONE for e in volumes):
+                self._right.setVisible(True)
+                self._right.setCurrentWidget(self._summary_scroll)
+                return
+            self._right.setVisible(True)
+            self._picking = None
+            self._right.setCurrentWidget(self._scene_scroll)
+            self._show_scene(key)
+            return
         if entry is None:
             self._right.setVisible(False)
             return
         self._right.setVisible(True)
-        needs_answer = entry.status in (STATUS_AMBIGUOUS, STATUS_MISSING)
+        needs_answer = entry.status in (
+            STATUS_AMBIGUOUS,
+            STATUS_MISSING,
+        ) and not self.asks_on_scene(entry)
         if needs_answer or self._picking == key:
             self._picking = key
             self._right.setCurrentWidget(self._picker)
@@ -1185,8 +1621,21 @@ class BatchPage(QWidget):
             self._right.setCurrentWidget(self._scene_scroll)
             self._show_scene(entry.key)
 
+    def _fit_after_extra(self) -> None:
+        """Fit the scene again with what it shows under the cover: the
+        cover gets smaller in a low window, and the keys stay in view."""
+        self._fit_scene()
+        # Once the widget is laid out.
+        QTimer.singleShot(0, self._fit_scene)
+
     def _show_scene(self, key: Path) -> None:
         self._scene_key = key
+        if self._list.is_series(key):
+            self._show_series_scene(key)
+            return
+        self._leave_btn.setText(tr("batch_leave_file", "Leave this file"))
+        if self.groups_series:
+            self._scene.set_extra(None)
         entry = self._list.entry(key)
         if entry is None:
             return
@@ -1200,12 +1649,28 @@ class BatchPage(QWidget):
                     fields=self._fields(entry, None),
                 )
             )
+            self._show_replace_key(entry)
             self._fit_scene()
             return
         year = getattr(item, "year", None) or candidate_year(entry.candidate or {})
         subtitle = self.scene_subtitle(item, entry.candidate or {})
         url = sized_image_url(getattr(item, "poster_url", None), "scene")
         destination = self.scene_destination(entry)
+        fields = self._fields(entry, item)
+        note = self.scene_note(entry)
+        label = tr("batch_will_go_here", "Will be stored here")
+        copies = self._copies_scene(entry)
+        if copies is not None:
+            copy_label, copy_path, copy_note, copy_fields = copies
+            if copy_label:
+                label, destination = copy_label, copy_path
+            note = copy_note or note
+            if len(entry.files) == 1:
+                # The before / after shows the quality and the size.
+                fields = copy_fields
+            else:
+                fields = fields + copy_fields
+        self._scene.set_destination_label(label)
         self._scene.set_item(
             SceneItem(
                 item.title,
@@ -1213,10 +1678,16 @@ class BatchPage(QWidget):
                 image=self._image(url, key, 456, 684),
                 year=str(year or ""),
                 shape=self.scene_shape,
-                fields=self._fields(entry, item),
+                fields=fields,
                 destination=destination,
+                note=note,
             )
         )
+        if self.compares_copies:
+            self._scene.set_extra(self.copies_extra(entry))
+            # Once the before / after is laid out.
+            QTimer.singleShot(0, self._fit_scene)
+        self._show_replace_key(entry)
         self._fit_scene()
 
     def light_source(self) -> Any:
@@ -1250,8 +1721,9 @@ class BatchPage(QWidget):
         return lights
 
     def _fit_scene(self) -> None:
-        """The poster of the scene gets smaller in a low window."""
-        self._scene.fit_height(self._scene_scroll.viewport().height())
+        """The poster of the scene gets smaller in a low window, and the
+        keys stay pinned in view when that is not enough."""
+        self._scene_scroll.fit()
 
     def _fields(self, entry: Entry, item: Any) -> List[Tuple[str, str]]:
         """Rows of the dotted sheet: what S.O.K knows without opening files."""
@@ -1276,20 +1748,41 @@ class BatchPage(QWidget):
         if len(entry.files) > 1:
             fields.append((tr("batch_files", "Files"), str(len(entry.files))))
         if item is not None:
-            api = self._manager.current_apis.get(self.media_type, "")
+            fields.extend(self.item_fields(entry))
             fields.append(
-                (
-                    tr("batch_found_with", "Recognized via"),
-                    SERVICE_NAMES.get(api, api.upper()),
-                )
+                (tr("batch_found_with", "Recognized via"), self.found_via(entry))
             )
         return fields
+
+    def item_fields(self, entry: Entry) -> List[Tuple[str, str]]:
+        """Rows of the sheet a page adds for a matched item, before
+        "Recognized via"."""
+        return []
+
+    def found_via(self, entry: Entry) -> str:
+        """The service a matched item was recognized with."""
+        api = self._manager.current_apis.get(self.media_type, "")
+        return SERVICE_NAMES.get(api, api.upper())
+
+    def flac_checks(self) -> Any:
+        """The fake FLAC verdicts the comparisons follow (the Music screen),
+        None for none."""
+        return None
+
+    def scene_note(self, entry: Entry) -> str:
+        """A muted sentence under the sheet of the scene ("" for none)."""
+        return ""
+
+    def asks_on_scene(self, entry: Entry) -> bool:
+        """Whether an item to pick shows its scene, not the results: the
+        scene asks its own question (a PDF of images: comic or book?)."""
+        return False
 
     # ----------------------------------------------------------- Pick panel
 
     def _open_picker(self) -> None:
         key = self._list.current()
-        if key is None:
+        if key is None or self._list.is_series(key):
             return
         self._picking = key
 
@@ -1537,18 +2030,21 @@ class BatchPage(QWidget):
             if entry.phase == "stays" and entry.status == STATUS_OK:
                 entry.phase = ""
         self._list.update_new_names(self._compute_new_name)
+        # The copies of the library, before the counts.
+        self._check_copies()
+        self._list.refresh_rows()
         self._update_summary()
         self._refresh_action_state()
+        if self._phase == "idle":
+            # The line under the list follows the list: the files that stay,
+            # and the comics folder of the Books page.
+            self._update_destination()
         key = self._list.current()
         if key is not None and self._right.currentWidget() is self._scene_scroll:
             self._show_scene(key)
 
     def _refresh_action_state(self) -> None:
-        ready = sum(
-            self.count_of(e)
-            for e in self._list.entries()
-            if e.status == STATUS_OK and e.candidate
-        )
+        ready = sum(self.sort_count(e) for e in self._list.entries())
         self._action_btn.set_count(ready if ready else None)
         has_dest = self._dest_drop.get_path() is not None
         self._action_btn.setEnabled(bool(ready) and has_dest)
@@ -1563,8 +2059,19 @@ class BatchPage(QWidget):
     def _update_summary(self) -> None:
         entries = [e for e in self._list.entries() if e.status != STATUS_DONE]
         counts: Dict[str, int] = {}
+        better = 0
         for entry in entries:
-            counts[entry.status] = counts.get(entry.status, 0) + self.count_of(entry)
+            status = entry.status
+            if self.compares_copies and status == STATUS_OK:
+                if copies_ui.waits(entry):
+                    # A copy the library has: it waits for the user.
+                    status = STATUS_AMBIGUOUS
+                better += sum(
+                    1
+                    for verdict in copies_ui.verdicts(entry)
+                    if verdict.verdict == copies_ui.BETTER
+                )
+            counts[status] = counts.get(status, 0) + self.count_of(entry)
         total = sum(counts.values())
         if self._phase != "idle":
             # The rename writes the title and the lead.
@@ -1611,6 +2118,15 @@ class BatchPage(QWidget):
                         "{n} wait for your answer.",
                     )
                 )
+            if better:
+                parts.append(
+                    trn(
+                        "copies_lead_better",
+                        better,
+                        "Including {n} better version of what you already have.",
+                        "Including {n} better versions of what you already have.",
+                    )
+                )
         self._lead_lbl.setText(" ".join(parts))
         set_count = getattr(self.window(), "set_nav_count", None)
         if set_count is not None:
@@ -1640,15 +2156,19 @@ class BatchPage(QWidget):
 
         mappings: List[Tuple[Path, Any]] = []
         owners: Dict[Path, Path] = {}
+        replacing: Dict[str, str] = {}
         for entry in self._list.entries():
-            if entry.status != STATUS_OK or not entry.candidate:
+            files = self.sortable(entry)
+            if not files:
                 continue
             item = self._media_item(entry.candidate, entry.files)
             if item is None:
                 continue
-            mappings.extend((file, item) for file in entry.files)
-            for file in entry.files:
+            mappings.extend((file, item) for file in files)
+            for file in files:
                 owners[file] = entry.key
+            if self.compares_copies:
+                replacing.update(copies_ui.replacing(entry, files))
         if not mappings:
             message_box.information(self, tr("info", "Info"), self.nothing_ready_text())
             return
@@ -1668,7 +2188,9 @@ class BatchPage(QWidget):
                 entry.phase, entry.reason = "waiting", ""
             elif entry.status != STATUS_DONE:
                 entry.phase = "stays"
-        worker = BatchOrganizeWorker(mappings, str(dest), self.organize_method())
+        worker = BatchOrganizeWorker(
+            mappings, str(dest), self.organize_method(), replacing=replacing
+        )
         self._run = _Run(
             worker=worker,
             started=time.monotonic(),
@@ -1768,6 +2290,7 @@ class BatchPage(QWidget):
                 tr("batch_eta", "{time} left").format(time=duration_text(left))
             )
         self._run_lbl.setText(" · ".join(parts))
+        self.rename_progress.emit(run.done_files, run.total)
         set_count = getattr(self.window(), "set_nav_count", None)
         if set_count is not None:
             set_count(self, max(0, run.total - run.done_files))
@@ -1810,6 +2333,7 @@ class BatchPage(QWidget):
         self._list.put_first(first)
         self._list.refresh_rows()
         self._show_end(report, sorted_keys)
+        self.rename_finished.emit(report)
 
     def _shown_target(self, target: str, dest: Optional[Path]) -> str:
         """The new path, from the destination folder ("Films/Dune (2021)/…")."""
@@ -1935,6 +2459,17 @@ class BatchPage(QWidget):
 
     def _on_row_action(self, key: Path) -> None:
         """The key of a row: pick what it is, or try the rename again."""
+        if self._list.is_series(key):
+            # The volume the key is for: one that failed, else one to pick.
+            volumes = self._list.series_entries(key)
+            failed = [e for e in volumes if e.phase == "failed"]
+            waiting = [e for e in volumes if e.phase == "stays"]
+            if failed:
+                self._start_rename()
+            elif waiting:
+                self._list.set_current(waiting[0].key)
+                self._panel.open()
+            return
         entry = self._list.entry(key)
         if entry is None:
             return
@@ -1979,6 +2514,7 @@ class BatchPage(QWidget):
         self._set_phase("idle")
         self._update_summary()
         self._refresh_action_state()
+        self.rename_finished.emit({"error": error})
         message_box.critical(
             self,
             tr("error", "Error"),
@@ -2000,6 +2536,7 @@ class BatchPage(QWidget):
         self._run_lbl.setVisible(running)
         self._dest_btn.setVisible(phase == "idle")
         self._scene.set_actions_visible(not running)
+        self._show_replace_key(self._list.entry(self._list.current()))
         if running:
             self._set_kicker(tr("batch_running", "Renaming"), "accent-text")
             self._dest_lbl.setText(

@@ -48,7 +48,11 @@ missing program so no subtitle is extracted. The information written into the
 videos too: `tests/unit/test_file_metadata.py` builds a small MP4 that
 `mutagen` reads (`small_mp4`) and fakes `mkvpropedit`;
 `tests/server/test_write_metadata.py` fakes MKVToolNix, the poster download
-and the details of the movie (`movie_details`, with its credits).
+and the details of the movie (`movie_details`, with its credits). The tags
+of the music: `tests/fixtures/audio` holds a half-second track in each of the
+five formats, without tags (`tests/unit/test_music_tags.py`,
+`tests/server/test_server_music_tags.py`, which fakes the album details and
+the cover download).
 
 ## Tests of the web interface
 
@@ -107,8 +111,12 @@ that the test does not need:
 
 From source, `get_config_manager()` reads and writes `data/config.json` in the
 repository: the settings of the app you run, with your formats, folders and
-keys. A test that uses it gives a result that depends on them. Replace it in the
-module under test with a small object:
+keys. So `tests/conftest.py` sets `SOK_CONFIG_DIR` to an empty temporary folder
+for the whole run (unless you set it yourself): the tests start from the
+default settings, as in CI, and never write to your `data/` folder. The run
+still shares one settings file, so a test that depends on a setting should not
+rely on what an earlier test saved. Replace the settings in the module under
+test with a small object:
 
 ```python
 class FakeConfig:

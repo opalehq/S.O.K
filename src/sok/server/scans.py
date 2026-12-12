@@ -40,7 +40,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from sok.core.batch import STATUS_AMBIGUOUS, group_game_files
+from sok.core.batch import STATUS_AMBIGUOUS, book_series, group_game_files
+from sok.file_operations.comic_pdfs import waits_for_choice
 from sok.core.interfaces import ContentType
 from sok.core.utils import natural_key
 from sok.file_operations.detection import (
@@ -53,7 +54,7 @@ from sok.server.events import EventBus
 from sok.server.history import unchanged
 from sok.server.jobs import SCAN, Busy, Jobs
 from sok.server.search import Searcher, SearchStopped, poster_of, search_error
-from sok.server.settings import MEDIA_TYPES, SOURCES, Settings
+from sok.server.settings import MEDIA_TYPES, Settings
 from sok.server.tracks import VIDEO_TYPES, TrackCache
 
 logger = logging.getLogger(__name__)
@@ -109,6 +110,24 @@ class RowDraft:
     @property
     def media_type(self) -> str:
         return MEDIA_TYPE_OF[self.kind]
+
+
+def series_of_draft(draft: RowDraft) -> Optional[str]:
+    """The series a book row is a volume of, as JSON (book_series): read
+    once at the scan, kept in rows.series. "{}" for a book of no series,
+    NULL for any other kind."""
+    if draft.kind != ContentType.BOOK or not draft.files:
+        return None
+    return json.dumps(book_series(Path(draft.files[0])) or {})
+
+
+def kind_pending_of(draft: RowDraft) -> int:
+    """1 for a book row of a PDF that is only images and that the user
+    did not call a comic or a book yet (waits_for_choice): it is to pick,
+    never sorted until then."""
+    if draft.kind != ContentType.BOOK or len(draft.files) != 1:
+        return 0
+    return int(waits_for_choice(draft.files[0]))
 
 
 def _now() -> str:
@@ -201,7 +220,7 @@ class Scans:
             self._jobs.check(SCAN)
         except Busy as exc:
             raise ScanError(exc.code) from exc
-        sources = self._settings.folders()["sources"]
+        sources = self._settings.sources()
         if not sources:
             raise ScanError("no_sources")
         with self._db.transaction() as conn:
@@ -248,6 +267,8 @@ class Scans:
             await asyncio.to_thread(self._searcher.refresh_folders)
             # The rows waiting for the languages of their tracks.
             await asyncio.to_thread(self._searcher.refresh_languages)
+            # The movies, episodes and tracks the library has already.
+            await asyncio.to_thread(self._searcher.refresh_copies)
         except SearchStopped as exc:
             self._finish(scan_id, FAILED, search_error(exc), missing)
             return
@@ -302,7 +323,8 @@ class Scans:
         keys = [d.key for d in drafts]
         with self._db.transaction() as conn:
             existing = {
-                row["key"]: row for row in conn.execute("SELECT key, files FROM rows")
+                row["key"]: row
+                for row in conn.execute("SELECT key, files, series FROM rows")
             }
             for draft in drafts:
                 files = json.dumps(draft.files)
@@ -311,10 +333,16 @@ class Scans:
                         "UPDATE rows SET files = ?, title = ? WHERE key = ?",
                         (files, draft.title, draft.key),
                     )
+                    if existing[draft.key]["series"] is None:
+                        # A row from before the series were stored.
+                        conn.execute(
+                            "UPDATE rows SET series = ? WHERE key = ?",
+                            (series_of_draft(draft), draft.key),
+                        )
                 else:
                     conn.execute(
-                        "INSERT INTO rows (key, media_type, kind, title, files, status)"
-                        " VALUES (?, ?, ?, ?, ?, ?)",
+                        "INSERT INTO rows (key, media_type, kind, title, files,"
+                        " status, series, kind_pending) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                         (
                             draft.key,
                             draft.media_type,
@@ -322,6 +350,8 @@ class Scans:
                             draft.title,
                             files,
                             PENDING,
+                            series_of_draft(draft),
+                            kind_pending_of(draft),
                         ),
                     )
             gone = [key for key in existing if key not in set(keys)]
@@ -384,9 +414,11 @@ class Scans:
                 for media_type in MEDIA_TYPES
             }
             for row in conn.execute(
-                # A series waiting for the choice of its folder, or a video
-                # for the languages of its tracks, is to pick.
+                # A series waiting for the choice of its folder, a video for
+                # the languages of its tracks or for Replace (a copy in the
+                # library), a PDF of images for comic or book, is to pick.
                 "SELECT media_type, CASE WHEN folder_pending OR language_pending"
+                " OR kind_pending OR copies_pending"
                 " THEN ? ELSE status"
                 " END AS status, COUNT(*) AS n FROM rows GROUP BY 1, 2",
                 (STATUS_AMBIGUOUS,),
@@ -440,13 +472,15 @@ class Scans:
         """Each source folder: the files of it waiting, and whether it is
         there."""
         result = []
-        for folder in self._settings.folders()[SOURCES]:
+        arrival = self._settings.seedbox_arrival()
+        for folder in self._settings.sources():
             prefix = folder.rstrip("/") + "/"
             result.append(
                 {
                     "path": folder,
                     "files": sum(1 for path in files if path.startswith(prefix)),
                     "missing": not Path(folder).is_dir(),
+                    "seedbox": folder == arrival,
                 }
             )
         return result
@@ -509,8 +543,8 @@ class Scans:
                 )
             else:
                 conn.execute(
-                    "INSERT INTO rows (key, media_type, kind, title, files, status)"
-                    " VALUES (?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO rows (key, media_type, kind, title, files,"
+                    " status, series, kind_pending) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         draft.key,
                         draft.media_type,
@@ -518,6 +552,8 @@ class Scans:
                         draft.title,
                         json.dumps(draft.files),
                         PENDING,
+                        series_of_draft(draft),
+                        kind_pending_of(draft),
                     ),
                 )
             conn.execute("DELETE FROM to_check WHERE path = ?", (path,))

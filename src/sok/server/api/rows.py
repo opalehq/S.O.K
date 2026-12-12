@@ -8,7 +8,8 @@
 # See LICENSE for license information
 #
 # ===----------------------------------------------------------------------=== #
-"""The rows of the tabs: /api/rows, /api/rows/{id}, /api/rows/{id}/search.
+"""The rows of the tabs: /api/rows, /api/rows/{id}, /api/rows/{id}/search,
+/api/rows/{id}/tags, /api/rows/{id}/sheet.
 
 An error gives a code in "detail": unknown_type, unknown_row,
 invalid_selection, invalid_destination, invalid_folder,
@@ -55,6 +56,11 @@ class RowChange(BaseModel):
     track_language: Optional[TrackLanguage] = None
     # True: sorted without the languages it waits for; False: waits again.
     languages_forced: Optional[bool] = None
+    # What the PDF of a book row is; the row is then searched again.
+    pdf_kind: Optional[Literal["comic", "book"]] = None
+    # A movie or episode the library has: true replaces its copy (Replace,
+    # Replace anyway), false keeps it.
+    replace: Optional[bool] = None
 
 
 class RowSearch(BaseModel):
@@ -86,9 +92,34 @@ def read_row(row_id: int, request: Request) -> dict:
         raise _not_found()
 
 
+@router.get("/{row_id}/sheet")
+async def read_sheet(row_id: int, request: Request) -> dict:
+    """What a rename would write into the sheet of a book or a comic:
+    {"sheet": {"rows", "state", "kind"}}, or {"sheet": null} when the
+    series is not written (book_write_series off, hard links) or before a
+    match."""
+    try:
+        return {"sheet": await searcher(request).sheet(row_id)}
+    except UnknownRow:
+        raise _not_found()
+
+
+@router.get("/{row_id}/tags")
+async def read_tags(row_id: int, request: Request) -> dict:
+    """What a rename would write into the tracks of a music row: {"tags":
+    {"rows", "completed", "total"}}, or {"tags": null} when the tags are
+    not written (music_write_tags off, hard links) or before a match."""
+    try:
+        return {"tags": await searcher(request).tags(row_id)}
+    except UnknownRow:
+        raise _not_found()
+
+
 @router.patch("/{row_id}")
 async def change_row(row_id: int, change: RowChange, request: Request) -> dict:
-    """Pick a candidate or a destination; answers the row."""
+    """Pick a candidate, a destination, a folder, a track language, say
+    what a PDF is, or whether a copy of the library is replaced; answers
+    the row."""
     try:
         media_type = searcher(request).row(row_id)["media_type"]
         destinations = len(request.app.state.settings.folders()[media_type])
@@ -100,11 +131,15 @@ async def change_row(row_id: int, change: RowChange, request: Request) -> dict:
             change.folder,
             change.track_language.model_dump() if change.track_language else None,
             change.languages_forced,
+            change.pdf_kind,
+            change.replace,
         )
     except UnknownRow:
         raise _not_found()
     except InvalidChange as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, exc.code)
+    except SearchStopped as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, search_error(exc))
     return searcher(request).row(row_id)
 
 

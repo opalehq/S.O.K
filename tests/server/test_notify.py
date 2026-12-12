@@ -143,12 +143,9 @@ def test_a_rename_reaches_every_target(client, calls):
     wait_for(calls, 4)
 
     by_host = {c["url"].split("/")[2]: c for c in calls}
-    discord = by_host["discord.com"]["body"]["content"]
-    assert discord.splitlines() == [
-        "**S.O.K Server** · Movies",
-        "Files renamed: 1",
-        "• Dune (2021).mkv",
-    ]
+    embed = by_host["discord.com"]["body"]["embeds"][0]
+    assert embed["title"] == "Files renamed: 1"
+    assert embed["description"].splitlines() == ["Movies", "• Dune (2021).mkv"]
     jellyfin = by_host["jellyfin:8096"]
     assert (jellyfin["method"], jellyfin["url"]) == (
         "POST",
@@ -191,9 +188,10 @@ def test_a_long_list_is_cut(client, calls):
 
     client.portal.call(client.app.state.notifier.renamed, event)
 
-    lines = calls[0]["body"]["content"].splitlines()
-    assert lines[1] == "Files sorted automatically: 12"
-    assert len(lines) == 2 + 10 + 1
+    embed = calls[0]["body"]["embeds"][0]
+    assert embed["title"] == "Files sorted automatically: 12"
+    lines = embed["description"].splitlines()
+    assert len(lines) == 1 + 10 + 1
     assert lines[-1] == "…and 2 more"
 
 
@@ -258,5 +256,5 @@ def test_the_messages_follow_the_language(client, calls):
 
     client.post("/api/settings/test-notification", json={"target": "discord"})
 
-    assert "S.O.K Server" in calls[0]["body"]["content"]
-    assert calls[0]["body"]["content"] != "S.O.K Server: the notifications work."
+    embed = calls[0]["body"]["embeds"][0]
+    assert embed["description"] == "S.O.K Server : les notifications fonctionnent."

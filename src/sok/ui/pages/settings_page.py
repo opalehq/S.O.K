@@ -46,6 +46,10 @@ from sok.ui.components.settings.layout import (
     SettingsBlock,
     settings_stylesheet,
 )
+from sok.ui.components.settings.library_section import LibrarySection
+from sok.ui.components.settings.books_section import BooksSection
+from sok.ui.components.settings.music_section import MusicSection
+from sok.ui.components.settings.tools_section import ToolsSection
 from sok.ui.components.settings.paths_section import PathsSection
 from sok.ui.components.settings.preview import SettingsPreview
 from sok.ui.i18n import tr
@@ -58,6 +62,7 @@ MODEL_FOLDERS = {
     "video_format": ("default_series_path", "default_video_path"),
     "music_format": ("default_music_path",),
     "book_format": ("default_books_path",),
+    "comic_format": ("default_comics_path", "default_books_path"),
     "game_format": ("default_games_path",),
 }
 
@@ -130,6 +135,18 @@ class SettingsPage(QWidget):
         self.api_section = ApiSection(self._config, self._oauth)
         self.appearance_section = AppearanceSection(self._config)
         self.behavior_section = BehaviorSection(self._config)
+        self.library_section = LibrarySection(self._config)
+        self.music_section = MusicSection(self._config)
+        self.books_section = BooksSection(self._config)
+        # The tags of the music and the series of the books are greyed with
+        # hard links.
+        self.behavior_section.file_mode_choice.chosen.connect(
+            self.music_section.follow_mode
+        )
+        self.behavior_section.file_mode_choice.chosen.connect(
+            self.books_section.follow_mode
+        )
+        self.tools_section = ToolsSection(self._config)
         self.input_formats_section = InputFormatsSection(self._config)
         self.about_section = AboutSection(self._config)
 
@@ -151,6 +168,10 @@ class SettingsPage(QWidget):
             ("settings_sources", "Sources", sources),
             ("appearance", "Appearance", self.appearance_section),
             ("behavior", "Behavior", self.behavior_section),
+            ("settings_tools", "Tools", self.tools_section),
+            ("web_library", "Library", self.library_section),
+            ("music", "Music", self.music_section),
+            ("books", "Books", self.books_section),
             ("input_formats", "Input Formats", self.input_formats_section),
             ("about", "About", self.about_section),
         ):
@@ -192,6 +213,10 @@ class SettingsPage(QWidget):
             self.api_section,
             self.appearance_section,
             self.behavior_section,
+            self.tools_section,
+            self.library_section,
+            self.music_section,
+            self.books_section,
             self.input_formats_section,
             self.about_section,
         ]

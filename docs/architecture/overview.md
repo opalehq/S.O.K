@@ -60,7 +60,8 @@ Built in code with PySide6; no Qt Designer file is loaded at run time.
 - `errors.py`: the messages shown for API errors.
 - `theme.py`, `platform.py`, `i18n.py`: colors and fonts, per-system behavior,
   translations. The colors come from `tokens.py`, generated from the art
-  direction's `tokens.json` by `scripts/make_theme_tokens.py`.
+  direction's `tokens.json` by `scripts/make_theme_tokens.py`, which leaves
+  out the colors of the other Opale products.
 - `message_box.py`: message boxes, shown as sheets on macOS.
 - `macos_menu.py`: the native macOS menu bar.
 
@@ -89,13 +90,13 @@ Built in code with PySide6; no Qt Designer file is loaded at run time.
 One class per service, all derived from `BaseAPI` (`base_api.py`), which holds
 the HTTP session and the error handling:
 
-| Folder    | Services                              |
-| --------- | ------------------------------------- |
-| `video/`  | TMDB, TVDB, OMDb (`imdb_api.py`)      |
-| `music/`  | Last.fm, Spotify, Deezer, MusicBrainz |
-| `books/`  | Google Books, Open Library            |
-| `games/`  | IGDB, RAWG                            |
-| `images/` | Fanart.tv                             |
+| Folder    | Services                                        |
+| --------- | ----------------------------------------------- |
+| `video/`  | TMDB, TVDB, OMDb (`imdb_api.py`)                |
+| `music/`  | Last.fm, Spotify, Deezer, MusicBrainz           |
+| `books/`  | Google Books, Open Library, AniList, Comic Vine |
+| `games/`  | IGDB, RAWG                                      |
+| `images/` | Fanart.tv                                       |
 
 ### Media, file operations and configuration
 

@@ -18,6 +18,7 @@ muted line, a sheet of details joined by dotted leaders, the final path
 ("Will be stored here") and the actions, as small keys.
 """
 
+import html
 from dataclasses import dataclass, field
 from enum import Enum
 
@@ -34,8 +35,10 @@ from PySide6.QtGui import (
     QTextOption,
 )
 from PySide6.QtWidgets import (
+    QFrame,
     QHBoxLayout,
     QLabel,
+    QScrollArea,
     QSizePolicy,
     QToolTip,
     QVBoxLayout,
@@ -86,6 +89,11 @@ class SceneItem:
         fields: (label, value) rows of the dotted sheet.
         destination: Final path, under "Will be stored here" ("" hides it).
         warning: Sentence in the caution color when S.O.K does not know.
+        note: Muted sentence under the sheet; a part in <b></b> is in the
+            ink color. Plain text otherwise: no other markup.
+        behind: The next volumes of a series, drawn behind the object and
+            to its right (3 at most): (cover or None, title for the
+            stand-in).
     """
 
     title: str
@@ -96,6 +104,8 @@ class SceneItem:
     fields: list[tuple[str, str]] = field(default_factory=list)
     destination: str = ""
     warning: str = ""
+    note: str = ""
+    behind: list[tuple[QPixmap | None, str]] = field(default_factory=list)
 
 
 SHADOW_BLUR = 80
@@ -199,11 +209,16 @@ class _Stage(QWidget):
     """The object on the floor: glow, shadows, the visual and its edges."""
 
     FLOOR_GAP = 18
+    # A volume behind the one in front: this far to the right, this far
+    # down, this much shorter, and darker (see paintEvent).
+    STACK_STEP, STACK_DROP, STACK_SHORTER = 26, 6, 12
+    STACK_MAX = 3
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._item: SceneItem | None = None
         self._visual: QPixmap | None = None
+        self._behind: list[QPixmap] = []
         self._color = QColor(128, 128, 128)
         # Below 1, the object is drawn smaller (a low window).
         self._scale = 1.0
@@ -224,6 +239,7 @@ class _Stage(QWidget):
             return
         self._scale = scale
         self._visual = None
+        self._behind = []
         self._fit()
         self.update()
 
@@ -235,15 +251,38 @@ class _Stage(QWidget):
         self._item = item
         self._color = color
         self._visual = None
+        self._behind = []
         self._fit()
         self.update()
 
+    def _stack_count(self) -> int:
+        return min(len(self._item.behind), self.STACK_MAX) if self._item else 0
+
     def object_rect(self) -> QRectF:
-        """Rectangle of the poster, cover or book in this widget."""
+        """Rectangle of the poster, cover or book in this widget (the one in
+        front of a stack: the stack is centered as a whole)."""
         if not self._item:
             return QRectF()
         size = self._size()
-        return QRectF((self.width() - size.width()) / 2, 0, size.width(), size.height())
+        extra = self._stack_count() * self.STACK_STEP * self._scale
+        left = (self.width() - size.width() - extra) / 2
+        return QRectF(left, 0, size.width(), size.height())
+
+    def _behind_pixmaps(self) -> list[QPixmap]:
+        """The volumes behind, rounded, each a little shorter."""
+        assert self._item is not None
+        if not self._behind and self._stack_count():
+            size = self._size()
+            ratio = self.devicePixelRatioF()
+            radius = 6 if self._item.shape == Shape.BOOK else RADIUS["poster"]
+            for i, (image, title) in enumerate(self._item.behind[: self.STACK_MAX]):
+                width = size.width()
+                height = round(
+                    size.height() - (i + 1) * self.STACK_SHORTER * self._scale
+                )
+                source = image or standin_pixmap(title, "", width, height, ratio)
+                self._behind.append(rounded(source, width, height, radius))
+        return self._behind
 
     def object_pixmap(self) -> QPixmap:
         """The poster, cover or book as drawn, rounded."""
@@ -265,8 +304,7 @@ class _Stage(QWidget):
         if not self._item or self.object_hidden:
             return
         size = self._size()
-        x = (self.width() - size.width()) / 2
-        rect = QRectF(x, 0, size.width(), size.height())
+        rect = self.object_rect()
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setPen(Qt.PenStyle.NoPen)
@@ -275,10 +313,11 @@ class _Stage(QWidget):
         # so that its edges are not cut.
 
         # Floor shadow: a flat oval under the object.
+        extra = self._stack_count() * self.STACK_STEP * self._scale
         floor = QRectF(
-            rect.center().x() - (size.width() - 28) / 2,
+            rect.center().x() + extra / 2 - (size.width() + extra - 28) / 2,
             rect.bottom() + self.FLOOR_GAP,
-            size.width() - 28,
+            size.width() + extra - 28,
             18,
         )
         shadow = QRadialGradient(floor.center(), floor.width() / 2)
@@ -295,6 +334,22 @@ class _Stage(QWidget):
         # The drop shadow is drawn by the Scene, behind this widget, so that
         # its blur is not cut at the bottom of the stage.
         radius = 6 if self._item.shape == Shape.BOOK else RADIUS["poster"]
+
+        # The next volumes of a series, the farthest first, each further
+        # right, lower, shorter and darker.
+        behind = self._behind_pixmaps()
+        for i in reversed(range(len(behind))):
+            step = i + 1
+            top_left = QPointF(
+                rect.left() + step * self.STACK_STEP * self._scale,
+                rect.top() + step * self.STACK_DROP * self._scale,
+            )
+            p.drawPixmap(top_left, behind[i])
+            dark = QPainterPath()
+            dark.addRoundedRect(
+                QRectF(top_left, behind[i].deviceIndependentSize()), radius, radius
+            )
+            p.fillPath(dark, QColor(0, 0, 0, round(255 * (0.2 + 0.12 * step))))
 
         p.drawPixmap(rect.topLeft(), self._object())
 
@@ -551,6 +606,13 @@ class Scene(QWidget):
         self._sheet = _Sheet()
         details.addWidget(self._sheet)
 
+        self._note = QLabel()
+        self._note.setFont(ui_font(13))
+        self._note.setWordWrap(True)
+        self._note.setTextFormat(Qt.TextFormat.RichText)
+        self._note.setContentsMargins(0, 12, 0, 0)
+        details.addWidget(self._note)
+
         self._destination = QWidget()
         dest_layout = QVBoxLayout(self._destination)
         dest_layout.setContentsMargins(0, 18, 0, 0)
@@ -566,7 +628,26 @@ class Scene(QWidget):
         self._actions.setSpacing(10)
         self._actions.addStretch()
         self._actions.addStretch()
-        details.addLayout(self._actions)
+        # A second row, for the keys of a question of the page (a PDF:
+        # comic or book?), under the keys every item has.
+        self._more_actions = QHBoxLayout()
+        self._more_actions.setSpacing(10)
+        self._more_actions.addStretch()
+        self._more_actions.addStretch()
+        # (key, wraps_first) of the first row, in order; keys of the second.
+        self._first_keys: list[tuple[KeyButton, bool]] = []
+        self._second_keys: list[KeyButton] = []
+        # The keys, in a widget of their own: in a column too low for the
+        # whole scene, the page pins them under it (SceneScroll).
+        self._details = details
+        self._keys = QWidget()
+        keys = QVBoxLayout(self._keys)
+        keys.setContentsMargins(0, 0, 0, 0)
+        keys.setSpacing(10)
+        keys.addLayout(self._actions)
+        keys.addLayout(self._more_actions)
+        details.addWidget(self._keys)
+        self._keys_pinned = False
         layout.addStretch()
 
         self.set_item(None)
@@ -580,6 +661,7 @@ class Scene(QWidget):
         """Show a widget of the page between the title and the details."""
         if self._extra is not None:
             self._extra_slot.removeWidget(self._extra)
+            self._extra.hide()
             self._extra.deleteLater()
         self._extra = widget
         if widget is not None:
@@ -600,6 +682,35 @@ class Scene(QWidget):
         self._stage.set_scale(max(0.45, min(1.0, room / full)))
         self.light_changed.emit()
 
+    def content_height(self) -> int:
+        """Height the whole scene needs at its width, keys included even
+        while they are pinned under it."""
+        layout = self.layout()
+        if layout is None:
+            return 0
+        width = self.width()
+        if layout.hasHeightForWidth():
+            height = layout.heightForWidth(width)
+        else:
+            height = layout.sizeHint().height()
+        if self._keys_pinned:
+            height += self._keys.sizeHint().height() + self._details.spacing()
+        return height
+
+    def take_keys(self) -> QWidget:
+        """The keys, out of the scene, for the page to pin under it."""
+        if not self._keys_pinned:
+            self._details.removeWidget(self._keys)
+            self._keys_pinned = True
+        return self._keys
+
+    def keep_keys(self) -> None:
+        """The keys back under the details."""
+        if self._keys_pinned:
+            self._keys_pinned = False
+            self._details.addWidget(self._keys)
+            self._keys.show()
+
     def set_label(self, text: str, tone: str = "ink-faint") -> None:
         """Small capitals above the title ("" hides them)."""
         self._label.setText(text)
@@ -609,19 +720,69 @@ class Scene(QWidget):
 
     def set_actions_visible(self, visible: bool) -> None:
         """Show or hide the keys under the details (hidden while renaming)."""
-        for i in range(self._actions.count()):
-            widget = self._actions.itemAt(i).widget()
-            if widget:
-                widget.setVisible(visible and self._item is not None)
+        for widget in self._action_keys():
+            widget.setVisible(visible and self._item is not None)
+
+    def _action_keys(self) -> list[QWidget]:
+        return [
+            widget
+            for row in (self._actions, self._more_actions)
+            for i in range(row.count())
+            if (widget := row.itemAt(i).widget()) is not None
+        ]
 
     def set_destination_label(self, text: str) -> None:
         self._destination_label.setText(text)
 
-    def add_action(self, text: str = "") -> KeyButton:
-        """Add a small key under the details and return it."""
+    def add_action(
+        self, text: str = "", second_row: bool = False, wraps_first: bool = False
+    ) -> KeyButton:
+        """Add a small key under the details and return it; with
+        second_row, on the row under the first one. A key of the first row
+        goes to the row under when the row is too wide (fit_keys); with
+        wraps_first, before the others."""
         button = KeyButton(text, small=True)
-        self._actions.insertWidget(self._actions.count() - 1, button)
+        if second_row:
+            self._second_keys.append(button)
+        else:
+            self._first_keys.append((button, wraps_first))
+        row = self._more_actions if second_row else self._actions
+        row.insertWidget(row.count() - 1, button)
         return button
+
+    def fit_keys(self, width: int) -> None:
+        """Lay the keys of the first row out for a scene this wide: on one
+        row while they fit, else the keys marked wraps_first, then the last
+        ones, go to the row under."""
+        layout = self.layout()
+        if layout is not None:
+            margins = layout.contentsMargins()
+            width -= margins.left() + margins.right()
+        room = width
+        spacing = self._actions.spacing()
+        shown = [(k, w) for k, w in self._first_keys if not k.isHidden()]
+
+        def wide(keys) -> int:
+            if not keys:
+                return 0
+            return sum(k.sizeHint().width() for k in keys) + spacing * (len(keys) - 1)
+
+        first = [k for k, _ in shown]
+        below: list[KeyButton] = []
+        if wide(first) > room:
+            below = [k for k, w in shown if w]
+            first = [k for k in first if k not in below]
+            while len(first) > 1 and wide(first) > room:
+                below.insert(0, first.pop())
+        moved = [k for k, _ in self._first_keys if k in below]
+        hidden = [k for k, _ in self._first_keys if k.isHidden()]
+        for row, keys in (
+            (self._actions, [k for k in first] + hidden),
+            (self._more_actions, moved + self._second_keys),
+        ):
+            for key in keys:
+                row.removeWidget(key)
+                row.insertWidget(row.count() - 1, key)
 
     def set_item(self, item: SceneItem | None) -> None:
         """Show an item, or nothing."""
@@ -639,15 +800,23 @@ class Scene(QWidget):
         self._warning.setText(item.warning if item else "")
         self._warning.setVisible(bool(item and item.warning))
         self._sheet.set_fields(item.fields if item else [])
+        self._set_note(item.note if item else "")
         self._path.setText(item.destination if item else "")
         self._destination.setVisible(bool(item and item.destination))
-        for i in range(self._actions.count()):
-            widget = self._actions.itemAt(i).widget()
-            if widget:
-                widget.setVisible(item is not None)
+        for widget in self._action_keys():
+            widget.setVisible(item is not None)
         self._restyle()
         self.update()
         self.light_changed.emit()
+
+    def _set_note(self, note: str) -> None:
+        """The note, escaped, its <b></b> part in the ink color."""
+        ink = _palette(self)["ink"]
+        text = html.escape(note).replace(
+            "&lt;b&gt;", f'<span style="color: {ink}; font-weight: 500;">'
+        )
+        self._note.setText(text.replace("&lt;/b&gt;", "</span>"))
+        self._note.setVisible(bool(note))
 
     def poster(self) -> tuple[QPixmap, QRectF] | None:
         """The object as drawn and its rectangle in this widget (None
@@ -679,7 +848,7 @@ class Scene(QWidget):
             delay,
         )
         delay = self._sheet.reveal(delay)
-        delay = cascade([self._destination], delay)
+        delay = cascade([self._note, self._destination], delay)
         for i in range(self._actions.count()):
             widget = self._actions.itemAt(i).widget()
             if widget is not None:
@@ -716,8 +885,11 @@ class Scene(QWidget):
             (self._subtitle, "ink-muted"),
             (self._warning, "caution"),
             (self._destination_label, "ink-muted"),
+            (self._note, "ink-muted"),
         ):
             label.setStyleSheet(f"color: {c[role]}; background: transparent;")
+        if self._item is not None:
+            self._set_note(self._item.note)
         self._destination.setStyleSheet("background: transparent;")
 
     def changeEvent(self, e):  # noqa: N802 - Qt API
@@ -747,3 +919,57 @@ class Scene(QWidget):
 
     def sizeHint(self) -> QSize:  # noqa: N802 - Qt API
         return QSize(460, 900)
+
+
+class SceneScroll(QScrollArea):
+    """The scroll area of a scene: when the column is too low for the whole
+    scene, its keys stay pinned at the bottom, out of the scroll, so they are
+    always in view."""
+
+    def __init__(self, scene: Scene, parent=None):
+        super().__init__(parent)
+        self._scene = scene
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setWidget(scene)
+        self._bar = QWidget(self)
+        self._bar_layout = QVBoxLayout(self._bar)
+        # Same sides as the scene; room above and under the keys.
+        self._bar_layout.setContentsMargins(44, 14, 44, 20)
+        self._bar.hide()
+
+    @property
+    def pinned(self) -> bool:
+        """True while the keys are pinned under the scene."""
+        return not self._bar.isHidden()
+
+    def fit(self) -> None:
+        """Fit the object of the scene to the column, and pin the keys when
+        the scene is still too high for it."""
+        height = self.height()
+        self._scene.fit_keys(self.width())
+        if self.pinned:
+            self._scene.keep_keys()
+            self._bar.hide()
+            self.setViewportMargins(0, 0, 0, 0)
+        self._scene.fit_height(height)
+        if self._scene.content_height() <= height:
+            return
+        keys = self._scene.take_keys()
+        self._bar_layout.addWidget(keys)
+        keys.show()
+        self._bar.show()
+        bar = self._bar.sizeHint().height()
+        self.setViewportMargins(0, 0, 0, bar)
+        self._place_bar()
+        self._scene.fit_height(height - bar)
+
+    def _place_bar(self) -> None:
+        bar = self._bar.sizeHint().height()
+        self._bar.setGeometry(0, self.height() - bar, self.width(), bar)
+
+    def resizeEvent(self, e):  # noqa: N802 - Qt API
+        super().resizeEvent(e)
+        if self.pinned:
+            self._place_bar()

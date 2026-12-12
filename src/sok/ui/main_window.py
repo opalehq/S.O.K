@@ -38,7 +38,14 @@ from PySide6.QtCore import (
     QPointF,
     QRectF,
 )
-from PySide6.QtGui import QIcon, QPainter, QPainterPath, QPalette
+from PySide6.QtGui import (
+    QIcon,
+    QKeySequence,
+    QPainter,
+    QPainterPath,
+    QPalette,
+    QShortcut,
+)
 
 from sok.ui.theme import Theme, APP_ICON, palette, tone_stylesheet
 from sok.ui.platform import (
@@ -60,7 +67,11 @@ from sok.ui.components.nav import NavBar
 from sok.ui.responsive import MAX_CONTENT_WIDTH, CenteredColumn
 from sok.ui.components.window import WindowControlButton
 from sok.ui.tokens import SPACE
-from sok.ui.controllers.window_chrome import ResizeGrips, hit_test_resize
+from sok.ui.controllers.window_chrome import (
+    ResizeGrips,
+    hit_test_resize,
+    lparam_point,
+)
 from sok.ui.pages.home_page import HomePage
 from sok.ui.pages.batch_page import BatchPage
 from sok.ui.pages.movies_page import MoviesPage
@@ -70,6 +81,7 @@ from sok.ui.pages.games_page import GamesPage
 from sok.ui.pages.music_page import MusicPage
 from sok.ui.pages.settings_page import SettingsPage
 from sok.ui.pages.history_page import HistoryPage
+from sok.ui.pages.library_page import LibraryPage
 from sok.ui.components.integrations.discord import setup_discord_rpc
 from sok.ui.components.integrations.updates import check_and_show_updates
 from sok.config import get_config_manager
@@ -82,6 +94,7 @@ from sok.ui.i18n import tr, reload_language
 HOME_PAGE = 0
 SETTINGS_PAGE = 6
 HISTORY_PAGE = 7
+LIBRARY_PAGE = 8
 # Media pages in the order of the navigation: Movies, TV shows, Music,
 # Books, Games.
 NAV_PAGES = (2, 1, 3, 4, 5)
@@ -221,6 +234,11 @@ class MainWindow(QMainWindow):
         if self._config.get("check_updates"):
             QTimer.singleShot(2000, lambda: check_and_show_updates(self))
 
+        # The check of the library at launch, when it is on in the settings
+        # and the last check is over a week old.
+        if self._library.store.due_at_launch():
+            QTimer.singleShot(3000, lambda: self._library.start_check(auto=True))
+
     def _build(self):
         """Build the main window layout.
 
@@ -272,7 +290,11 @@ class MainWindow(QMainWindow):
         self._navbar = NavBar(
             HOME_PAGE,
             [(i, self._nav_titles()[i]) for i in NAV_PAGES],
-            [(HISTORY_PAGE, "history"), (SETTINGS_PAGE, "settings")],
+            [
+                (LIBRARY_PAGE, "library"),
+                (HISTORY_PAGE, "history"),
+                (SETTINGS_PAGE, "settings"),
+            ],
         )
         self._navbar.navigate.connect(self._go)
         self._set_nav_tooltips()
@@ -414,6 +436,20 @@ class MainWindow(QMainWindow):
 
         self._pages.addWidget(HistoryPage())
 
+        library_page = LibraryPage()
+        library_page.history_requested.connect(lambda: self._go(HISTORY_PAGE))
+        self._pages.addWidget(library_page)
+        self._library = library_page
+        # "Your library" on the home page, and its click.
+        self._home.set_library_store(library_page.store)
+        self._home.library_requested.connect(lambda: self._go(LIBRARY_PAGE))
+        # "Sort all": from any screen, the home page asks first.
+        self._home.history_requested.connect(lambda: self._go(HISTORY_PAGE))
+        sort_all = QShortcut(QKeySequence("Ctrl+Shift+R"), self)
+        sort_all.activated.connect(self._sort_all)
+        # The first destination folder chosen: S.O.K checks the library once.
+        settings_page.paths_section.changed.connect(self._first_library_check)
+
         # The done screen of the batch pages opens the history.
         for page in self._pages.findChildren(BatchPage):
             page.history_requested.connect(lambda: self._go(HISTORY_PAGE))
@@ -531,9 +567,7 @@ class MainWindow(QMainWindow):
             msg = MSG.from_address(message.__int__())
 
             if msg.message == 0x0084:  # WM_NCHITTEST
-                x = msg.lParam & 0xFFFF
-                y = msg.lParam >> 16
-
+                x, y = lparam_point(msg.lParam)
                 hit = hit_test_resize(x, y, self.frameGeometry())
                 if hit is not None:
                     return True, hit
@@ -659,6 +693,18 @@ class MainWindow(QMainWindow):
         for i in range(self._pages.count()):
             yield self._pages.widget(i)
 
+    def _sort_all(self) -> None:
+        """Open the home page on the confirm step of "Sort all"."""
+        self._go(HOME_PAGE)
+        self._home.ask_sort_all()
+
+    def _first_library_check(self) -> None:
+        """Check the library once, when the destination folders are first
+        set (never checked before)."""
+        store = self._library.store
+        if store.never_checked() and store.all_roots():
+            self._library.start_check(auto=True)
+
     def _go(self, idx: int):
         """Navigate to a page by index.
 
@@ -707,6 +753,7 @@ class MainWindow(QMainWindow):
             tr("games", "Games"),
             tr("settings", "Settings"),
             tr("history", "History"),
+            tr("web_library", "Library"),
         ]
 
     def _update_title_by_index(self, idx: int):

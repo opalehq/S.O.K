@@ -50,6 +50,8 @@ from typing import Any, Dict, List, Optional, Tuple
 from sok.config.config_manager import ConfigManager
 from sok.core.batch import STATUS_READY
 from sok.core.history import COPY, LINK, MOVE, Journal, content_kind, record
+from sok.file_operations.album_tags import AlbumTagger, fetch_details
+from sok.file_operations.book_sheets import SheetWriter
 from sok.file_operations.artwork import save_artwork
 from sok.file_operations.base_operations import can_hard_link
 from sok.file_operations.file_metadata import (
@@ -59,6 +61,7 @@ from sok.file_operations.file_metadata import (
 )
 from sok.file_operations.remux import MKV, convertible
 from sok.file_operations.track_languages import TrackLanguageError, fill_languages
+from sok.server import copies
 from sok.server.db import Database
 from sok.server.events import EventBus
 from sok.server.history import History
@@ -225,7 +228,8 @@ class Renamer:
             rows = conn.execute(
                 "SELECT * FROM rows WHERE media_type = ? AND status = ?"
                 " AND selected IS NOT NULL AND folder_pending = 0"
-                " AND language_pending = 0 ORDER BY id",
+                " AND language_pending = 0 AND kind_pending = 0"
+                " AND copies_pending = 0 ORDER BY id",
                 (media_type, STATUS_READY),
             ).fetchall()
         if row_ids is not None:
@@ -292,6 +296,22 @@ class Renamer:
                 found[row["id"]] = details
         return found
 
+    def _writes_tags(self) -> bool:
+        """Whether the renames write the tags of the albums into the tracks."""
+        return self._settings is not None and self._settings.writes_tags()
+
+    async def _album_details(
+        self, media_type: str, plans: List[Tuple[Any, Any, str, List[Path]]]
+    ) -> Dict[int, Dict[str, Any]]:
+        """The details of each album renamed, by id(item), when its tags are
+        written: its tracks, genres and cover."""
+        if media_type != "music" or not self._writes_tags():
+            return {}
+        return await fetch_details(
+            self._searcher.album_details,
+            [item for _, item, _, _ in plans if item is not None],
+        )
+
     def _margin(self) -> int:
         """The bytes a rename leaves free on each disk."""
         key = "free_space_margin_gb"
@@ -315,6 +335,7 @@ class Renamer:
         needed: Dict[int, int] = defaultdict(int)
         folder_of: Dict[int, str] = {}
         to_mkv = self._to_mkv()
+        auto = self._searcher.auto_replace()
         for row in rows:
             destination = self._searcher.destination(row)
             assert destination is not None
@@ -324,7 +345,7 @@ class Renamer:
                 # A missing destination fails on its own when renaming.
                 continue
             folder_of.setdefault(device, destination)
-            for file in json.loads(row["files"]):
+            for file in map(str, copies.files_to_sort(row, auto)):
                 try:
                     stat = os.stat(file)
                 except OSError:
@@ -363,12 +384,19 @@ class Renamer:
                     for row_id in row_ids
                 ]
             plans = [self._plan(row) for row in rows if row is not None]
+            replaced = self._replaced_on_their_own(media_type, plans)
             details = await self._movie_details(media_type, plans)
-            result = await asyncio.to_thread(self._rename, media_type, plans, details)
+            albums = await self._album_details(media_type, plans)
+            result = await asyncio.to_thread(
+                self._rename, media_type, plans, details, albums
+            )
             result["covers"] = _covers(plans, result)
             if media_type == "tv":
                 self._remember_folders(plans, result)
             self._apply(plans, result)
+            if media_type in self._searcher.copy_types():
+                # The library changed: the copies of the rows still there.
+                await asyncio.to_thread(self._searcher.refresh_copies)
         except Exception as exc:  # noqa: BLE001 - the rename must end
             logger.exception("Rename %s failed", rename_id, exc_info=exc)
             self._finish(
@@ -394,14 +422,45 @@ class Renamer:
                         {"from": str(m["from"]), "to": str(m["to"])}
                         for m in result["moved"]
                     ],
+                    "posters": result.get("covers", []),
                 }
             )
+            moved = {str(m["from"]) for m in result["moved"]}
+            self._notifier.better_version(
+                media_type,
+                [name for name, _, files in replaced if moved & set(files)],
+                replaced=True,
+                posters=[p for _, p, files in replaced if p and moved & set(files)],
+            )
+
+    def _replaced_on_their_own(
+        self, media_type: str, plans: List[Tuple[Any, Any, str, List[Path]]]
+    ) -> List[Tuple[str, Optional[str], List[str]]]:
+        """The rows whose better version replaces a copy without the user's
+        answer (auto_replace): their name and files, for the notifications."""
+        if media_type not in self._searcher.copy_types():
+            return []
+        auto = self._searcher.auto_replace()
+        return [
+            (
+                str(row["title"] or Path(files[0]).name),
+                poster_of(row),
+                [str(f) for f in files],
+            )
+            for row, item, _, files in plans
+            if item is not None
+            and files
+            and row["replace_old"] is None
+            and copies.replacing(row, files, auto)
+        ]
 
     def _plan(self, row: Any) -> Tuple[Any, Any, str, List[Path]]:
-        """(row, media item, destination, files) of a row to rename."""
+        """(row, media item, destination, files) of a row to rename: the
+        files a rename takes now (copies.files_to_sort; all of them for a
+        row the library has none of)."""
         destination = self._searcher.destination(row)
         assert destination is not None
-        files = [Path(f) for f in json.loads(row["files"])]
+        files = copies.files_to_sort(row, self._searcher.auto_replace())
         return row, self._searcher.media_item(row), destination, files
 
     def _rename(
@@ -409,11 +468,13 @@ class Renamer:
         media_type: str,
         plans: List[Tuple[Any, Any, str, List[Path]]],
         details: Optional[Dict[int, Dict[str, Any]]] = None,
+        albums: Optional[Dict[int, Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         """Rename the files of the rows, as one operation of the history.
 
         Runs in a thread: the file operations block. details: the details of
-        the movies whose information is written, by row id.
+        the movies whose information is written, by row id; albums: the
+        details of the albums whose tags are written, by id(item).
         """
         total = sum(len(files) for _, item, _, files in plans if item is not None)
         done_before = 0
@@ -428,8 +489,24 @@ class Renamer:
                 mappings_by_dest[destination].extend((f, item) for f in files)
         first = next((item for _, item, _, _ in plans if item is not None), None)
         ops = self._searcher.batch_ops(media_type)
-        # Only the videos can be converted to MKV.
-        options = {"to_mkv": self._to_mkv()} if media_type in VIDEO_TYPES else {}
+        # Only the videos can be converted to MKV; the comics of the Books
+        # tab go to their own folder, or with the books.
+        options: Dict[str, Any] = {}
+        if media_type in VIDEO_TYPES:
+            options["to_mkv"] = self._to_mkv()
+        elif media_type == "books":
+            comics = self._searcher.comics_folder()
+            options["comics_path"] = comics or ""
+        if media_type in self._searcher.copy_types():
+            # The copies of the library the new files replace: to the trash,
+            # in the same operation of the history.
+            auto = self._searcher.auto_replace()
+            options["replacing"] = {
+                source: old
+                for row, item, _, files in plans
+                if item is not None
+                for source, old in copies.replacing(row, files, auto).items()
+            }
         # The languages of the tracks: never with hard links; the guesses with
         # fill_track_languages, the user's choices always.
         write = media_type in VIDEO_TYPES and self._writes_tracks()
@@ -445,6 +522,29 @@ class Renamer:
             if media_type in VIDEO_TYPES and self._writes_metadata()
             else None
         )
+        # The tags of the music tracks, from the details of their album.
+        tagger = (
+            AlbumTagger(
+                albums or {},
+                bool(self._settings and self._settings.value("music_replace_tags")),
+                ops.extract_info_from_filename,
+            )
+            if media_type == "music" and self._writes_tags()
+            else None
+        )
+        if tagger is not None:
+            # Their names follow the title and number they get.
+            tagger.name_tracks(m for found in mappings_by_dest.values() for m in found)
+        # The series of the books and comics, read before the files move.
+        sheets = (
+            SheetWriter(ops, bool(self._settings.value("book_replace_series")))
+            if media_type == "books"
+            and self._settings is not None
+            and self._settings.writes_series()
+            else None
+        )
+        if sheets is not None:
+            sheets.prepare(m for found in mappings_by_dest.values() for m in found)
         try:
             with record(content_kind(first), store=self._history) as journal:
                 for destination, mappings in mappings_by_dest.items():
@@ -470,6 +570,14 @@ class Renamer:
                             )
                         if info is not None:
                             info.write(report, row_of, journal)
+                        if tagger is not None:
+                            tagger.write(
+                                report.get("moved", []),
+                                {str(f): item for f, item in batch},
+                                journal,
+                            )
+                        if sheets is not None:
+                            sheets.write(report.get("moved", []), journal)
                         reports.append(report)
                         done_before += len(batch)
                     moved = [m for r in reports[start:] for m in r.get("moved", [])]
@@ -489,6 +597,11 @@ class Renamer:
             # The videos whose information was written, and those it failed.
             "metadata": sum(1 for move in journal.moves if move.metadata),
             "metadata_warnings": info.warnings if info is not None else [],
+            # The tracks whose tags were written, and those it failed.
+            "tags": sum(1 for move in journal.moves if move.tags),
+            # And the books and comics whose series was.
+            "tags_warnings": (tagger.warnings if tagger is not None else [])
+            + (sheets.warnings if sheets is not None else []),
             "operation": journal.operation_id,
         }
 
@@ -522,13 +635,17 @@ class Renamer:
             why[error["file"]] = {"code": RENAME_FAILED, "message": error["error"]}
         with self._db.transaction() as conn:
             for row, _item, _dest, files in plans:
-                left = [str(f) for f in files if str(f) not in moved]
+                # The files of a season pack already in the library, as
+                # good, stay in the row without an error.
+                taken = {str(f) for f in files}
+                left = [f for f in json.loads(row["files"]) if f not in moved]
                 if not left:
                     conn.execute("DELETE FROM rows WHERE id = ?", (row["id"],))
                     continue
                 errors = {
                     path: why.get(path, {"code": RENAME_FAILED, "message": ""})
                     for path in left
+                    if path in taken
                 }
                 conn.execute(
                     "UPDATE rows SET files = ?, errors = ? WHERE id = ?",
@@ -563,6 +680,9 @@ class Renamer:
                 # The videos whose information was written, and those not.
                 "metadata": result.get("metadata", 0),
                 "metadata_warnings": result.get("metadata_warnings", []),
+                # The music tracks whose tags were written, and those not.
+                "tags": result.get("tags", 0),
+                "tags_warnings": result.get("tags_warnings", []),
                 "operation": result["operation"],
                 # The posters of the rows renamed, for the history.
                 "covers": result.get("covers", []),

@@ -141,6 +141,36 @@ MIGRATIONS: List[str] = [
     """
     ALTER TABLE rows ADD COLUMN released INTEGER NOT NULL DEFAULT 0;
     """,
+    """
+    ALTER TABLE rows ADD COLUMN series TEXT;
+    """,
+    """
+    ALTER TABLE rows ADD COLUMN kind_pending INTEGER NOT NULL DEFAULT 0;
+    """,
+    """
+    ALTER TABLE rows ADD COLUMN copies TEXT;
+    ALTER TABLE rows ADD COLUMN replace_old INTEGER;
+    ALTER TABLE rows ADD COLUMN copies_pending INTEGER NOT NULL DEFAULT 0;
+    """,
+    """
+    CREATE TABLE seedbox_files (
+        seedbox TEXT NOT NULL,
+        path TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        mtime INTEGER NOT NULL,
+        fetched INTEGER NOT NULL DEFAULT 0,
+        date TEXT NOT NULL,
+        PRIMARY KEY (seedbox, path)
+    );
+    """,
+    """
+    CREATE TABLE notify_queue (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        target TEXT NOT NULL,
+        event TEXT NOT NULL,
+        date TEXT NOT NULL
+    );
+    """,
 ]
 
 

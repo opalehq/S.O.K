@@ -28,13 +28,16 @@ from fastapi import FastAPI
 from sok.__version__ import __version__
 from sok.config.config_manager import data_dir, get_config_manager, log_dir
 from sok.core.history import LINK
+from sok.file_operations.comic_pdfs import use_folder as use_comic_pdfs_folder
 from sok.server.api import (
     auth,
     events,
     health,
+    library,
     renames,
     rows,
     scans,
+    seedbox,
     settings,
     watch,
     web,
@@ -42,12 +45,15 @@ from sok.server.api import (
 from sok.server.auth import Accounts, auth_disabled
 from sok.server.db import Database
 from sok.server.events import EventBus
+from sok.server.flac import FlacReader
 from sok.server.history import History
 from sok.server.jobs import Jobs
+from sok.server.library import Library
 from sok.server.notify import Notifier
 from sok.server.renames import Renamer
 from sok.server.scans import Scans
 from sok.server.search import Searcher
+from sok.server.seedbox import SeedboxRunner
 from sok.server.settings import Settings
 from sok.server.watcher import Watcher
 
@@ -67,6 +73,8 @@ def create_app(folder: Optional[Path] = None) -> FastAPI:
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         db = Database(Path(folder or data_dir()) / "sok.db")
         app.state.db = db
+        # The PDF files the user said are comics, beside the database.
+        use_comic_pdfs_folder(db.path.parent)
         app.state.accounts = Accounts(db)
         config = get_config_manager()
         if db.created:
@@ -75,10 +83,15 @@ def create_app(folder: Optional[Path] = None) -> FastAPI:
         app.state.config = config
         app.state.settings = Settings(db, config)
         app.state.events = EventBus()
-        app.state.searcher = Searcher(db, config, app.state.settings)
-        app.state.jobs = Jobs()
         app.state.history = History(db)
-        app.state.notifier = Notifier(app.state.settings, config)
+        app.state.searcher = Searcher(db, config, app.state.settings, app.state.history)
+        app.state.jobs = Jobs()
+        app.state.notifier = Notifier(app.state.settings, config, db=db)
+        app.state.searcher.on_better = (
+            lambda media_type, names, posters: app.state.notifier.better_version(
+                media_type, names, replaced=False, posters=posters
+            )
+        )
         app.state.scans = Scans(
             db,
             app.state.settings,
@@ -104,18 +117,41 @@ def create_app(folder: Optional[Path] = None) -> FastAPI:
             app.state.jobs,
             app.state.events,
         )
+        app.state.library = Library(
+            db,
+            app.state.settings,
+            app.state.events,
+            app.state.jobs,
+            app.state.history,
+        )
         if app.state.accounts.create_from_env():
             logger.info("Account created from SOK_USERNAME")
         app.state.accounts.reset_from_env()
         if auth_disabled():
             logger.warning("SOK_AUTH=none: the login is turned off")
-        watching = asyncio.create_task(app.state.watcher.run())
+        # The sound of the new FLAC, read after each comparison of copies.
+        app.state.flac = FlacReader(db, app.state.searcher, app.state.events)
+        app.state.flac.attach()
+        # The seedbox, fetched into its arrival folder beside the jobs.
+        app.state.seedbox = SeedboxRunner(db, app.state.settings, app.state.events)
+        app.state.seedbox.on_pass = app.state.notifier.seedbox_pass
+        app.state.library.on_checked = app.state.notifier.library_checked
+        tasks = [
+            asyncio.create_task(app.state.watcher.run()),
+            asyncio.create_task(app.state.library.run()),
+            asyncio.create_task(app.state.seedbox.run()),
+            asyncio.create_task(app.state.notifier.run()),
+        ]
         try:
             yield
         finally:
-            watching.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await watching
+            await app.state.flac.stop()
+            await app.state.seedbox.stop()
+            for task in tasks:
+                task.cancel()
+            for task in tasks:
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
             db.close()
 
     app = FastAPI(
@@ -133,6 +169,8 @@ def create_app(folder: Optional[Path] = None) -> FastAPI:
     app.include_router(renames.router)
     app.include_router(events.router)
     app.include_router(watch.router)
+    app.include_router(library.router)
+    app.include_router(seedbox.router)
     folder_web = web.web_dir()
     if folder_web is not None:
         # Last: every other path is a page of the interface.

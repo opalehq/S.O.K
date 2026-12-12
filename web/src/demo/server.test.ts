@@ -109,4 +109,42 @@ describe("demo server", () => {
     await vi.advanceTimersByTimeAsync(1000);
     await refused;
   });
+
+  it("keeps the notification settings of the visit", async () => {
+    type Settings = import("../lib/settings.svelte").SettingsData;
+    const saved = await call<Settings>("/api/settings", "PATCH", {
+      notifications: { ntfy_topic: "sok-7f3k", telegram_token: "1:abc" },
+      notify_prefs: { ntfy: { delivery: "daily", daily_at: "21:00" } },
+    });
+
+    expect(saved.notifications.ntfy).toMatchObject({ topic: "sok-7f3k", set: true });
+    expect(saved.notifications.telegram).toMatchObject({ token_set: true, set: false });
+    expect(saved.notify_prefs.ntfy).toMatchObject({ delivery: "daily", daily_at: "21:00" });
+    expect(saved.notify_prefs.discord.delivery).toBe("now");
+    const chats = await call<{ chats: unknown[]; error: string | null }>(
+      "/api/settings/telegram-chats",
+      "POST",
+      {},
+    );
+    expect(chats).toEqual({ chats: [], error: null });
+  });
+
+  it("finds by hand the album of a point to identify", async () => {
+    type Summary = import("../lib/library.svelte").LibrarySummary;
+    const findings = async () => (await call<Summary>("/api/library")).report!.findings;
+    const air = (await findings()).find((f) => f.id === "air")!;
+    expect(air.details.candidates).toEqual([]);
+
+    const answer = await call<Summary & { search: string }>("/api/library/search", "POST", {
+      id: "air",
+      artist: "Air",
+      album: "Moon Safari (Live)",
+    });
+
+    expect(answer.search).toBe("done");
+    const searched = answer.report!.findings.find((f) => f.id === "air")!.details.searched!;
+    expect(searched.map((c) => c.source)).toEqual(["deezer", "musicbrainz"]);
+    await call("/api/library/choose", "POST", { id: "air", candidate: 1, searched: true });
+    expect((await findings()).some((f) => f.id === "air")).toBe(false);
+  });
 });

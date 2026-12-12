@@ -17,8 +17,10 @@ invalid_folder, and what it is about; the browser answers
 "unreadable_folder" for a folder it cannot list.
 """
 
+import asyncio
 from typing import Any, Dict, List, Optional
 
+import aiohttp
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
 
@@ -32,10 +34,10 @@ from sok.file_operations.remux import mkvmerge_path
 from sok.file_operations.track_languages import LANGUAGE_CODES, mkvpropedit_path
 from sok.server.api.auth import require_login
 from sok.server.disks import disks
+from sok.server.notify import NotifyError
 from sok.server.settings import (
     MEDIA_TYPES,
     PREFERRED_API_SETTINGS,
-    SOURCES,
     InvalidSetting,
     Settings,
     UnreadableFolder,
@@ -52,6 +54,8 @@ class SettingsChange(BaseModel):
     keys: Optional[Dict[str, str]] = None
     folders: Optional[Dict[str, List[str]]] = None
     notifications: Optional[Dict[str, str]] = None
+    # Per target: the fields of its notify_prefs that change.
+    notify_prefs: Optional[Dict[str, Dict[str, Any]]] = None
 
 
 class LinkTest(BaseModel):
@@ -60,8 +64,13 @@ class LinkTest(BaseModel):
 
 
 class NotificationTest(BaseModel):
-    # discord, jellyfin, plex, webhook or script.
+    # A target of NOTIFY_TARGETS.
     target: str
+
+
+class TelegramChats(BaseModel):
+    # The token typed, not saved yet; without it, the saved one.
+    token: Optional[str] = None
 
 
 class KeyTest(BaseModel):
@@ -87,6 +96,9 @@ def _read(request: Request) -> dict:
         "folders": current.folders(),
         # The addresses, and whether the secrets and the script are set.
         "notifications": current.notifications(),
+        # How each target is told: events, media, detail, delivery, quiet
+        # hours, mention (server/notify.py).
+        "notify_prefs": current.notify_prefs(),
         # Only the hard link mode needs them.
         "link_checks": (
             [as_dict(check) for check in current.link_checks()]
@@ -115,7 +127,11 @@ def change_settings(change: SettingsChange, request: Request) -> dict:
     """Change some settings; answers with all of them, as GET does."""
     try:
         settings(request).update(
-            change.settings, change.keys, change.folders, change.notifications
+            change.settings,
+            change.keys,
+            change.folders,
+            change.notifications,
+            change.notify_prefs,
         )
     except InvalidSetting as exc:
         raise HTTPException(
@@ -130,6 +146,9 @@ def change_settings(change: SettingsChange, request: Request) -> dict:
         # The file mode or the language settings may let rows go, or hold
         # them for the languages of their tracks.
         request.app.state.searcher.refresh_languages(release=True)
+    if change.settings or change.folders:
+        # New destinations, or auto_replace: the copies of the library.
+        request.app.state.searcher.refresh_copies(release=True)
     return _read(request)
 
 
@@ -140,7 +159,7 @@ def read_disks(request: Request) -> dict:
     folders = settings(request).folders()
     ordered = [path for media_type in MEDIA_TYPES for path in folders[media_type]]
     return {
-        "disks": disks(ordered + folders[SOURCES]),
+        "disks": disks(ordered + settings(request).sources()),
         "movie_size": request.app.state.scans.movie_size(),
     }
 
@@ -169,6 +188,22 @@ async def test_notification(test: NotificationTest, request: Request) -> dict:
     except ValueError:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "unknown_target")
     return {"ok": error is None, "error": error}
+
+
+@router.post("/telegram-chats")
+async def telegram_chats(find: TelegramChats, request: Request) -> dict:
+    """The chats that wrote to the Telegram bot lately ("Find my chat"):
+    {"chats": [{"id", "title"}]}, newest first; {"error"}: not_set, or why
+    Telegram refused the token."""
+    try:
+        chats = await request.app.state.notifier.telegram_chats(
+            (find.token or "").strip() or None
+        )
+    except NotifyError as exc:
+        return {"chats": [], "error": str(exc)}
+    except (OSError, aiohttp.ClientError, asyncio.TimeoutError) as exc:
+        return {"chats": [], "error": str(exc) or type(exc).__name__}
+    return {"chats": chats, "error": None}
 
 
 @router.post("/test-key")

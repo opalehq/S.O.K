@@ -15,7 +15,12 @@ export interface HistoryFile {
   /** The information written into it (its fields), and why not, if so. */
   metadata?: string[] | null;
   metadata_error?: string | null;
+  /** The tags written into a music track (its fields), and why not, if so. */
+  tags?: string[] | null;
+  tags_error?: string | null;
   undone: boolean;
+  /** The day the S.O.K trash was emptied of it: it cannot be put back. */
+  purged?: string | null;
   /** The new path of the video a subtitle goes with. */
   follows: string | null;
 }
@@ -32,6 +37,10 @@ export interface Operation {
   /** The posters its rename kept, up to 3. */
   covers: string[];
   files: HistoryFile[];
+  /** A fix of the library check (kind "library"): the empty folders it
+   * removed, and whether undoing made them again. */
+  removed_folders?: string[];
+  folders_back?: boolean;
 }
 
 export interface UndoReport {

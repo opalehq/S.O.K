@@ -21,12 +21,13 @@ key or a used quota stops the search (SearchStopped); the rows keep what
 they had.
 """
 
+import asyncio
 import json
 import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Union
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
 
 from sok.config.config_manager import ConfigManager
 from sok.file_operations.mixins.parsing import FileParsingMixin
@@ -36,6 +37,7 @@ from sok.core.batch import (
     BatchMatcher,
     QueryParser,
     SameWork,
+    book_series,
     candidate_year,
     parse_album,
     parse_book,
@@ -57,15 +59,29 @@ from sok.core.series import (
     season_folders,
     series_identity,
 )
+from sok.file_operations.album_tags import preview_tags
 from sok.file_operations.book_operations import BookFileOperations
+from sok.file_operations.book_series import is_comic, same_name
+from sok.file_operations.book_sheets import describe_sheet, sheet_summary, writable
+from sok.file_operations.comic_pdfs import (
+    BOOK,
+    COMIC,
+    comic_pdfs,
+    images_only,
+    is_pdf,
+)
 from sok.file_operations.game_operations import GameFileOperations
 from sok.file_operations.music_operations import MusicFileOperations
 from sok.file_operations.organize import FileListOrganizerMixin
+from sok.file_operations.remux import mkvmerge_path
+from sok.file_operations.tags_summary import describe as describe_tags
 from sok.file_operations.video_operations import VideoFileOperations
+from sok.library.copies import verdict_to_dict
 from sok.media.factory import create_media_item
 from sok.media.video.series import Series
+from sok.server import copies
 from sok.server.db import Database
-from sok.server.settings import Settings
+from sok.server.settings import COMICS, Settings
 from sok.file_operations.track_languages import KINDS, LANGUAGE_CODES
 from sok.server.tracks import (
     VIDEO_TYPES,
@@ -180,11 +196,28 @@ def api_language(language: str) -> str:
     return f"{language}-{language.upper()}" if len(language) == 2 else language
 
 
+def _row_name(row: Any) -> str:
+    """The name of a row for a message: its title, else its first file."""
+    if row["title"]:
+        return str(row["title"])
+    files = json.loads(row["files"])
+    return Path(files[0]).name if files else ""
+
+
 class Searcher:
     """Search the rows, change them, and describe them for the tabs."""
 
-    def __init__(self, db: Database, config: ConfigManager, settings: Settings) -> None:
+    def __init__(
+        self,
+        db: Database,
+        config: ConfigManager,
+        settings: Settings,
+        history: Any = None,
+    ) -> None:
         self._db = db
+        # The History of the renames: the names the library's copies had
+        # (copies.compare).
+        self._history = history
         self._tracks = TrackCache(db)
         self._config = config
         self._settings = settings
@@ -194,6 +227,16 @@ class Searcher:
             "books": BookFileOperations(),
             "games": GameFileOperations(),
         }
+        # The details of the albums the scenes asked for, by album id: one
+        # request per album while the server runs (tags).
+        self._albums: Dict[str, Dict[str, Any]] = {}
+        # The fake FLAC verdicts are kept beside the database; on_copies is
+        # called once the copies are compared again (FlacReader.start).
+        self._flac_folder = db.path.parent
+        self.on_copies: Optional[Callable[[], None]] = None
+        # Called with a tab and the names of its rows that start to wait for
+        # Replace (the notifications, server/notify.py).
+        self.on_better: Optional[Callable[[str, List[str], List[str]], None]] = None
 
     @property
     def _language(self) -> str:
@@ -277,6 +320,7 @@ class Searcher:
         if kind == "episode":
             self.refresh_folders([row_id])
         self.refresh_languages([row_id])
+        await asyncio.to_thread(self.refresh_copies, [row_id])
         self._release(row_id, before)
 
     def _matcher(self, kind: str) -> BatchMatcher:
@@ -342,6 +386,74 @@ class Searcher:
             logger.warning("Details failed for movie %s: %s", candidate["id"], exc)
             return None
 
+    async def album_details(self, album_id: str) -> Dict[str, Any]:
+        """The details of an album of the music service: its tracks with
+        their discs, its genres and cover, written into the tracks a rename
+        sorts (album_tags.py)."""
+        manager = self._manager(MediaType.MUSIC)
+        return await manager.get_details(album_id, ContentType.ALBUM)
+
+    async def tags(self, row_id: int) -> Optional[Dict[str, Any]]:
+        """What a rename would write into the tracks of a music row, for its
+        scene (tags_summary.describe); None when the tags are not written
+        (setting off, hard links) or the row has no album yet."""
+        row = self._row(row_id)
+        if row["media_type"] != "music" or not self._settings.writes_tags():
+            return None
+        item = self.media_item(row)
+        if item is None:
+            return None
+        album_id = str(getattr(item, "id", "") or "")
+        details = self._albums.get(album_id) if album_id else None
+        if album_id and details is None:
+            try:
+                details = await self.album_details(album_id)
+            except (APIError, SearchStopped, ValueError) as exc:
+                # The table shows the fields of the search result only.
+                logger.warning("Details failed for album %s: %s", album_id, exc)
+                details = None
+            if isinstance(details, dict) and details:
+                if len(self._albums) >= 200:
+                    self._albums.pop(next(iter(self._albums)))
+                self._albums[album_id] = details
+        cover = bool((details or {}).get("poster_path") or poster_of(row))
+        ops = self.batch_ops("music")
+        previews = await asyncio.to_thread(
+            preview_tags,
+            sorted(json.loads(row["files"])),
+            item,
+            details,
+            bool(self._settings.value("music_replace_tags")),
+            ops.extract_info_from_filename,
+            cover,
+        )
+        return describe_tags(previews)
+
+    async def sheet(self, row_id: int) -> Optional[Dict[str, Any]]:
+        """What a rename would write into the sheet of a book or a comic, for
+        its scene (book_sheets.describe_sheet): {"rows", "state", "kind"};
+        a CBR, a CB7 or a PDF gives no rows and the state "cannot". None
+        when the series is not written (setting off, hard links), the row
+        has no match yet, or its file cannot be read."""
+        row = self._row(row_id)
+        if row["media_type"] != "books" or not self._settings.writes_series():
+            return None
+        item = self.media_item(row)
+        files = sorted(json.loads(row["files"]))
+        if item is None or not files:
+            return None
+        file = files[0]
+        if not writable(file):
+            return {"rows": [], "state": "cannot", "kind": Path(file).suffix[1:]}
+        summary = await asyncio.to_thread(
+            sheet_summary,
+            self.batch_ops("books"),
+            item,
+            file,
+            bool(self._settings.value("book_replace_series")),
+        )
+        return describe_sheet(summary) if summary is not None else None
+
     async def _series_details(self, candidate: Dict[str, Any]) -> Optional[Dict]:
         """The seasons and the episode titles of a series; None if they fail."""
         manager = self._manager(MediaType.VIDEO)
@@ -388,9 +500,13 @@ class Searcher:
         folder: Optional[Union[int, str]] = None,
         track_language: Optional[Dict[str, Any]] = None,
         languages_forced: Optional[bool] = None,
+        pdf_kind: Optional[str] = None,
+        replace: Optional[bool] = None,
     ) -> None:
         """Pick a candidate (the row is then Ready), a destination folder,
-        the folder of a series that has several, or the language of a track.
+        the folder of a series that has several, the language of a track,
+        what a PDF is (a comic or a book), or whether a movie or an episode
+        replaces the copy the library has.
 
         Args:
             row_id: The row.
@@ -404,14 +520,37 @@ class Searcher:
                 its files.
             languages_forced: True sorts the row without the languages it
                 waits for (unsure_languages); False makes it wait again.
+            pdf_kind: COMIC or BOOK, for the PDF of a book row: kept for
+                the file (comic_pdfs), and the row is searched again as
+                what it now is.
+            replace: True replaces the copies the library has of its files
+                (Replace, Replace anyway), False keeps them (copies.py).
 
         Raises:
             UnknownRow: No row has this id.
             InvalidChange: invalid_selection, invalid_destination,
-                invalid_folder or invalid_track_language.
+                invalid_folder, invalid_track_language, invalid_pdf_kind or
+                invalid_replace.
+            SearchStopped: With pdf_kind, the search again stopped (a key
+                missing or refused, a quota used); the choice is kept.
         """
         row = self._row(row_id)
         before = _sortable(row)
+        if pdf_kind is not None:
+            await self._set_pdf_kind(row, pdf_kind)
+            self._release(row_id, before)
+            return
+        if replace is not None:
+            if copies.describe(row, False) is None:
+                raise InvalidChange("invalid_replace")
+            with self._db.transaction() as conn:
+                conn.execute(
+                    "UPDATE rows SET replace_old = ? WHERE id = ?",
+                    (int(replace), row_id),
+                )
+            self._set_copies_pending([row_id])
+            self._release(row_id, before)
+            return
         choices = None
         if track_language is not None:
             choices = self._track_choice(row, track_language)
@@ -440,8 +579,11 @@ class Searcher:
                 details = json.dumps(found) if found else None
         with self._db.transaction() as conn:
             if selected is not None:
+                # A result picked for a PDF of images: the user takes it as
+                # the book it is (kind_pending).
                 conn.execute(
-                    "UPDATE rows SET selected = ?, status = ?, details = ? WHERE id = ?",
+                    "UPDATE rows SET selected = ?, status = ?, details = ?,"
+                    " kind_pending = 0 WHERE id = ?",
                     (selected, STATUS_READY, details, row_id),
                 )
             if choices is not None:
@@ -457,7 +599,36 @@ class Searcher:
         if selected is not None and row["kind"] == "episode":
             self.refresh_folders([row_id])
         self.refresh_languages([row_id])
+        if selected is not None or destination is not None or folder is not None:
+            await asyncio.to_thread(self.refresh_copies, [row_id])
         self._release(row_id, before)
+
+    async def _set_pdf_kind(self, row: Any, kind: str) -> None:
+        """Keep what the PDF of a book row is, then search it again when it
+        changes between book and comic: its series key, its search and its
+        destination are those of what it now is."""
+        files = json.loads(row["files"])
+        if (
+            kind not in (COMIC, BOOK)
+            or row["kind"] != ContentType.BOOK.value
+            or len(files) != 1
+            or not is_pdf(files[0])
+        ):
+            raise InvalidChange("invalid_pdf_kind")
+        path = Path(files[0])
+        was_comic = is_comic(path)
+        try:
+            comic_pdfs().set(path, kind)
+        except OSError:
+            raise InvalidChange("invalid_pdf_kind") from None
+        with self._db.transaction() as conn:
+            conn.execute(
+                "UPDATE rows SET kind_pending = 0, series = ? WHERE id = ?",
+                (json.dumps(book_series(path) or {}), row["id"]),
+            )
+        if is_comic(path) != was_comic:
+            match = await self._run(self._matcher(row["kind"]).match([path]))
+            await self._save_match(row["id"], row["kind"], match)
 
     def _release(self, row_id: int, before: bool) -> None:
         """Mark a row the user just made Ready (a match, a folder, the
@@ -507,6 +678,129 @@ class Searcher:
                 " released = MAX(released, ?) WHERE id = ?",
                 updates,
             )
+
+    # ------------------------------------------- A copy the library has
+
+    def auto_replace(self) -> bool:
+        """The setting auto_replace (copies.replaces)."""
+        return bool(self._settings.value("auto_replace"))
+
+    def flac_checks(self) -> Optional[Any]:
+        """The fake FLAC verdicts (flac_check.shared), None with the setting
+        find_suspect_flac off."""
+        if not self._settings.value("find_suspect_flac"):
+            return None
+        from sok.library.flac_check import shared
+
+        return shared(self._flac_folder)
+
+    def copy_types(self) -> Tuple[str, ...]:
+        """The tabs whose rows are compared with the library: the videos,
+        and the music with the setting music_better_version."""
+        if self._settings.value("music_better_version"):
+            return (*VIDEO_TYPES, "music")
+        return VIDEO_TYPES
+
+    def refresh_copies(
+        self, row_ids: Optional[Iterable[int]] = None, release: bool = False
+    ) -> None:
+        """Compare again the Ready movies, episodes and tracks (copy_types)
+        with the copies the library has of them (copies.py): after an
+        analysis, a search, a choice, a rename (the library changed) or a
+        change of the settings. A music row is forgotten when the setting
+        music_better_version is off.
+
+        The user's answer (replace_old) stays while the row is compared for
+        the same destination and targets and against the same copies.
+
+        Args:
+            row_ids: These rows only; every video row when None.
+            release: A change of the user (the settings): a row that waited
+                and no longer does is released for the automatic sorting.
+        """
+        compared = self.copy_types()
+        every = (*VIDEO_TYPES, "music")
+        with self._db.transaction() as conn:
+            rows = conn.execute(
+                "SELECT * FROM rows WHERE media_type IN"
+                f" ({', '.join('?' * len(every))})",
+                every,
+            ).fetchall()
+        if row_ids is not None:
+            wanted = set(row_ids)
+            rows = [r for r in rows if r["id"] in wanted]
+        can_read = mkvmerge_path() is not None
+        flac = self.flac_checks()
+        updates = []
+        for row in rows:
+            found: Optional[Dict[str, Any]] = None
+            answer = row["replace_old"]
+            ready = row["status"] == STATUS_READY and row["media_type"] in compared
+            item = self.media_item(row) if ready else None
+            destination = self.destination(row)
+            if item is not None and destination is not None:
+                files = json.loads(row["files"])
+                names = self.new_names(row["media_type"], item, files, destination)
+                targets = [os.path.join(destination, n) for n in names]
+                pairs = [(Path(f), Path(t)) for f, t in zip(files, targets)]
+                try:
+                    verdicts = copies.compare(pairs, self._history, can_read, flac)
+                except OSError as exc:
+                    logger.warning("Copies of row %s not checked: %s", row["id"], exc)
+                    verdicts = [None] * len(files)
+                found = {
+                    "for": copies.checked_for(destination, targets),
+                    "verdicts": [verdict_to_dict(v) for v in verdicts],
+                }
+                before = copies.stored(row)
+                if (
+                    not before
+                    or before["for"] != found["for"]
+                    or _old_paths(before) != _old_paths(found)
+                ):
+                    answer = None
+            if found is not None and not any(found["verdicts"]):
+                found, answer = None, None
+            updates.append((json.dumps(found) if found else None, answer, row["id"]))
+        with self._db.transaction() as conn:
+            conn.executemany(
+                "UPDATE rows SET copies = ?, replace_old = ? WHERE id = ?", updates
+            )
+        self._set_copies_pending([u[-1] for u in updates], release)
+        if self.on_copies is not None:
+            self.on_copies()
+
+    def _set_copies_pending(self, row_ids: List[int], release: bool = False) -> None:
+        """Say again which rows wait for an answer about their copies.
+
+        With release, a row that waited and no longer does is released for
+        the automatic sorting."""
+        if not row_ids:
+            return
+        auto = self.auto_replace()
+        marks = ",".join("?" * len(row_ids))
+        with self._db.transaction() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM rows WHERE id IN ({marks})", row_ids
+            ).fetchall()
+            waiting: Dict[str, List[Any]] = {}
+            for row in rows:
+                waits = copies.pending(row, auto)
+                if waits and not row["copies_pending"]:
+                    waiting.setdefault(row["media_type"], []).append(row)
+                freed = release and bool(row["copies_pending"]) and not waits
+                conn.execute(
+                    "UPDATE rows SET copies_pending = ?,"
+                    " released = MAX(released, ?) WHERE id = ?",
+                    (int(waits), int(freed), row["id"]),
+                )
+        if self.on_better is not None:
+            for media_type, found in waiting.items():
+                self.on_better(
+                    media_type,
+                    [_row_name(row) for row in found],
+                    [p for p in (poster_of(row) for row in found) if p],
+                )
 
     # ------------------------------------------------- Existing series folder
 
@@ -714,6 +1008,8 @@ class Searcher:
                     "path": path,
                     "name": Path(path).name,
                     "new_name": name,
+                    # A comic: a comic archive, or a PDF said to be one.
+                    "comic": is_comic(path),
                     # Why the last rename left the file: {"code", "message"}.
                     "error": errors.get(path),
                     # The tracks without a language, and those a rename
@@ -735,6 +1031,15 @@ class Searcher:
             # whether the row waits for a choice among them.
             "series_folder": json.loads(row["series_folder"] or "null"),
             "folder_pending": bool(row["folder_pending"]),
+            # The series of a book, read at the scan (book_series): {"key",
+            # "name", "number", "source"}; the web gathers the rows of one key.
+            "series": _series(row, candidate, files),
+            # The PDF of a book row: {"images_only", "choice"} (comic_pdfs),
+            # None for any other row.
+            "pdf": _pdf(row, files),
+            # Waits for the user to say comic or book (a PDF of images):
+            # to pick, never sorted until then.
+            "kind_pending": bool(row["kind_pending"]),
             # Whether it waits for the languages of its tracks
             # (unsure_languages): it is to pick, never sorted until then.
             "language_pending": bool(row["language_pending"]),
@@ -743,10 +1048,29 @@ class Searcher:
             "track_languages": row_tracks(row, files, tracks, fill, to_mkv, writable)
             if video
             else None,
+            # The copies the library has of its files (copies.describe),
+            # None when it has none; and whether the row waits for Replace.
+            "copies": copies.describe(row, self.auto_replace(), self.destination(row))
+            if row["media_type"] in self.copy_types()
+            else None,
+            "copies_pending": bool(row["copies_pending"]),
+            # The fake FLAC check of the lossless tracks of a music row
+            # (flac_check.summary): None without any, or with the setting off.
+            "flac": self._flac_summary(row, files),
             # What the scene shows without opening the files.
             "size": _size(files),
             "quality": _quality(files[0]) if files else None,
         }
+
+    def _flac_summary(self, row: Any, files: List[str]) -> Optional[Dict[str, Any]]:
+        if row["media_type"] != "music":
+            return None
+        checks = self.flac_checks()
+        if checks is None:
+            return None
+        from sok.library.flac_check import summary
+
+        return summary([Path(f) for f in files], checks)
 
     def destination(self, row: Any) -> Optional[str]:
         """The destination folder of a row, if its media type has one."""
@@ -754,6 +1078,11 @@ class Searcher:
         if not folders:
             return None
         return folders[row["destination"] if row["destination"] < len(folders) else 0]
+
+    def comics_folder(self) -> Optional[str]:
+        """The destination of the comics and manga, if one is set."""
+        folders = self._settings.folders()[COMICS]
+        return folders[0] if folders else None
 
     def media_item(self, row: Any) -> Any:
         """The media item of the candidate picked for a row, or None before a
@@ -843,7 +1172,14 @@ def _sortable(row: Any) -> bool:
         and row["selected"] is not None
         and not row["folder_pending"]
         and not row["language_pending"]
+        and not row["kind_pending"]
+        and not row["copies_pending"]
     )
+
+
+def _old_paths(found: Dict[str, Any]) -> List[Optional[str]]:
+    """The copies of the library a row was compared with."""
+    return [v["old_path"] if v else None for v in found["verdicts"]]
 
 
 def _candidate(candidate: Dict[str, Any]) -> Dict[str, Any]:
@@ -861,6 +1197,55 @@ def _candidate(candidate: Dict[str, Any]) -> Dict[str, Any]:
         # Of a book, when its service gives them.
         "publisher": _first(candidate.get("publisher") or candidate.get("publishers")),
         "isbn": candidate.get("isbn13") or _first(candidate.get("isbn")),
+        # A comic read from its own file (comic_from_file): no service
+        # knows it, its series and volume come from the file.
+        "from_file": bool(candidate.get("from_file")),
+        "series": candidate.get("series"),
+        "series_number": candidate.get("series_number"),
+        "series_source": candidate.get("series_source"),
+        # A comic series: the service that found it (anilist, comicvine),
+        # and its kind when it is sure (manga, comics).
+        "service": candidate.get("service"),
+        "comic_kind": candidate.get("comic_kind"),
+    }
+
+
+# The services that find comic series.
+COMIC_SERVICES = ("anilist", "comicvine")
+
+
+def _series(
+    row: Any, candidate: Optional[Dict[str, Any]], files: List[str]
+) -> Optional[Dict[str, Any]]:
+    """The series of a book row, read at the scan. Matched with a comic
+    service: its name as the service writes it when it is the same name
+    ("one piece" gives One Piece, never a translation), and the title of
+    the volume, read from the file ("volume_title"; a service knows the
+    series, not the volume)."""
+    series = json.loads(row["series"] or "null") or None
+    if not series or not candidate or not files:
+        return series
+    if candidate.get("service") not in COMIC_SERVICES:
+        return series
+    found = str(candidate.get("title") or "")
+    if same_name(found, series.get("name") or ""):
+        series["name"] = found
+    local = BookFileOperations().comic_from_file(Path(files[0])) or {}
+    title = str(local.get("title") or "")
+    series["volume_title"] = "" if same_name(title, series["name"]) else title
+    return series
+
+
+def _pdf(row: Any, files: List[str]) -> Optional[Dict[str, Any]]:
+    """What S.O.K reads of the PDF of a book row, and what the user said it
+    is: {"images_only", "choice"} (COMIC, BOOK or None)."""
+    if row["kind"] != ContentType.BOOK.value or len(files) != 1:
+        return None
+    if not is_pdf(files[0]):
+        return None
+    return {
+        "images_only": images_only(files[0]),
+        "choice": comic_pdfs().choice(files[0]),
     }
 
 

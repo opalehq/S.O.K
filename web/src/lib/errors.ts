@@ -30,6 +30,13 @@ export function errorText(error: unknown): string {
       return t("web_error_invalid_url", "Give an address that starts with http:// or https://.");
     case "invalid_value":
       return t("web_error_invalid_value", "This value cannot be saved.");
+    case "invalid_key":
+      return t(
+        "web_error_invalid_key",
+        "This is not a private key S.O.K can use. Paste the whole key, without a passphrase.",
+      );
+    case "seedbox_off":
+      return t("web_error_seedbox_off", "Turn the seedbox on and save it first.");
     case "key_locked":
       return t("web_error_key_locked", "An environment variable sets this key: change it there.");
     case "too_many_attempts":
@@ -42,6 +49,10 @@ export function errorText(error: unknown): string {
       return t("web_error_rename_running", "A rename is running: wait for its end.");
     case "scan_running":
       return t("web_error_scan_running", "An analysis is running: wait for its end.");
+    case "library_running":
+      return t("web_error_library_running", "The library is being checked: wait for its end.");
+    case "unknown_finding":
+      return t("web_error_unknown_finding", "This point is no longer in the last check.");
     case "unreadable_folder":
       return t("web_error_unreadable_folder", "The server cannot read this folder.");
     case "nothing_to_rename":
@@ -96,6 +107,8 @@ const SERVICE_NAMES: Record<string, string> = {
   igdb: "IGDB",
   rawg: "RAWG",
   fanart: "Fanart.tv",
+  anilist: "AniList",
+  comicvine: "Comic Vine",
 };
 
 export function serviceName(id: string | undefined): string {
@@ -187,6 +200,7 @@ export function watchProblemText(problem: WatchProblem): string {
   if (!problem.media_type) {
     return problem.code === "already_running" ||
       problem.code === "rename_running" ||
+      problem.code === "library_running" ||
       problem.code === "no_sources"
       ? errorText(new ApiError(409, problem.code))
       : stopText(problem);
@@ -200,4 +214,43 @@ export function watchProblemText(problem: WatchProblem): string {
         })
       : errorText(new ApiError(409, problem));
   return t("web_watch_problem", "{tab}: {text}", { tab, text });
+}
+
+/** Why the seedbox could not be used: a code of SeedboxError. */
+export function seedboxProblemText(code: string, detail = ""): string {
+  switch (code) {
+    case "unreachable":
+      return t("web_seedbox_unreachable", "Nothing answers at this address on this port.");
+    case "refused":
+      return detail
+        ? t(
+            "web_seedbox_refused_said",
+            "The seedbox said: {detail}. Check the user and the password or key.",
+            {
+              detail,
+            },
+          )
+        : t(
+            "web_seedbox_refused",
+            "The seedbox refused the login. Check the user and the password or key.",
+          );
+    case "host_key_changed":
+      return t(
+        "web_seedbox_host_key_changed",
+        "The seedbox shows another key than before. If you changed or reinstalled it, trust the new key; otherwise another server may pretend to be it.",
+      );
+    case "no_folder":
+      return t("web_seedbox_no_folder", "This folder does not exist on the seedbox.");
+    case "certificate":
+      return t(
+        "web_seedbox_certificate",
+        "The certificate of the seedbox cannot be trusted. Check its address, or choose SFTP.",
+      );
+    case "arrival":
+      return t("web_seedbox_arrival_error", "The server cannot write in the arrival folder.");
+    case "cut":
+      return t("web_seedbox_cut", "The connection dropped: the transfer resumes at the next pass.");
+    default:
+      return t("web_error_unknown", "Something went wrong. Try again.");
+  }
 }
