@@ -184,7 +184,10 @@ def test_a_series_is_searched_by_hand_and_picked(qtbot, tv_store):
     field.setText("The Office UK")
     with qtbot.waitSignal(scene.search):
         field.returnPressed.emit()
-    qtbot.waitUntil(lambda: not scene.searching, timeout=5000)
+    # The task thread ends just after its answer: a pick waits for it.
+    qtbot.waitUntil(
+        lambda: not scene.searching and not page._tasks.is_running(), timeout=5000
+    )
     finding = next(f for f in page._findings() if f["kind"] == "unidentified")
     assert [c["id"] for c in finding["details"]["searched"]] == ["2996", "2316"]
     # The words stay while the scene is drawn again.
