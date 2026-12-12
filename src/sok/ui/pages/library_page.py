@@ -1084,7 +1084,9 @@ class LibraryScene(QWidget):
             tr("web_library_reading", "being read") if running else files_text
         )
         names = type_names()
-        sheet = _Sheet()
+        # Parented at once: set_fields() shows it, and a sheet without a
+        # parent would flash as a window of its own (seen on Windows).
+        sheet = _Sheet(self)
         fields = [(n, v) for n, v, _gone in count_fields(counts, names)]
         sheet.set_fields(fields)
         self._body.addWidget(sheet)
