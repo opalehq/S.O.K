@@ -99,6 +99,8 @@ export interface Details {
   reason?: string;
   query?: string;
   candidates?: Candidate[];
+  /** unidentified: what the user searched by hand (searchIdentity). */
+  searched?: Candidate[];
   artist?: string;
   album?: string;
 }
@@ -274,11 +276,30 @@ export async function leaveFinding(id: string, left = true): Promise<void> {
 
 /** Which series or album a finding is (null: none of these); looked up at
  * once. Returns whether the lookup happened: done, no_key, quota… */
-export async function chooseIdentity(id: string, candidate: number | null): Promise<string> {
+export async function chooseIdentity(
+  id: string,
+  candidate: number | null,
+  searched = false,
+): Promise<string> {
   const { lookup, ...summary } = await api<LibrarySummary & { lookup: string }>(
     "/api/library/choose",
-    { method: "POST", body: { id, candidate } },
+    { method: "POST", body: { id, candidate, searched } },
   );
   state.summary = summary;
   return lookup;
+}
+
+/** Search by hand the series (title) or album (artist, album) of a finding
+ * to identify; the results go to details.searched. Returns whether the
+ * search happened: done, no_key, quota, offline, error. */
+export async function searchIdentity(
+  id: string,
+  words: { title?: string; artist?: string; album?: string },
+): Promise<string> {
+  const { search, ...summary } = await api<LibrarySummary & { search: string }>(
+    "/api/library/search",
+    { method: "POST", body: { id, ...words } },
+  );
+  state.summary = summary;
+  return search;
 }

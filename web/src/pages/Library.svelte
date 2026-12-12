@@ -23,8 +23,10 @@
     leaveFinding,
     library,
     loadLibrary,
+    searchIdentity,
     startCheck,
     stopCheck,
+    type Candidate,
     type FlacClue,
     type Finding,
     type FixResult,
@@ -48,6 +50,12 @@
   let keep = $state<Record<string, number>>({});
   let error = $state("");
   let busy = $state(false);
+  // The search by hand of a point to identify: its words, the point they
+  // are for, and what the last search said.
+  let words = $state({ title: "", artist: "", album: "" });
+  let wordsFor = $state<string | null>(null);
+  let searching = $state(false);
+  let searchNote = $state("");
   // The last "Fix", shown until the next check.
   let done = $state<{ result: FixResult; findings: Finding[]; at: string } | null>(null);
 
@@ -117,6 +125,18 @@
     posterColor(url).then((color) => setLight(color ?? "251, 96, 72"));
   });
 
+  // A point to identify opens with what S.O.K read in the search fields.
+  $effect(() => {
+    if (open?.kind !== "unidentified" || open.id === wordsFor) return;
+    wordsFor = open.id;
+    words = {
+      title: open.details.query ?? open.title,
+      artist: open.details.artist ?? "",
+      album: open.details.album ?? "",
+    };
+    searchNote = "";
+  });
+
   function openFinding(finding: Finding) {
     openId = finding.id;
     sceneOpen = true;
@@ -176,12 +196,12 @@
     }
   }
 
-  async function choose(finding: Finding, candidate: number | null) {
+  async function choose(finding: Finding, candidate: number | null, searched = false) {
     if (busy) return;
     busy = true;
     error = "";
     try {
-      await chooseIdentity(finding.id, candidate);
+      await chooseIdentity(finding.id, candidate, searched);
       // The point became what the series or album lacks, or went.
       const again = findings.find(
         (f) => f.folder === finding.folder && f.media_type === finding.media_type,
@@ -191,6 +211,39 @@
       error = errorText(exc);
     } finally {
       busy = false;
+    }
+  }
+
+  async function search(event: SubmitEvent, finding: Finding) {
+    event.preventDefault();
+    const music = finding.media_type === "music";
+    if (searching || (music ? !words.artist.trim() || !words.album.trim() : !words.title.trim()))
+      return;
+    searching = true;
+    searchNote = "";
+    error = "";
+    try {
+      const state = await searchIdentity(
+        finding.id,
+        music ? { artist: words.artist, album: words.album } : { title: words.title },
+      );
+      if (state === "no_key") {
+        searchNote = t(
+          "web_library_search_no_key",
+          "This search needs a key of the service (Settings).",
+        );
+      } else if (state !== "done") {
+        searchNote = t(
+          "web_library_search_failed",
+          "The service did not answer. Try again in a moment.",
+        );
+      } else if (!findings.find((f) => f.id === finding.id)?.details.searched?.length) {
+        searchNote = t("web_library_search_none", "Nothing found. Try other words.");
+      }
+    } catch (exc) {
+      error = errorText(exc);
+    } finally {
+      searching = false;
     }
   }
 
@@ -734,6 +787,56 @@
   </p>
 {/snippet}
 
+{#snippet candidateRow(f: Finding, candidate: Candidate, i: number, searched: boolean)}
+  <button
+    type="button"
+    disabled={busy}
+    class="-mx-3 grid w-[calc(100%+1.5rem)] cursor-pointer grid-cols-[18px_30px_minmax(0,1fr)] items-start gap-3 rounded-[10px] px-3 py-2.5 text-left hover:bg-raised/60"
+    onclick={() => choose(f, i, searched)}
+  >
+    <span class="mt-1 size-4 rounded-full shadow-[inset_0_0_0_1.5px_var(--color-line-strong)]"
+    ></span>
+    {#if posterUrl(candidate.poster ?? null)}
+      <span
+        class="block h-[45px] w-[30px] rounded-[4px] bg-cover bg-center"
+        style:background-image={`url("${posterUrl(candidate.poster ?? null)}")`}
+      ></span>
+    {:else}
+      <!-- No poster: a drawn screen, never an empty frame. -->
+      <span
+        class="flex h-[45px] w-[30px] items-center justify-center rounded-[4px] bg-surface text-faint shadow-[inset_0_1px_0_var(--color-hi),0_0_0_1px_var(--color-line)]"
+      >
+        <svg
+          width="14"
+          height="14"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.5"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <rect x="3" y="5" width="18" height="12" rx="2" /><path d="M8 21h8M12 17v4" />
+        </svg>
+      </span>
+    {/if}
+    <span class="min-w-0">
+      <span class="block text-[14px]">
+        {candidate.name ?? candidate.title}
+        {#if candidate.year}<span class="text-muted">({candidate.year})</span>{/if}
+      </span>
+      <span class="mt-0.5 line-clamp-2 block text-[12.5px] text-muted">
+        {#if candidate.tracks}
+          {tn("web_library_tracks", candidate.tracks, "{n} track", "{n} tracks")}
+          {#if candidate.artist}· {candidate.artist}{/if}
+        {:else}
+          {candidate.overview ?? ""}
+        {/if}
+      </span>
+    </span>
+  </button>
+{/snippet}
+
 {#snippet findingScene(f: Finding)}
   {@render visual(f)}
   <p class="mt-4 text-center text-[30px] leading-[1.1] font-[650] tracking-[-0.035em]">
@@ -955,53 +1058,7 @@
           : t("web_library_which_series", "Which series?")}
       </p>
       {#each f.details.candidates ?? [] as candidate, i (candidate.id)}
-        <button
-          type="button"
-          disabled={busy}
-          class="-mx-3 grid w-[calc(100%+1.5rem)] cursor-pointer grid-cols-[18px_30px_minmax(0,1fr)] items-start gap-3 rounded-[10px] px-3 py-2.5 text-left hover:bg-raised/60"
-          onclick={() => choose(f, i)}
-        >
-          <span class="mt-1 size-4 rounded-full shadow-[inset_0_0_0_1.5px_var(--color-line-strong)]"
-          ></span>
-          {#if posterUrl(candidate.poster ?? null)}
-            <span
-              class="block h-[45px] w-[30px] rounded-[4px] bg-cover bg-center"
-              style:background-image={`url("${posterUrl(candidate.poster ?? null)}")`}
-            ></span>
-          {:else}
-            <!-- No poster: a drawn screen, never an empty frame. -->
-            <span
-              class="flex h-[45px] w-[30px] items-center justify-center rounded-[4px] bg-surface text-faint shadow-[inset_0_1px_0_var(--color-hi),0_0_0_1px_var(--color-line)]"
-            >
-              <svg
-                width="14"
-                height="14"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.5"
-                stroke-linejoin="round"
-                aria-hidden="true"
-              >
-                <rect x="3" y="5" width="18" height="12" rx="2" /><path d="M8 21h8M12 17v4" />
-              </svg>
-            </span>
-          {/if}
-          <span class="min-w-0">
-            <span class="block text-[14px]">
-              {candidate.name ?? candidate.title}
-              {#if candidate.year}<span class="text-muted">({candidate.year})</span>{/if}
-            </span>
-            <span class="mt-0.5 line-clamp-2 block text-[12.5px] text-muted">
-              {#if candidate.tracks}
-                {tn("web_library_tracks", candidate.tracks, "{n} track", "{n} tracks")}
-                {#if candidate.artist}· {candidate.artist}{/if}
-              {:else}
-                {candidate.overview ?? ""}
-              {/if}
-            </span>
-          </span>
-        </button>
+        {@render candidateRow(f, candidate, i, false)}
       {/each}
       <button
         type="button"
@@ -1014,6 +1071,34 @@
         {noneText(f)}
       </button>
     </div>
+    <form class="mt-5 w-full" onsubmit={(event) => search(event, f)}>
+      <p class="label mb-1.5">{t("web_library_search_label", "Not in the list? Search")}</p>
+      {#if f.media_type === "music"}
+        <div class="grid grid-cols-2 gap-2">
+          <input class="field" bind:value={words.artist} aria-label={t("artist", "Artist")} />
+          <input class="field" bind:value={words.album} aria-label={t("album", "Album")} />
+        </div>
+      {:else}
+        <input
+          class="field"
+          bind:value={words.title}
+          aria-label={t("web_search_title", "Search a title")}
+        />
+      {/if}
+      <button type="submit" class="link mt-2.5 text-[14px]" disabled={searching || busy}>
+        {searching ? t("searching", "Searching...") : t("search", "Search")}
+      </button>
+      {#if searchNote}
+        <p class="mt-2 text-[13px] text-muted">{searchNote}</p>
+      {/if}
+    </form>
+    {#if f.details.searched?.length}
+      <div class="mt-3 w-full">
+        {#each f.details.searched as candidate, i (`${candidate.source ?? ""}${candidate.id}`)}
+          {@render candidateRow(f, candidate, i, true)}
+        {/each}
+      </div>
+    {/if}
     {@render say(
       f.media_type === "music"
         ? t(
