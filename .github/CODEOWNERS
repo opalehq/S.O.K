@@ -1,0 +1,3 @@
+# Who reviews what. GitHub asks these owners for a review on every pull request.
+# Set "require review from code owners" in the ruleset once a second member joins.
+* @opalehq/maintainers

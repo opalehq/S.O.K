@@ -1,0 +1,26 @@
+name: Idea
+description: Suggest a new feature or a new service
+type: Feature
+labels: [needs triage]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: The need
+      description: What problem would it solve?
+    validations: { required: true }
+  - type: textarea
+    id: idea
+    attributes:
+      label: The proposal
+  - type: dropdown
+    id: part
+    attributes:
+      label: Where
+      options: [Desktop app, S.O.K Server, Both]
+  - type: checkboxes
+    id: build
+    attributes:
+      label: Building it
+      options:
+        - label: I would like to build it myself

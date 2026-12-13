@@ -135,7 +135,7 @@ jobs:
   demo:
     # The demo of S.O.K Server on the website (/demo): built from this version
     # (npm run build:demo) and put in public/demo on the branch release/vX.Y.Z
-    # of opalehq/sok-site, made from its master when there is none; publish then
+    # of opalehq/sok-site, made from its main when there is none; publish then
     # merges it. Its data (web/src/demo/data.json) are recorded by hand with
     # scripts/record_demo.py. A demo that fails never holds the release back.
     name: Demo for the website
@@ -178,7 +178,7 @@ jobs:
           fi
           url="https://x-access-token:${GH_TOKEN}@github.com/${SITE}.git"
           if ! git clone --quiet --branch "$BRANCH" "$url" site 2>/dev/null; then
-            git clone --quiet --branch master "$url" site
+            git clone --quiet --branch main "$url" site
             git -C site checkout --quiet -b "$BRANCH"
           fi
           rm -rf site/public/demo
@@ -217,9 +217,9 @@ jobs:
       - name: Update the website
         # The website shows the downloads of the latest release when it is
         # built. Its changes for this version wait on the branch
-        # release/vX.Y.Z of opalehq/sok-site: it is fast-forwarded into master,
-        # which Vercel deploys. Without that branch, or if master moved since
-        # it was made, the Vercel deploy hook rebuilds master as it is.
+        # release/vX.Y.Z of opalehq/sok-site: it is fast-forwarded into main,
+        # which Vercel deploys. Without that branch, or if main moved since
+        # it was made, the Vercel deploy hook rebuilds main as it is.
         env:
           GH_TOKEN: ${{ secrets.SITE_TOKEN }}
           SITE_DEPLOY_HOOK: ${{ secrets.SITE_DEPLOY_HOOK }}
@@ -228,13 +228,13 @@ jobs:
         run: |
           if [ -n "$GH_TOKEN" ] &&
             sha=$(gh api "repos/$SITE/git/ref/heads/$BRANCH" --jq .object.sha 2>/dev/null); then
-            if gh api -X PATCH "repos/$SITE/git/refs/heads/master" \
+            if gh api -X PATCH "repos/$SITE/git/refs/heads/main" \
               -f sha="$sha" -F force=false > /dev/null; then
               gh api -X DELETE "repos/$SITE/git/refs/heads/$BRANCH"
-              echo "Merged $BRANCH into master: Vercel deploys it."
+              echo "Merged $BRANCH into main: Vercel deploys it."
               exit 0
             fi
-            echo "::warning::Could not fast-forward master to $BRANCH (master moved, or SITE_TOKEN cannot write): merge it by hand."
+            echo "::warning::Could not fast-forward main to $BRANCH (main moved, or SITE_TOKEN cannot write): merge it by hand."
           else
             echo "No $BRANCH branch (or no SITE_TOKEN secret)."
           fi

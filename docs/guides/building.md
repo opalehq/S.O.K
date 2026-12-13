@@ -112,18 +112,18 @@ and `publish` runs. The notes of the draft can be edited meanwhile.
 release when it is built:
 
 - Changes of the website for a version wait on the branch `release/vX.Y.Z` of
-  [opalehq/sok-site](https://github.com/opalehq/sok-site), made from its `master`.
-  `publish` fast-forwards `master` to it and deletes it; Vercel then deploys
-  `master`. This needs the `SITE_TOKEN` secret: a fine-grained token with
+  [opalehq/sok-site](https://github.com/opalehq/sok-site), made from its `main`.
+  `publish` fast-forwards `main` to it and deletes it; Vercel then deploys
+  `main`. This needs the `SITE_TOKEN` secret: a fine-grained token with
   _Contents: read and write_ on opalehq/sok-site.
 - Without that branch, `publish` calls the Vercel deploy hook of the website
-  (`SITE_DEPLOY_HOOK` secret), which rebuilds `master` as it is, with the new
+  (`SITE_DEPLOY_HOOK` secret), which rebuilds `main` as it is, with the new
   downloads.
-- If `master` moved since the branch was made, the branch is left for a merge by
+- If `main` moved since the branch was made, the branch is left for a merge by
   hand (a warning in the run) and the deploy hook is called.
 - Before `publish`, the `demo` job builds the demo of S.O.K Server from the
   version (`npm run build:demo`) and puts it in `public/demo` on that branch,
-  which it makes from `master` when there is none (see
+  which it makes from `main` when there is none (see
   [Demo](/server/overview/#the-web-project)). It needs `SITE_TOKEN` too; if it
   fails, the release goes on with the demo of before. Its data are **not**
   recorded by the release: run `scripts/record_demo.py` by hand when the API
