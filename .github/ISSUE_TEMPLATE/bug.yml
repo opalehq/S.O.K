@@ -1,0 +1,41 @@
+name: Bug
+description: Something does not work as expected
+type: Bug
+labels: [needs triage]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens
+      description: And what you expected instead.
+    validations: { required: true }
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: "1. Drop a movie folder on the Movies page\n2. …"
+    validations: { required: true }
+  - type: dropdown
+    id: part
+    attributes:
+      label: Where
+      options: [Desktop app, S.O.K Server]
+    validations: { required: true }
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Shown in the settings of the app or of the server.
+    validations: { required: true }
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options: [macOS, Windows, Linux, Docker]
+    validations: { required: true }
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log
+      description: The end of `sok.log` around the problem. Remove your API keys and private links.
+      render: text
