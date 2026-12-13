@@ -1,0 +1,29 @@
+# Security
+
+## Reporting a vulnerability
+
+Do not disclose a vulnerability in an issue. Use **GitHub private reporting**: the repository's
+*Security* tab › *Report a vulnerability*. Describe the problem, its impact and, if possible, how to
+reproduce it. You will get an answer within a week.
+
+## Supported versions
+
+Only the latest released version receives security fixes.
+
+## What S.O.K protects
+
+- **API keys** of the services are encrypted (Fernet) in `config.json` with a key made for each
+  installation, `.local.key`; the seedbox and notification secrets of S.O.K Server are encrypted the
+  same way. The server never sends a saved secret back: its API only says whether one is set.
+- **S.O.K Server account**: one account, its password hashed with Argon2. A session is a random
+  token in an `HttpOnly`, `SameSite=Strict` cookie (`Secure` over HTTPS); the database only keeps
+  its SHA-256, so a copy of `sok.db` opens no session. After 5 failed logins, the next attempts wait
+  30 seconds.
+- **Your files**: by default, a file whose new name is already taken stays where it is. If you
+  choose to replace such files, the replaced one is kept next to it as `<name>.backup`, also by
+  default. Every rename can be undone from the History, and an undo never overwrites a file. S.O.K
+  Server leaves the partial files of download clients alone and keeps a free space margin on each
+  disk.
+
+With `SOK_AUTH=none`, S.O.K Server no longer protects its interface: it must then stay behind a
+reverse proxy that authenticates.
