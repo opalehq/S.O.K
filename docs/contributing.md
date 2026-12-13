@@ -80,11 +80,24 @@ uv run pytest tests/
 - Title in the Conventional Commits format, description in English: what
   changes, why, and how it was tested.
 - Mention the effect on each system when the interface or the packaging changes.
-- A pull request is merged when its checks pass and it has been reviewed.
+- The template of the pull request asks for a **Summary**, the **Changes** and a
+  **Test plan**. Link the issue it closes (`Closes #123`).
+- A pull request is merged with a merge commit (squash and rebase are off) when
+  its checks pass and a member other than its author has reviewed it; while the
+  maintainer is the only member, the maintainer reviews and merges alone. Who
+  reviews, and how to become a member, is in the
+  [governance of Opale](https://github.com/opalehq/.github/blob/main/GOVERNANCE.md).
+- Dependabot opens a pull request each month to update the GitHub Actions of
+  the workflows (`.github/dependabot.yml`). Its commits are not checked by
+  commitlint.
 
 ## Reporting a bug
 
-Open an [issue](https://github.com/opalehq/S.O.K/issues) with what you did, what
-you expected and what happened, your system and the S.O.K version (_Settings →
-About_). Attach the log: `sok.log`, whose location is given in
+Open an [issue](https://github.com/opalehq/S.O.K/issues/new/choose) with the
+"Bug" form: what you did, what you expected and what happened, the app or the
+server, your system and the S.O.K version (in the settings). Attach the end of
+the log: `sok.log`, whose location is given in
 [Set up a development environment](/getting-started/setup/#run-the-app).
+
+A security flaw never goes in a public issue: report it privately, as
+[SECURITY.md](https://github.com/opalehq/S.O.K/blob/main/SECURITY.md) explains.
