@@ -38,7 +38,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag || github.ref }}
 
@@ -56,7 +56,7 @@ jobs:
         run: bash packaging/linux/build_appimage.sh
 
       - name: Upload the AppImage
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: SOK-Linux-AppImage-${{ matrix.arch }}
           path: dist/*.AppImage
@@ -72,7 +72,7 @@ jobs:
 
     steps:
       - name: Download the AppImages
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: SOK-Linux-AppImage-*
           merge-multiple: true
