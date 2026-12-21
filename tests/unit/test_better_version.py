@@ -203,6 +203,59 @@ def test_without_mkvtoolnix_an_unknown_old_copy_is_unsure(tmp_path):
     assert verdict.old_path == str(old)
 
 
+def write(path: Path, data: bytes) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return path
+
+
+def test_an_identical_copy_is_not_better_whatever_its_name_says(tmp_path):
+    data = os.urandom(3 * bv.SAMPLE_BYTES + 12345)
+    new = write(tmp_path / "dl" / "Dune.2021.2160p.UHD.BluRay.REMUX.HDR.mkv", data)
+    old = write(tmp_path / "Films" / "Dune (2021).mkv", data)
+
+    verdict = judge(new, old)
+
+    assert (verdict.verdict, verdict.reason) == (NOT_BETTER, bv.IDENTICAL)
+    assert verdict.new_size == verdict.old_size == len(data)
+
+
+def test_a_small_identical_file_is_compared_whole(tmp_path):
+    new = write(tmp_path / "a.mkv", b"same bytes")
+    old = write(tmp_path / "b.mkv", b"same bytes")
+
+    assert bv.same_content(new, old, 10)
+
+
+@pytest.mark.parametrize("where", ["start", "middle", "end"])
+def test_one_byte_apart_where_it_is_read_is_another_file(tmp_path, where):
+    size = 5 * bv.SAMPLE_BYTES
+    data = bytearray(os.urandom(size))
+    at = {"start": 0, "middle": size // 2, "end": size - 1}[where]
+    other = bytearray(data)
+    other[at] ^= 0xFF
+    new = write(tmp_path / "dl" / "Dune.2021.2160p.BluRay.mkv", bytes(data))
+    old = write(tmp_path / "Films" / "Dune.2021.1080p.BluRay.mkv", bytes(other))
+
+    assert not bv.same_content(new, old, size)
+    assert judge(new, old).reason != bv.IDENTICAL
+
+
+def test_files_of_different_sizes_are_never_read_for_identity(tmp_path, monkeypatch):
+    new = write(tmp_path / "dl" / "Dune.2021.2160p.BluRay.mkv", b"x" * 20)
+    old = write(tmp_path / "Films" / "Dune.2021.1080p.BluRay.mkv", b"x" * 10)
+    monkeypatch.setattr(bv, "same_content", lambda *a: pytest.fail("read"))
+
+    assert judge(new, old).verdict == BETTER
+
+
+def test_an_unreadable_file_is_not_identical(tmp_path):
+    new = write(tmp_path / "a.mkv", b"bytes")
+
+    assert not bv.same_content(new, tmp_path / "gone.mkv", 5)
+    assert not bv.same_content(new, new, 0)
+
+
 # ----------------------------------------------------------------- finding
 
 

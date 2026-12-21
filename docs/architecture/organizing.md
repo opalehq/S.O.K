@@ -276,7 +276,7 @@ not tell the resolution and MKVToolNix is there, `CopiesWorker` reads the
 files in the background and the verdicts are replaced. `Entry.copies` holds a
 `Verdict` per file (`None` for a file the library lacks), `Entry.copies_for`
 the destination and targets they were checked for: a new destination or a
-new result checks again and forgets `Entry.replace`.
+new result checks again and forgets `Entry.replace` and `Entry.kept`.
 
 | State (`copies.state`) | Row                                                    | Sorted                         |
 | ---------------------- | ------------------------------------------------------ | ------------------------------ |
@@ -284,6 +284,7 @@ new result checks again and forgets `Entry.replace`.
 | `better`               | "Better version · 1080p → 4K", "to replace"            | after Replace                  |
 | `unsure`               | "Already in your library · quality unknown", "to pick" | after Replace                  |
 | `left`                 | "Already in your library · in 4K", "left"              | never, unless "Replace anyway" |
+| `better` or `unsure`, old one kept | "left" (`Entry.kept`)                      | never, unless "Replace anyway" |
 | `partial` (a pack)     | "2 new · 1 already there"                              | the episodes the library lacks |
 
 The rules (`state`, `files_to_sort`, `replacing`, `compare_pairs`) live in
@@ -301,8 +302,11 @@ The scene shows the before / after (`CompareTable`: each criterion, the
 better side in the ink color, an unknown one in the caution color, the size
 for information, where each quality was read) or the episodes of a pack
 (`EpisodeVerdicts`), the trash path of the old copy and the subtitles kept,
-and a Replace key ("Replace anyway" for an item left, "Keep the old one" to
-take it back). The keys of a scene stay on one row while they fit; in a
+and its keys: Replace (primary) and "Keep the old one" side by side while a
+better or unsure copy waits; "Keep the old one" alone once replaced; "Replace
+anyway" for an item left, the old one kept included. Keeping the old one
+(`Entry.kept`) leaves the item: it no longer waits, is never sorted, and its
+scene says so (`copies_note_kept`). The keys of a scene stay on one row while they fit; in a
 narrow column a key added with `wraps_first` ("This is not it") goes to the
 row under first, then the last keys (`Scene.fit_keys`). In a column too low
 for the whole scene, `SceneScroll` pins the keys at its bottom, out of the

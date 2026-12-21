@@ -405,7 +405,10 @@ class Library:
     def _purge(self) -> None:
         """Empty the days of the trash older than the delay of the settings."""
         days = int(self._settings.value("library_trash_days"))
-        result = purge_trash(self._all_roots(), days, self._history, self._now().date())
+        # The sources hold a trash too: the new copies the user did not keep.
+        roots = self._all_roots()
+        roots += [s for s in self._settings.sources() if s not in roots]
+        result = purge_trash(roots, days, self._history, self._now().date())
         self._set_option(PURGED_OPTION, self._now().date().isoformat())
         if result.days:
             logger.info(

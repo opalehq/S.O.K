@@ -145,6 +145,7 @@ JSON under `/api`. FastAPI's own `/docs` page is turned off.
 | `GET /api/rows?type=movies`            | Yes   | The rows of a tab (see [Rows](#rows))                                                                                            |
 | `GET /api/rows/{id}`                   | Yes   | One row                                                                                                                          |
 | `PATCH /api/rows/{id}`                 | Yes   | `{selected?, destination?, folder?}`: picks a candidate (the row is then Ready), a destination folder, or the folder of a series |
+| `POST /api/rows/{id}/discard`          | Yes   | Sends the files of a left row to the trash of their source, as one operation of the history (`{"operation"}`); `404` unknown row, `409` `not_left`, `missing_files`, `discard_failed` or a job running |
 | `POST /api/rows/{id}/search`           | Yes   | `{query?}`: searches the row again, with the text typed; `409` when a key stops it                                               |
 | `GET /api/rows/{id}/tags`              | Yes   | What a rename writes into the tracks of a music row (`{tags: {rows, completed, total}}`), `{tags: null}` when it writes nothing |
 | `GET /api/rows/{id}/sheet`             | Yes   | What a rename writes into the sheet of a book or a comic (`{sheet: {rows, state, kind}}`), `{sheet: null}` when it writes nothing |
@@ -398,8 +399,18 @@ interface at each change and sends the `/api` requests to the server.
   what the file mode does. While it runs, the title and the lead give the
   progress; at the end, the scene says how many files were put away, the
   subtitles, the files left in place and why, with "Undo this" (confirmed in
-  place), "See the history" and "Close". The renamed rows leave the list at
-  the `rename` event that ends it.
+  place) and "See the history", on the page that saw it run only: a click on
+  a row opens the row instead, and a reload shows the rows. The renamed rows
+  leave the list at the `rename` event that ends it. A tab without any row is
+  the centered empty screen, with the last rename of its type and its undo
+  (`components/scene/LastRename.svelte`, shared with the analysis page;
+  `lastRename()` in `lib/history.ts` skips the undone ones, the library fixes
+  and the `discard` operations). The tabs of the list are All, Ready, To pick,
+  Not found and, when there are some, Left (`statusOf()` gives `left` for a
+  row with `copies_left`); the title counts the rows still to sort. A better
+  or unsure copy shows Replace and "Keep the old one" side by side; a left
+  row "Replace anyway" and "Put this one in the trash" (confirmed in place,
+  with a warning that the torrent stops seeding in link or copy mode).
   The History page (`History`, sections from `sectionsOf()` in
   `lib/historyGroups.ts`) lists the renames newest first: "Today",
   "Yesterday · <date>", "Earlier in <month>" for the month of the newest
@@ -410,7 +421,11 @@ interface at each change and sends the `/api` requests to the server.
   dotted sheet (put away by you or the automatic sorting, from, to, the
   transfer; a long folder keeps its last folders, "…/torrents/complete/music",
   whole under the mouse), the first files with "was …" (a subtitle "follows its video")
-  and ↺ to put one back, then **Undo this** (or **Undo the rest**). Every
+  and ↺ to put one back, then **Undo this** (or **Undo the rest**). A
+  `discard` operation reads "1 file put in the trash", from its source, with
+  the trash folder and **Put it back**. The lead under the title counts the
+  renames only ("3 renames since 2 Dec, 1 file"), not the library fixes nor
+  the discards. Every
   undo is confirmed in the scene, then the scene says what came back and
   what stayed, and why. **Already processed** (`/history/processed`, linked
   from the analysis page) lists the files the analyses leave out (cover of
@@ -714,7 +729,7 @@ analysis only searches the new rows.
 | `series_folder`, `folder_pending`     | For a series: the folders it already has (see below), or `null`, and whether the row waits for a choice among them                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `language_pending`, `track_languages` | Whether it waits for the languages of its tracks (`unsure_languages`), and its tracks without a language, or `null` (see [Track languages](#track-languages))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `series`                              | For a book: the series it is a volume of, read from the file at the scan and kept in `rows.series` (`book_series`): `{"key", "name", "number", "source"}`, or `null`; the web interface gathers the rows of one `key`, two or more, under one series row. Matched with a comic service: `name` as the service writes it when it is the same name, and `volume_title`, the title of the volume read from its file                                                                                                                                                                                                                                          |
-| `copies`, `copies_pending`            | For a Ready movie or episode the library already has (see [A copy the library has](#a-copy-the-library-has)): `{"state", "replace", "answer", "files", "pack"}`, else `null`; and whether it waits for Replace or is left (it is then to pick)                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `copies`, `copies_pending`, `copies_left` | For a Ready movie or episode the library already has (see [A copy the library has](#a-copy-the-library-has)): `{"state", "replace", "answer", "files", "pack"}`, else `null`; whether it is held back from the rename; and whether it is left (no question waits)                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `flac`                                | For a music row with lossless tracks and `find_suspect_flac` on: what the fake FLAC check says of them, `{"tracks", "pending", "suspect"}` (`flac_check.summary()`: how many, how many not read yet, the suspect ones with their clue), else `null` |
 | `pdf`, `kind_pending`                 | For a book row of one PDF: `{"images_only", "choice"}` (`"comic"`, `"book"` or `null`), else `null`; and whether it waits for "comic or book" (a PDF of images with no answer, set at the scan): it is then to pick. Each file also gives `comic`, whether it is a comic (an archive, or a PDF said to be one)                                                                                                                                                                                                                                                                                                                                            |
 
@@ -737,6 +752,7 @@ a row that is not one PDF of a book). A PDF of images with no answer is to pick
 user answers or picks a result (picking keeps it a book).
 `replace` (`true` or `false`) answers for a movie, an episode or a track the
 library already has: Replace (Replace anyway for a row left) or keep the old copy
+(the row is then left)
 (`invalid_replace` for a row the library has none of).
 
 ### A copy the library has
@@ -779,8 +795,20 @@ interface reads the rows again.
   that is sure: better, and no copy unsure.
 - `rows.copies_pending` is `1` while a rename would take none of its files: a
   better or unsure copy without Replace, every file already there as good. The
-  row is then to pick in the counts and never sorted, by hand or by the
-  automatic sorting.
+  row is never sorted, by hand or by the automatic sorting.
+- `rows.copies_left` (`copies.left()`) is `1` for such a row that waits for
+  nobody: every file already there as good (identical included), or the old
+  copy kept (`replace_old = 0`). It counts as `left` in the counts of the
+  summary, apart from the total and the navigation badge; the other pending
+  rows count as to pick. A left row is never told as a better version
+  (`on_better`).
+- `POST /api/rows/{id}/discard` (`Renamer.discard`, in the jobs slot) sends
+  the files of a left row still in a source to `<source>/.sok-trash/<date>/`
+  (`better_version.discard`, side files included) as one operation of kind
+  `discard` (`history.DISCARD_KIND`), then removes the row; undoing it puts
+  them back. A file that cannot move stays in the row (none: `409`
+  `discard_failed`). The purge of the library check empties the trash of the
+  sources too, after `library_trash_days`: the file is then gone for good.
 - A rename takes `copies.files_to_sort()` (a season pack sorts its new
   episodes and, with Replace, the better and unsure ones) and passes
   `replacing` (source file → old copy) to the organize methods, which send each
@@ -1494,7 +1522,7 @@ new entry.
 | `sessions`       | The open sessions: `token_hash`, `created`, `expires`                                                                                                                                                                                                              |
 | `folders`        | The folders: `role` (`sources` or a media type), `position`, `path`                                                                                                                                                                                                |
 | `scans`          | The analyses: `started`, `finished`, `status`, `error`, `missing_sources`, `processed`, `auto`                                                                                                                                                                     |
-| `rows`           | The rows of the tabs: `key`, `media_type`, `kind`, `title`, `files`, then the search (`query`, `year`, `candidates`, `selected`, `status`), `destination`, `details`, `errors`, `series_folder`, `folder_pending`, `track_choices`, `language_pending`, `released`, `series`, `kind_pending`, `copies`, `replace_old`, `copies_pending` |
+| `rows`           | The rows of the tabs: `key`, `media_type`, `kind`, `title`, `files`, then the search (`query`, `year`, `candidates`, `selected`, `status`), `destination`, `details`, `errors`, `series_folder`, `folder_pending`, `track_choices`, `language_pending`, `released`, `series`, `kind_pending`, `copies`, `replace_old`, `copies_pending`, `copies_left` |
 | `series_folders` | The folders S.O.K put each series in: `series` (`tmdb:1396`), `path`, `date`                                                                                                                                                                                       |
 | `to_check`       | The files to check of the last analysis                                                                                                                                                                                                                            |
 | `type_choices`   | The types the user gave to files to check                                                                                                                                                                                                                          |

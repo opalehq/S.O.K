@@ -171,6 +171,9 @@ MIGRATIONS: List[str] = [
         date TEXT NOT NULL
     );
     """,
+    """
+    ALTER TABLE rows ADD COLUMN copies_left INTEGER NOT NULL DEFAULT 0;
+    """,
 ]
 
 

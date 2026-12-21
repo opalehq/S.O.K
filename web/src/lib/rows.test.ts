@@ -118,6 +118,10 @@ describe("statusOf", () => {
     expect(statusOf(series({ status: "missing" }))).toBe("missing");
   });
 
+  it("makes a row left in the downloads a left row, before anything else", () => {
+    expect(statusOf(series({ copies_left: true, folder_pending: true }))).toBe("left");
+  });
+
   it("makes a video waiting for its track languages a row to pick", () => {
     expect(statusOf(series({ language_pending: true }))).toBe("ambiguous");
   });

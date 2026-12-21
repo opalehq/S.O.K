@@ -273,6 +273,8 @@ function counts(): Record<string, Counts> {
       ok: own.filter((row) => row.status === "ok").length,
       ambiguous: own.filter((row) => row.status === "ambiguous").length,
       missing: own.filter((row) => row.status === "missing").length,
+      // The demo has no copy of the library: nothing is left.
+      left: 0,
       total: own.length,
     };
   }

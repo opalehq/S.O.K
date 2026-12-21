@@ -38,6 +38,7 @@
   import {
     bigPosterUrl,
     changeRow,
+    discardRow,
     episodeCode,
     episodeTitle,
     seasonsOf,
@@ -63,7 +64,8 @@
     type TrackChoice,
   } from "../lib/rows";
   import { sheetStateText, sheetTable, tracksTable, type Sheet, type Tags } from "../lib/tags";
-  import { undo } from "../lib/history";
+  import { lastRename, loadHistory, undo, type Operation } from "../lib/history";
+  import LastRename from "../components/scene/LastRename.svelte";
   import { renames, startRename } from "../lib/renames.svelte";
   import { analysis, refreshSummary, startScan, type RowStatus } from "../lib/scan.svelte";
   import { loadSettings, settings } from "../lib/settings.svelte";
@@ -93,7 +95,14 @@
   let searchMessage = $state("");
   // The result of a rename closed by the user, and its undo.
   let dismissed = $state<number | null>(null);
+  // The rename seen running here, whose end the scene shows.
+  let watched = $state<number | null>(null);
+  // The last rename of the type, on the empty screen.
+  let last = $state<Operation | null>(null);
   let askUndo = $state(false);
+  // "Put this one in the trash" of a left row: asked once more, then sent.
+  let askDiscard = $state(false);
+  let discarding = $state(false);
   let undone = $state<number | null>(null);
 
   const mediaType = $derived(page.mediaType!);
@@ -109,6 +118,29 @@
       window.removeEventListener("keydown", leave);
       setLight(null);
     };
+  });
+
+  $effect(() => {
+    const current = renames.current;
+    if (current?.status === "running" && current.media_type === mediaType) {
+      untrack(() => (watched = current.id));
+    }
+  });
+
+  // The last rename of the type, for the empty screen: read again when it
+  // shows, after an analysis or a rename.
+  $effect(() => {
+    void analysis.changes;
+    void renames.current?.status;
+    const wanted = mediaType;
+    if (rows === null || rows.length || renaming) return;
+    untrack(() => {
+      loadHistory()
+        .then((operations) => {
+          if (wanted === mediaType) last = lastRename(operations, wanted);
+        })
+        .catch(() => {});
+    });
   });
 
   // Read again at each analysis, and when the media type changes.
@@ -172,8 +204,12 @@
   const selection = $derived(ready.filter((row) => chosen.includes(row.id)));
   const destinations = $derived(settings.data?.folders[mediaType] ?? []);
   const mode = $derived(settings.data?.settings.file_mode as string | undefined);
+  // The end of a rename shows only on the page that saw it run: after a
+  // reload, the rows (or the empty screen and its last rename) come first.
   const rename = $derived(
-    renames.current?.media_type === mediaType && renames.current.id !== dismissed
+    renames.current?.media_type === mediaType &&
+      renames.current.id !== dismissed &&
+      (renames.current.status === "running" || renames.current.id === watched)
       ? renames.current
       : null,
   );
@@ -268,6 +304,9 @@
       error = errorText(exc);
     }
   }
+
+  // The rows still to sort: those left in the downloads are not.
+  const active = $derived(rows?.filter((row) => statusOf(row) !== "left") ?? []);
 
   function units(list: Row[]): number {
     return episodic || music ? list.reduce((sum, row) => sum + row.files.length, 0) : list.length;
@@ -370,6 +409,10 @@
   }
 
   function openRow(row: Row) {
+    // A click on a row always opens its detail, even over the end of a
+    // rename: the result gives way (the History keeps it).
+    if (rename && rename.status !== "running") dismissed = rename.id;
+    askDiscard = false;
     if (row.id !== openId) {
       allEpisodes = false;
       folded = false;
@@ -778,6 +821,8 @@
         return [there + t("copies_row_unknown", "quality unknown"), ""];
       case "same":
         return [there + t("copies_row_same", "same quality"), ""];
+      case "identical":
+        return [there + t("copies_row_identical", "identical file"), ""];
       case "in":
         return [there, t("copies_row_in", "in {quality}", { quality: line.quality })];
       case "there_better":
@@ -904,7 +949,9 @@
     const copies = open?.copies;
     const verdict = copies?.files[0];
     if (!open || !copies || !verdict || open.files.length !== 1) return null;
-    const goes = copies.replace || copies.state === "better";
+    // The old one kept: nothing goes to the trash.
+    const kept = copies.answer === false;
+    const goes = copies.replace || (copies.state === "better" && !kept);
     if (goes) {
       const days = Number(settings.data?.settings.library_trash_days ?? 30);
       return {
@@ -918,21 +965,27 @@
         note: "",
       };
     }
-    const note =
-      copies.state === "unsure"
+    const note = kept
+      ? t("copies_note_kept", "You <b>keep the old one</b>. This file stays where it is.")
+      : copies.state === "unsure"
         ? t(
             "copies_note_unsure",
             "S.O.K cannot read the quality of the old file. <b>Your call.</b>",
           )
-        : verdict.reason === "same"
+        : verdict.reason === "identical"
           ? t(
-              "copies_note_same",
-              "Your library already has it, <b>in the same quality</b>. This file stays where it is.",
+              "copies_note_identical",
+              "Your library already has <b>this very file</b>. This one stays where it is.",
             )
-          : t(
-              "copies_note_better",
-              "Your library already has it, <b>better</b>. This file stays where it is.",
-            );
+          : verdict.reason === "same"
+            ? t(
+                "copies_note_same",
+                "Your library already has it, <b>in the same quality</b>. This file stays where it is.",
+              )
+            : t(
+                "copies_note_better",
+                "Your library already has it, <b>better</b>. This file stays where it is.",
+              );
     return { label: t("copies_already_here", "Already here"), path: verdict.old_path, note };
   });
 
@@ -1003,10 +1056,30 @@
   async function setReplace(value: boolean) {
     if (!open) return;
     error = "";
+    askDiscard = false;
     try {
       replace(await changeRow(open.id, { replace: value }));
     } catch (exc) {
       error = errorText(exc);
+    }
+  }
+
+  /** Send the files of the open left row to the trash of their source. */
+  async function discardOpen() {
+    if (!open || discarding) return;
+    const id = open.id;
+    error = "";
+    discarding = true;
+    try {
+      await discardRow(id);
+      askDiscard = false;
+      if (rows) rows = rows.filter((row) => row.id !== id);
+      openId = null;
+      await refreshSummary();
+    } catch (exc) {
+      error = errorText(exc);
+    } finally {
+      discarding = false;
     }
   }
 
@@ -1205,6 +1278,8 @@
     ["ok", t("web_ready_plural", "Ready")],
     ["ambiguous", t("web_to_pick", "To pick")],
     ["missing", t("web_not_found_plural", "Not found")],
+    // The rows left in the downloads, only when there are some.
+    ...(count("left") ? [["left", t("web_left_plural", "Left")] as [RowStatus, string]] : []),
   ]);
 </script>
 
@@ -1376,10 +1451,12 @@
   {/if}
 {/snippet}
 
-{#if rows !== null && !rows.length && !rename}
+{#if rows !== null && !rows.length && !renaming}
   <!-- Nothing to sort: the empty screen, centered. -->
-  <div class="flex h-full flex-col items-center justify-center px-[120px] pb-10 text-center">
-    <div class="relative mb-[18px] h-[190px] w-[270px]" aria-hidden="true">
+  <div
+    class="flex h-full flex-col items-center justify-center px-[120px] pb-10 text-center max-[699px]:px-5"
+  >
+    <div class="relative mb-[18px] h-[190px] w-[270px] shrink-0" aria-hidden="true">
       {#each [0, 1, 2] as i (i)}
         <div
           class="absolute top-3.5 h-[150px] w-[110px] rounded-xl bg-linear-135 from-key to-surface shadow-[inset_0_0_0_1px_var(--color-line),0_20px_40px_rgb(0_0_0/0.3)]"
@@ -1392,7 +1469,7 @@
     <h1 class="m-0 text-[52px] leading-[1.04] font-[650] tracking-[-0.04em]">
       {t(`web_title_no_${mediaType}`, "No movie to sort")}<span class="text-muted">.</span>
     </h1>
-    <p class="mt-3 max-w-[640px] text-[16px] leading-[1.45] text-muted">
+    <p class="mt-3 max-w-[640px] text-[16px] leading-[1.45] [overflow-wrap:anywhere] text-muted">
       {t(
         `web_empty_${mediaType}`,
         "The movies of {sources} show here after an analysis. S.O.K finds their title, year and poster, then puts each one in its place.",
@@ -1412,6 +1489,19 @@
         {t("web_how_it_works", "How it works")}
       </a>
     </div>
+    {#if last}
+      <!-- The last rename of the type, which can be undone. -->
+      <div class="mt-[30px] w-full max-w-[640px]">
+        <LastRename
+          operation={last}
+          history
+          onundone={() => {
+            last = null;
+            refreshSummary();
+          }}
+        />
+      </div>
+    {/if}
     {#if games}
       <p class="label mt-[34px]">
         {tn("web_n_consoles", CONSOLES.length, "{n} console recognized", "{n} consoles recognized")}
@@ -1438,8 +1528,8 @@
     <h1 class="m-0 text-[50px] leading-[1.04] font-[650] tracking-[-0.04em]">
       {#if renaming}
         {t("web_title_renaming", "Putting away")}<span class="text-muted">…</span>
-      {:else if rows?.length}
-        {tn(`web_title_${mediaType}`, units(rows), "{n} movie", "{n} movies")}
+      {:else if active.length}
+        {tn(`web_title_${mediaType}`, units(active), "{n} movie", "{n} movies")}
         <span class="text-muted">{t("web_title_to_sort", "to sort.")}</span>
       {:else}
         {t(`web_title_no_${mediaType}`, "No movie to sort")}<span class="text-muted">.</span>
@@ -1451,20 +1541,20 @@
           done: rename.progress.done,
           total: rename.progress.total,
         })}
-      {:else if rows?.length}
+      {:else if active.length}
         {#if episodic}
-          {tn("web_in_series", rows.length, "In {n} series.", "In {n} series.")}
+          {tn("web_in_series", active.length, "In {n} series.", "In {n} series.")}
         {:else if music}
           {tn(
             "web_in_albums",
-            rows.filter((row) => row.kind === "album").length,
+            active.filter((row) => row.kind === "album").length,
             "In {n} album.",
             "In {n} albums.",
           )}
-          {#if rows.some((row) => row.kind === "track")}
+          {#if active.some((row) => row.kind === "track")}
             {tn(
               "web_single_tracks",
-              rows.filter((row) => row.kind === "track").length,
+              active.filter((row) => row.kind === "track").length,
               "And {n} single track.",
               "And {n} single tracks.",
             )}
@@ -1946,9 +2036,6 @@
                   {t("web_see_history_short", "See the history")}
                 </a>
               {/if}
-              <button type="button" class="key key-sm" onclick={() => (dismissed = rename.id)}>
-                {t("web_close", "Close")}
-              </button>
             </div>
           {/if}
         </div>
@@ -2408,17 +2495,62 @@
             {/if}
           </div>
         {/if}
+        {#if askDiscard && open.copies_left}
+          <!-- The trash of the source: said once more before it goes. -->
+          <div class="mt-6 w-full text-center">
+            <p class="text-[14px] text-muted">
+              {t(
+                "copies_discard_ask",
+                "Put this file in the S.O.K trash? The History can bring it back.",
+              )}
+            </p>
+            {#if mode === "link" || mode === "copy"}
+              <p class="mt-1.5 text-[13px] text-caution">
+                {t("copies_discard_seeding", "Its torrent stops seeding.")}
+              </p>
+            {/if}
+            <div class="mt-3 flex justify-center gap-2.5">
+              <button
+                type="button"
+                class="key key-sm key-primary"
+                disabled={discarding}
+                onclick={discardOpen}
+              >
+                {t("copies_discard_yes", "Yes, to the trash")}
+              </button>
+              <button type="button" class="key key-sm" onclick={() => (askDiscard = false)}>
+                {t("web_keep", "Keep")}
+              </button>
+            </div>
+          </div>
+        {/if}
         <div class="mt-6 flex flex-wrap justify-center gap-2.5">
           {#if open.copies && open.status === "ok"}
             {@const copies = open.copies}
-            <!-- A copy the library has: Replace it, or keep it after all. -->
-            <button type="button" class="key key-sm" onclick={() => setReplace(!copies.replace)}>
-              {copies.replace
-                ? t("copies_keep_old", "Keep the old one")
-                : copies.state === "better" || copies.state === "unsure"
-                  ? t("copies_replace", "Replace")
-                  : t("copies_replace_anyway", "Replace anyway")}
-            </button>
+            {#if copies.replace}
+              <!-- Replace chosen: keep the old one after all. -->
+              <button type="button" class="key key-sm" onclick={() => setReplace(false)}>
+                {t("copies_keep_old", "Keep the old one")}
+              </button>
+            {:else if open.copies_left}
+              <!-- Left: replace anyway, or put this copy in the trash. -->
+              <button type="button" class="key key-sm" onclick={() => setReplace(true)}>
+                {t("copies_replace_anyway", "Replace anyway")}
+              </button>
+              {#if !askDiscard}
+                <button type="button" class="key key-sm" onclick={() => (askDiscard = true)}>
+                  {t("copies_discard", "Put this one in the trash")}
+                </button>
+              {/if}
+            {:else}
+              <!-- A better or unsure copy waits: replace, or keep the old one. -->
+              <button type="button" class="key key-sm key-primary" onclick={() => setReplace(true)}>
+                {t("copies_replace", "Replace")}
+              </button>
+              <button type="button" class="key key-sm" onclick={() => setReplace(false)}>
+                {t("copies_keep_old", "Keep the old one")}
+              </button>
+            {/if}
           {/if}
           <button type="button" class="key key-sm" onclick={() => openPicker(open)}>
             {t("web_not_it", "That's not it")}

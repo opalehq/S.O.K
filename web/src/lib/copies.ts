@@ -125,6 +125,8 @@ export function winner(verdict: Verdict, criterion: Criterion): "new" | "old" | 
 export function copiesStatus(row: Row): "replace" | "pick" | "left" | null {
   const copies = row.copies;
   if (!copies || copies.replace) return null;
+  // The old copy kept: the row is left, whatever its verdict.
+  if (copies.answer === false) return "left";
   if (copies.state === "better") return "replace";
   if (copies.state === "unsure") return "pick";
   if (copies.state === "left") return "left";
@@ -137,6 +139,7 @@ export type CopiesLine =
   | { kind: "better"; change: string }
   | { kind: "unknown" }
   | { kind: "same" }
+  | { kind: "identical" }
   | { kind: "in"; quality: string }
   | { kind: "there_better" }
   | { kind: "pack" };
@@ -157,6 +160,7 @@ export function copiesLine(row: Row): CopiesLine | null {
   if (!verdict) return null;
   if (verdict.verdict === "better") return { kind: "better", change: changeText(verdict) };
   if (verdict.verdict === "unsure") return { kind: "unknown" };
+  if (verdict.reason === "identical") return { kind: "identical" };
   if (verdict.reason === "same") return { kind: "same" };
   if (verdict.reason === "format") return { kind: "in", quality: trackFormat(verdict.old) };
   const old = qualityParts(verdict.old).resolution;

@@ -65,6 +65,15 @@ def test_the_page_lists_the_operations_newest_first(qtbot, rename_history):
     assert page._current == "b"
 
 
+def test_the_lead_agrees_with_one_file(qtbot, rename_history):
+    rename_history.add(operation("a", undone=(False,)))
+
+    page = HistoryPage()
+    qtbot.addWidget(page)
+
+    assert ", 1 file." in page._lead.text()
+
+
 def test_opening_the_history_shows_no_stray_window(qtbot, rename_history):
     # A key shown before it was in its line flashed as a window of its own
     # on Windows and Linux, at start and on each visit.

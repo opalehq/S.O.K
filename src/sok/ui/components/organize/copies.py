@@ -73,7 +73,7 @@ def state(entry: "Entry") -> str:
 
 def waits(entry: "Entry") -> bool:
     """Whether the item waits for the user: a better or unsure copy."""
-    return rules.waits(entry.files, entry.copies, entry.replace)
+    return not entry.kept and rules.waits(entry.files, entry.copies, entry.replace)
 
 
 def files_to_sort(entry: "Entry") -> List[Path]:
@@ -214,6 +214,8 @@ def row_line(entry: "Entry") -> Tuple[str, str]:
     there = tr("copies_row_there", "Already in your library") + " · "
     if verdict.verdict == UNSURE:
         return there + tr("copies_row_unknown", "quality unknown"), ""
+    if verdict.reason == "identical":
+        return there + tr("copies_row_identical", "identical file"), ""
     if verdict.reason == "same":
         return there + tr("copies_row_same", "same quality"), ""
     if verdict.reason == "format":
@@ -230,6 +232,8 @@ def status_word(entry: "Entry") -> Tuple[str, str]:
     none."""
     if entry.replace:
         return "", ""
+    if entry.kept:
+        return tr("copies_status_left", "left"), "ink-faint"
     now = state(entry)
     if now == BETTER:
         return tr("copies_status_replace", "to replace"), "accent-text"

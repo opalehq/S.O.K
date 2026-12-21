@@ -21,8 +21,10 @@ folder, the same episode in its season folder. It then compares the two
 3. the codec (H.264 < H.265 < AV1);
 4. the source (DVD < HDTV < WEB < WEB-DL < BluRay < Remux).
 
-The size is shown, never compared. A criterion unknown on one side is left
-out; a tie with such a gap, or an unknown resolution, is UNSURE: the user
+The size is shown, never compared alone. Two files of the same size whose
+bytes match at the start, the middle and the end are the same file
+(IDENTICAL): the new one is NOT_BETTER, whatever their names say. A
+criterion unknown on one side is left out; a tie with such a gap, or an unknown resolution, is UNSURE: the user
 picks. The quality of the old copy is read from its name, then from its
 original name in the History (S.O.K renamed it "Dune (2021).mkv"), then
 from the file itself through MKVToolNix (resolution and codec only).
@@ -75,6 +77,7 @@ __all__ = [
     "BETTER",
     "NOT_BETTER",
     "UNSURE",
+    "IDENTICAL",
     "FROM_NAME",
     "FROM_HISTORY",
     "FROM_FILE",
@@ -87,7 +90,9 @@ __all__ = [
     "read_quality",
     "compare",
     "judge",
+    "same_content",
     "retire",
+    "discard",
 ]
 
 # The verdict of a new copy against the old one.
@@ -107,12 +112,18 @@ CODEC = "codec"
 SOURCE = "source"
 FORMAT = "format"
 SAME = "same"
+# The same file: same size, same bytes where they are compared.
+IDENTICAL = "identical"
 UNKNOWN_RESOLUTION = "unknown_resolution"
 MISSING_INFO = "missing_info"
 # A lossless track that would be better: suspect (made from a lossy file,
 # sok.library.flac_check), or its sound not read yet.
 SUSPECT = "suspect"
 CHECKING = "checking"
+
+# The pieces of two files of the same size compared to call them identical:
+# one at the start, one in the middle, one at the end.
+SAMPLE_BYTES = 1024 * 1024
 
 # Moves of the History followed back to find a name that tells the quality.
 MAX_RENAMES = 5
@@ -373,6 +384,27 @@ def _size(path: Path) -> Optional[int]:
         return None
 
 
+def same_content(first: Path, second: Path, size: int) -> bool:
+    """Whether two files of this size hold the same bytes at the start, the
+    middle and the end (the whole file when it is small); False when one
+    cannot be read."""
+    if size <= 0:
+        return False
+    starts = sorted(
+        {0, max(0, size // 2 - SAMPLE_BYTES // 2), max(0, size - SAMPLE_BYTES)}
+    )
+    try:
+        with open(first, "rb") as one, open(second, "rb") as other:
+            for start in starts:
+                one.seek(start)
+                other.seek(start)
+                if one.read(SAMPLE_BYTES) != other.read(SAMPLE_BYTES):
+                    return False
+    except OSError:
+        return False
+    return True
+
+
 def judge(
     new_file: Path,
     old_file: Path,
@@ -380,18 +412,28 @@ def judge(
     read_file: bool = True,
 ) -> Verdict:
     """The verdict of a new copy (still under its release name) against the
-    copy the library has; read_file=False reads no file (names only)."""
+    copy the library has; read_file=False reads no media information (names
+    only). Two files of the same size are always compared byte by byte at a
+    few places (same_content): an identical copy is NOT_BETTER."""
     new = read_quality(new_file, None, read_file)
     old = read_quality(old_file, history, read_file)
-    verdict, reason = compare(new, old)
+    new_size, old_size = _size(new_file), _size(old_file)
+    if (
+        new_size is not None
+        and new_size == old_size
+        and same_content(new_file, old_file, new_size)
+    ):
+        verdict, reason = NOT_BETTER, IDENTICAL
+    else:
+        verdict, reason = compare(new, old)
     return Verdict(
         verdict,
         reason,
         new,
         old,
         str(old_file),
-        new_size=_size(new_file),
-        old_size=_size(old_file),
+        new_size=new_size,
+        old_size=old_size,
     )
 
 
@@ -573,6 +615,26 @@ def _move(source: Path, target: Path, journal: Journal, follows=None) -> None:
     journal.created_folders([str(new) for new in created])
     os.rename(source, target)
     journal.moved(str(source), str(target), None, follows=follows and str(follows))
+
+
+def discard(
+    file: Path, roots: Sequence[Path], journal: Journal, day: Optional[date] = None
+) -> Path:
+    """Send a new copy the user does not keep to the S.O.K trash of the
+    folder that holds it (a source: <source>/.sok-trash/<date>/<its path>),
+    with its side files. The analyses skip the hidden trash; undoing the
+    operation puts them back.
+
+    Returns:
+        Where the file went.
+    """
+    sides = _side_files(file)
+    target = trash_path(file, roots, day)
+    _move(file, target, journal)
+    for side in sides:
+        ending = side.name[len(file.stem) :]
+        _move(side, _free(target.with_name(target.stem + ending)), journal, target)
+    return target
 
 
 def retire(

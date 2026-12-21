@@ -982,8 +982,8 @@ class HistoryPage(QWidget):
                 trn(
                     "history_lead",
                     len(operations),
-                    "{n} rename since {date}, {files} files. Each one can be undone, file by file.",
-                    "{n} renames since {date}, {files} files. Each one can be undone, file by file.",
+                    "{n} rename since {date}, {files}. Each one can be undone, file by file.",
+                    "{n} renames since {date}, {files}. Each one can be undone, file by file.",
                 )
                 .replace(
                     "{date}",
@@ -991,7 +991,10 @@ class HistoryPage(QWidget):
                         QDate(since.year, since.month, since.day), "d MMMM yyyy"
                     ),
                 )
-                .replace("{files}", str(files))
+                .replace(
+                    "{files}",
+                    trn("history_lead_files", files, "{n} file", "{n} files"),
+                )
             )
         else:
             self._lead.setText(tr("history_empty", "No renames yet."))

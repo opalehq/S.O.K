@@ -124,6 +124,7 @@ class MusicPage(BatchPage):
             self.compares_copies = wanted
             for entry in self._list.entries():
                 entry.copies, entry.copies_for, entry.replace = None, (), False
+                entry.kept = False
             if self._phase != "running":
                 self._refresh_previews_and_action()
         elif self._phase != "running":

@@ -786,13 +786,16 @@ class Searcher:
             waiting: Dict[str, List[Any]] = {}
             for row in rows:
                 waits = copies.pending(row, auto)
-                if waits and not row["copies_pending"]:
+                left = copies.left(row, auto)
+                # Only a copy that waits for an answer is news: a left row
+                # (already there as good, or the old copy kept) asks nothing.
+                if waits and not left and not row["copies_pending"]:
                     waiting.setdefault(row["media_type"], []).append(row)
                 freed = release and bool(row["copies_pending"]) and not waits
                 conn.execute(
-                    "UPDATE rows SET copies_pending = ?,"
+                    "UPDATE rows SET copies_pending = ?, copies_left = ?,"
                     " released = MAX(released, ?) WHERE id = ?",
-                    (int(waits), int(freed), row["id"]),
+                    (int(waits), int(left), int(freed), row["id"]),
                 )
         if self.on_better is not None:
             for media_type, found in waiting.items():
@@ -1054,6 +1057,9 @@ class Searcher:
             if row["media_type"] in self.copy_types()
             else None,
             "copies_pending": bool(row["copies_pending"]),
+            # Left in the downloads (copies.left): never sorted, and no
+            # longer "to pick"; "Replace anyway" still takes it.
+            "copies_left": bool(row["copies_left"]),
             # The fake FLAC check of the lossless tracks of a music row
             # (flac_check.summary): None without any, or with the setting off.
             "flac": self._flac_summary(row, files),

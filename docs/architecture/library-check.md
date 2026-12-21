@@ -299,8 +299,9 @@ links: a file of the library that is also the file of a torrent stays the
 torrent's, and a linked copy in the trash frees no space until it is
 emptied.
 
-**The trash.** `.sok-trash/<date>/` in the destination folder of the file,
-on the same disk: going there is a rename, and the file keeps its place
+**The trash.** `.sok-trash/<date>/` in the destination folder of the file
+(or, for a new copy the user sent there, in its source folder), on the same
+disk: going there is a rename, and the file keeps its place
 inside it (`.sok-trash/2026-12-02/Old/heat.1995.mkv`). The check leaves it
 out (hidden folder). `purge_trash()` deletes the days older than the retention
 period of the settings (`library_trash_days`, 30 days by default); the
@@ -356,7 +357,15 @@ A name that gives the resolution is SDR unless it says HDR or DV.
 unknown on one side is left out, but a tie with such a gap is `unsure`
 (`missing_info`), and so is an unknown resolution on either side
 (`unknown_resolution`): the user picks. `judge(new_file, old_file, history)`
-reads both and adds their sizes, for the screens.
+reads both and adds their sizes, for the screens. Two files of the same size
+whose bytes match at the start, the middle and the end (1 MB each,
+`same_content()`, the whole file when smaller) are the same file:
+`not_better` with the reason `identical`, before any quality is compared.
+
+`discard(file, roots, journal)` sends a new copy the user does not keep to
+the trash of the source folder that holds it (`<source>/.sok-trash/<date>/`,
+same disk), with its side files; S.O.K Server uses it for a left row (see
+[A copy the library has](/server/overview/#a-copy-the-library-has)).
 
 `retire(old, new_target, roots, journal, new_languages)` makes room for the
 new copy, inside the journal of the rename, before the new copy is put in
