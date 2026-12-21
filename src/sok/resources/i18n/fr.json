@@ -1497,6 +1497,7 @@
     "web_seedbox_no_room": "Pas assez de place.",
     "web_seedbox_no_room_detail": "{name} demande {left} ; il reste {free} en gardant la marge. Il arrivera quand la place sera faite.",
     "web_seedbox_still_there": "encore en téléchargement là-bas",
+    "web_seedbox_checking": "en vérification",
     "web_seedbox_pass_now": "Regarder maintenant",
     "web_seedbox_first_pass": "Le premier passage arrive dans un instant.",
     "web_seedbox_try": "Remplis les champs, puis Tester la connexion.",

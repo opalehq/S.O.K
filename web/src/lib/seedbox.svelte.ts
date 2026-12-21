@@ -42,7 +42,11 @@ export interface SeedboxPass {
   error: string | null;
   detail: string;
   fetched: string[];
+  /** Files of the items that wait: still moving there, or new. */
   waiting: string[];
+  /** Those of waiting whose item only has new files: the next pass checks
+   * their size, nothing shows they still move. */
+  checking: string[];
   no_room: { path: string; left: number; free: number }[];
   remote_count: number;
   to_fetch: number;
@@ -55,6 +59,8 @@ export interface SeedboxStatus {
   protocol: SeedboxProtocol;
   running: boolean;
   transfer: SeedboxTransfer | null;
+  /** The top folder of the item being fetched, between its files too. */
+  fetching: string | null;
   last: SeedboxPass | null;
   next: string | null;
   today: { files: number; bytes: number };

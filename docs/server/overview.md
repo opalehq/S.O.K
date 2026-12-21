@@ -464,7 +464,8 @@ interface at each change and sends the `/api` requests to the server.
   (`components/scene/SeedboxStatus.svelte`, only when it is on): the transfer
   with its bar, speed, time left and a resume after a cut, the last problem
   (with **Trust the new key** after `host_key_changed`), the items waiting for
-  room, those still downloading there, the files fetched today, the next pass
+  room, those still downloading there or being checked (only new files),
+  the files fetched today, the next pass
   and **Look now**. A long release name is cut ("…"): its column never grows
   past the scene, so the percentage and the totals stay in view. The arrival
   is marked "· Seedbox" among the sources.
@@ -887,7 +888,9 @@ season folders the series already has (`Season 05` next to `Season 01`).
 `GET /api/events` is a stream of
 [server-sent events](https://developer.mozilla.org/docs/Web/API/Server-sent_events)
 (`EventSource` in the browser, with the session cookie). It starts with a
-`scan` event holding the summary, then sends each event of the `EventBus` as
+`scan` event holding the summary and a `seedbox` event with its status, so a
+page that reconnects after a cut (a tab put to sleep) is up to date again,
+then sends each event of the `EventBus` as
 it happens, and a comment every 15 seconds so that proxies keep it open. Every
 change of an analysis publishes a `scan` event with the new summary, every
 change of a rename a `rename` event with `GET /api/renames/current`, and every
@@ -1307,13 +1310,15 @@ disks read it like the others, and the summary of an analysis marks it
   never taken.
 - Files arrive by item: a file at the top of the remote folder, or a top
   folder (an album, a season) with all its files. An item waits while one of
-  its files is not stable. Its files are fetched into the hidden folder
-  `.sok-incoming` of the arrival (`STAGING`), each as `<name>.part` then under
-  its name; once all are there, they move into the arrival under the same
-  subfolders. The analysis and the automatic sorting skip hidden folders, so
-  they never see half an album. After a cut, the next pass appends to the
-  `.part` from its size (`REST` in FTP, `seek` in SFTP). A name already taken
-  in the arrival gets ` (2)`.
+  its files is not stable. An item whose files are only new is in `checking`
+  too: nothing shows yet that it still moves, the screens say it is being
+  checked rather than still downloading. Its files are fetched into the hidden
+  folder `.sok-incoming` of the arrival (`STAGING`), each as `<name>.part`
+  then under its name; once all are there, they move into the arrival under
+  the same subfolders. The analysis and the automatic sorting skip hidden
+  folders, so they never see half an album. After a cut, the next pass appends
+  to the `.part` from its size (`REST` in FTP, `seek` in SFTP). A name already
+  taken in the arrival gets ` (2)`.
 - Before each file, the room left on the disk of the arrival, less
   `free_space_margin_gb`, must hold what is left to fetch; else the item waits,
   its finished files staying in `.sok-incoming`, and the pass reports the file
@@ -1346,9 +1351,11 @@ runs a pass, never holding the slot of the analyses and renames. What it
 fetches waits in the arrival until the automatic sorting finds it, or the next
 analysis by hand. Its `status()` (`GET /api/seedbox` and the events `seedbox`,
 once a second during a transfer) gives the transfer running with its speed,
-the last pass (`fetched`, `waiting`, `no_room`, `error`, what is left to
-fetch), the next pass and the files fetched today. The host key kept in
-`options` is JSON, like every value there: `Settings.values()` reads them all.
+`fetching` (the top folder of the item being fetched, also between two of its
+files, when no transfer runs), the last pass (`fetched`, `waiting`,
+`checking`, `no_room`, `error`, what is left to fetch), the next pass and the
+files fetched today. The host key kept in `options` is JSON, like every value
+there: `Settings.values()` reads them all.
 
 `tests/server/test_seedbox.py` runs real small servers on `127.0.0.1`: an
 asyncssh SFTP server with a password and an ed25519 key, and pyftpdlib for FTP

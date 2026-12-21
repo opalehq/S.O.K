@@ -267,6 +267,8 @@ def test_a_finished_file_is_fetched_on_the_second_pass(
 
     assert first.error is None, first.detail
     assert first.fetched == [] and sorted(first.waiting) == EXPECTED
+    # Seen for the first time: checked, not shown as still moving.
+    assert sorted(first.checking) == EXPECTED
     assert first.remote_count == 3
     assert second.error is None, second.detail
     assert sorted(second.fetched) == EXPECTED
@@ -289,6 +291,7 @@ def test_a_file_still_growing_waits(sftp_server, tmp_path, remote, db):
     report = asyncio.run(fetcher.run_pass())
 
     assert "Dune.2021.mkv" in report.waiting
+    assert "Dune.2021.mkv" not in report.checking
     assert "Dune.2021.mkv" not in report.fetched
     assert not (tmp_path / "arrival" / "Dune.2021.mkv").exists()
 
@@ -437,6 +440,8 @@ def test_an_album_arrives_whole(sftp_server, tmp_path, remote, db):
     # A new track moves: the whole album waits, the movie comes.
     assert report.fetched == ["Dune.2021.mkv"]
     assert "Radiohead - In Rainbows/01 - 15 Step.flac" in report.waiting
+    # Its only change is a new track: checked, nothing shows it still moves.
+    assert "Radiohead - In Rainbows/01 - 15 Step.flac" in report.checking
     assert not (tmp_path / "arrival" / "Radiohead - In Rainbows").exists()
 
     report = asyncio.run(fetcher.run_pass())
@@ -444,6 +449,23 @@ def test_an_album_arrives_whole(sftp_server, tmp_path, remote, db):
     assert len(report.fetched) == 3
     assert len(list((tmp_path / "arrival" / "Radiohead - In Rainbows").iterdir())) == 3
     assert not (tmp_path / "arrival" / sb.STAGING).exists()
+
+
+def test_the_item_being_fetched_is_known_between_its_files(sftp_server, tmp_path, db):
+    fetcher = _fetcher(db, _box(tmp_path, "sftp", sftp_server["port"]))
+    asyncio.run(fetcher.run_pass())
+    between = []
+
+    def on_progress(transfer):
+        if transfer is None:  # a file of the item is done, the next not started
+            between.append(fetcher.item)
+
+    asyncio.run(fetcher.run_pass(on_progress))
+
+    # The screens never show the album as still on the seedbox in between.
+    assert between.count("Radiohead - In Rainbows") == 2
+    assert "Dune.2021.mkv" in between
+    assert fetcher.item is None
 
 
 def test_an_album_without_room_stays_staged(sftp_server, tmp_path, db, monkeypatch):
@@ -585,11 +607,33 @@ def test_a_pass_by_hand_fetches(api, sftp_server, tmp_path):
 
     assert first["last"]["error"] is None
     assert sorted(first["last"]["waiting"]) == EXPECTED
+    assert sorted(first["last"]["checking"]) == EXPECTED
+    assert first["fetching"] is None
     assert sorted(second["last"]["fetched"]) == EXPECTED
     assert second["last"]["to_fetch"] == 0 and second["last"]["to_fetch_bytes"] == 0
     assert second["today"] == {"files": 3, "bytes": 390_000}
     assert second["next"] is not None and not second["running"]
     assert _arrived(tmp_path) == EXPECTED
+
+
+def test_the_events_give_the_seedbox_on_connect(api, sftp_server, tmp_path):
+    import json
+
+    api.patch("/api/seedbox", json={"fields": _fields(tmp_path, sftp_server["port"])})
+    _pass(api)
+
+    # A page that reconnects after a cut (a tab put to sleep) is up to date.
+    with api.stream("GET", "/api/events") as stream:
+        lines = stream.iter_lines()
+        events = []
+        for line in lines:
+            if line.startswith("data: "):
+                events.append(json.loads(line.removeprefix("data: ")))
+            if len(events) == 2:
+                break
+
+    assert [event["type"] for event in events] == ["scan", "seedbox"]
+    assert sorted(events[1]["last"]["waiting"]) == EXPECTED
 
 
 def test_a_pass_needs_the_seedbox_on(api):
