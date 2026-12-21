@@ -8,8 +8,8 @@
 # See LICENSE for license information
 #
 # ===----------------------------------------------------------------------=== #
-"""The seedbox: /api/seedbox, /api/seedbox/test, /api/seedbox/pass and
-/api/seedbox/trust-key.
+"""The seedbox: /api/seedbox, /api/seedbox/items, /api/seedbox/choice,
+/api/seedbox/test, /api/seedbox/pass and /api/seedbox/trust-key.
 
 GET gives its settings (no password, no key: only whether they are set) and
 its status, which the events "seedbox" also carry. PATCH changes the
@@ -19,7 +19,7 @@ invalid_value, invalid_key or invalid_folder.
 
 import json
 import shutil
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
@@ -33,6 +33,11 @@ router = APIRouter(prefix="/api/seedbox", dependencies=[Depends(require_login)])
 
 class SeedboxChange(BaseModel):
     fields: Dict[str, Any]
+
+
+class SeedboxChoice(BaseModel):
+    fetch: List[str] = []
+    leave: List[str] = []
 
 
 def _settings(request: Request) -> Settings:
@@ -122,6 +127,26 @@ async def test_seedbox(change: SeedboxChange, request: Request) -> dict:
         "to_fetch_bytes": sum(f.size for f in to_fetch),
         "free": free,
     }
+
+
+@router.get("/items")
+def read_items(request: Request) -> dict:
+    """What can be chosen, the most recent first: all that is there while the
+    first question waits, then what was left."""
+    return {"items": request.app.state.seedbox.items()}
+
+
+@router.post("/choice")
+async def choose_items(choice: SeedboxChoice, request: Request) -> dict:
+    """Say which items to fetch and which to leave on the seedbox, by name,
+    then pass. An item in neither list is fetched like what arrives later.
+
+    Async on purpose: it runs on the loop, never in the middle of the listing
+    of a pass.
+    """
+    if not request.app.state.seedbox.choose(choice.fetch, choice.leave):
+        raise HTTPException(status.HTTP_409_CONFLICT, {"code": "seedbox_off"})
+    return _read(request)
 
 
 @router.post("/pass", status_code=status.HTTP_202_ACCEPTED)

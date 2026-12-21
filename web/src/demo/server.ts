@@ -12,7 +12,12 @@ import type { Cell, Sheet, TagRow, Tags } from "../lib/tags";
 import type { Counts, Scan, Source, Summary, ToCheck } from "../lib/scan.svelte";
 import type { SettingsChange, SettingsData } from "../lib/settings.svelte";
 import type { WatchStatus } from "../lib/watch.svelte";
-import type { SeedboxFields, SeedboxSettings, SeedboxStatus } from "../lib/seedbox.svelte";
+import type {
+  SeedboxFields,
+  SeedboxItem,
+  SeedboxSettings,
+  SeedboxStatus,
+} from "../lib/seedbox.svelte";
 import data from "./data.json";
 import { createLibrary, LIBRARY_SETTINGS } from "./library";
 import VERSION_FILE from "../../../src/sok/__version__.py?raw";
@@ -96,6 +101,20 @@ settings.about = {
 };
 
 // The seedbox of the demo: off, as on a new server; Test always connects.
+// Turned on, it asks what to fetch of these, then keeps what is left.
+let seedboxItems: SeedboxItem[] = [
+  { name: "Night.Harbor.2024.MULTi.2160p.WEB.H265-DEMO", files: 2, size: 18.4e9 },
+  { name: "The.Long.Orbit.S02.MULTi.1080p.WEB.H264-DEMO", files: 10, size: 24.8e9 },
+  { name: "Aurora Lane - Paper Boats (2019) [FLAC]", files: 12, size: 412e6 },
+  { name: "Salt.and.Cedar.2023.FRENCH.1080p.BluRay.x264-DEMO", files: 2, size: 11.9e9 },
+  { name: "The.Long.Orbit.S01.MULTi.1080p.WEB.H264-DEMO", files: 10, size: 23.1e9 },
+  { name: "The Glass Archive - Complete [EPUB]", files: 6, size: 38e6 },
+  { name: "Low.Tide.2022.VOSTFR.1080p.WEB.H264-DEMO", files: 1, size: 7.6e9 },
+  { name: "Clockwork.Meadow.2160p.UHD.BluRay.x265-DEMO", files: 2, size: 62.7e9 },
+  { name: "North.of.Winter.2021.MULTi.1080p.WEB.H264-DEMO", files: 1, size: 5.2e9 },
+];
+let seedboxAsks = true;
+
 const seedboxSettings: SeedboxSettings = {
   enabled: false,
   protocol: "sftp",
@@ -120,6 +139,16 @@ function seedboxStatus(): SeedboxStatus {
     running: false,
     transfer: null,
     fetching: null,
+    to_choose:
+      seedboxSettings.enabled && seedboxItems.length
+        ? {
+            asking: seedboxAsks,
+            items: seedboxItems.length,
+            files: seedboxItems.reduce((sum, item) => sum + item.files, 0),
+            size: seedboxItems.reduce((sum, item) => sum + item.size, 0),
+            free: 412e9,
+          }
+        : null,
     last: null,
     next: null,
     today: { files: 0, bytes: 0 },
@@ -855,6 +884,14 @@ async function answer(method: string, path: string, query: URLSearchParams, body
         to_fetch_bytes: 18.4e9,
         free: 412e9,
       };
+    case "GET /api/seedbox/items":
+      return { items: clone(seedboxItems) };
+    case "POST /api/seedbox/choice": {
+      const { fetch } = body as { fetch: string[] };
+      seedboxItems = seedboxItems.filter((item) => !fetch.includes(item.name));
+      seedboxAsks = false;
+      return { settings: clone(seedboxSettings), status: seedboxStatus() };
+    }
     case "POST /api/seedbox/pass":
       throw new ApiError(409, { code: "seedbox_off" });
   }

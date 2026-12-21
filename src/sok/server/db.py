@@ -177,6 +177,21 @@ MIGRATIONS: List[str] = [
     """
     ALTER TABLE seedbox_files ADD COLUMN gone TEXT;
     """,
+    # A seedbox already in service is not asked what to fetch first.
+    """
+    INSERT OR IGNORE INTO options (key, value)
+    SELECT 'seedbox_place:main', json_object(
+        'host', coalesce(json_extract(value, '$.host'), ''),
+        'folder', coalesce(
+            nullif(rtrim(json_extract(value, '$.remote_folder'), '/'), ''), '/'
+        ),
+        'answered', json('true')
+    )
+    FROM options
+    WHERE key = 'seedbox' AND (
+        json_extract(value, '$.enabled') OR EXISTS (SELECT 1 FROM seedbox_files)
+    );
+    """,
 ]
 
 

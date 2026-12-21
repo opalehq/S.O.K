@@ -9,6 +9,7 @@
   import Facts, { type Fact } from "../components/scene/Facts.svelte";
   import Fan from "../components/scene/Fan.svelte";
   import LastRename from "../components/scene/LastRename.svelte";
+  import SeedboxAsk from "../components/scene/SeedboxAsk.svelte";
   import SeedboxStatus from "../components/scene/SeedboxStatus.svelte";
   import { posterColor } from "../lib/color";
   import { loadDisks, sizeText, type Disks } from "../lib/disks";
@@ -372,6 +373,8 @@
       {/each}
     </div>
   {/if}
+
+  <SeedboxAsk />
 
   {#if waiting.length}
     <div class="-mx-2.5 mt-[26px] grid gap-0.5">

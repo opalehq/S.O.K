@@ -5,7 +5,10 @@
   import Switch from "./Switch.svelte";
   import { errorText } from "../../lib/errors";
   import { t } from "../../lib/i18n.svelte";
+  import { screen } from "../../lib/screen.svelte";
   import {
+    choice,
+    passNow,
     portOf,
     saveSeedbox,
     seedbox,
@@ -35,6 +38,8 @@
   let busy = $state(false);
   let error = $state("");
   let done = $state(false);
+  // The answer of Test took the scene: the first choice needs its key again.
+  let tested = $state(false);
 
   const value = <K extends keyof SeedboxFields>(key: K): SeedboxFields[K] =>
     key in typed ? typed[key] : (saved?.[key as keyof typeof saved] as SeedboxFields[K]);
@@ -42,6 +47,9 @@
   const protocol = $derived((value("protocol") ?? "sftp") as SeedboxProtocol);
   const auth = $derived(protocol === "sftp" ? (value("auth") ?? "password") : "password");
   const changed = $derived(Object.keys(typed).length > 0);
+  // The choice of what to fetch: the scene shows the first one by itself,
+  // but it is over the list, closed, under 1000px.
+  const waits = $derived(saved?.enabled ? (seedbox.status?.to_choose ?? null) : null);
   const shown = $derived(open || Boolean(saved?.enabled));
 
   function set<K extends keyof SeedboxFields>(key: K, input: SeedboxFields[K]) {
@@ -67,7 +75,11 @@
     busy = true;
     error = "";
     try {
+      const place = ["host", "remote_folder"].some((key) => key in typed);
+      const starts = Boolean(extra.enabled) && !saved?.enabled;
       await saveSeedbox({ ...fields(), ...extra });
+      // Another place: look at once, it may have files to choose from.
+      if ((place || starts) && seedbox.settings?.enabled) passNow().catch(() => {});
       typed = {};
       done = true;
     } catch (exc) {
@@ -79,11 +91,14 @@
 
   async function test() {
     error = "";
+    choice.open = false;
+    tested = true;
     ontest("testing");
     try {
       ontest(await testSeedbox(fields()));
     } catch (exc) {
       ontest(null);
+      tested = false;
       error = errorText(exc);
     }
   }
@@ -308,6 +323,19 @@
       {/if}
       {#if error}
         <span class="ml-1.5 text-[13px] text-caution" role="alert">{error}</span>
+      {/if}
+      {#if waits && (!waits.asking || screen.narrow || tested)}
+        <button
+          type="button"
+          class="key key-sm ml-auto max-[699px]:ml-0"
+          aria-pressed={choice.open}
+          onclick={() => (choice.open = !choice.open)}
+        >
+          {waits.asking
+            ? t("web_seedbox_choose", "Choose")
+            : t("web_seedbox_choose_left", "Choose among the rest")}
+          <span class="legend">{waits.items}</span>
+        </button>
       {/if}
     </div>
   </OpenBox>

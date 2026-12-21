@@ -18,6 +18,10 @@ whose date alone changed, or that moved to another folder there, is still the
 same file: it is not fetched again. One gone from the list is remembered for
 REMEMBER_DAYS, for a disk of the seedbox that comes back or a slow move.
 
+The first time a place (host and folder) is listed, if it has files, nothing
+is fetched: the user is asked what to fetch of what is there (Place, choose()).
+What they leave stays LEFT; what arrives later is always fetched.
+
 Files arrive by item: a file at the top of the remote folder, or a top
 folder (an album, a season) with all its files. An item waits while one of
 its files still moves on the seedbox. Its files are downloaded into the
@@ -47,7 +51,7 @@ import posixpath
 import shutil
 import ssl
 import time
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, List, Optional, Protocol, Tuple, cast
@@ -74,6 +78,11 @@ TIMEOUT = 30
 
 # Days a fetched file gone from the seedbox is remembered.
 REMEMBER_DAYS = 30
+
+# The states of a file (seedbox_files.fetched). A file just left is LEAVING
+# until the next pass: one that changed meanwhile was still downloading there,
+# so it is to fetch like what arrives later.
+TO_FETCH, FETCHED, LEFT, LEAVING = 0, 1, 2, 3
 
 # Files a client leaves while it downloads, on the seedbox itself: never
 # taken.
@@ -158,7 +167,8 @@ def seen_files(db: Database, seedbox: str) -> Dict[str, Tuple[int, int, int]]:
 def already_fetched(
     files: List[RemoteFile], seen: Dict[str, Tuple[int, int, int]]
 ) -> Dict[str, str]:
-    """The files listed that were fetched before, whatever their date.
+    """The files listed that were fetched before, or left there by the user,
+    whatever their date.
 
     A file fetched whose path is gone from the list moved: the file of the
     same name and size found elsewhere is that one, once. While the first is
@@ -186,6 +196,119 @@ def already_fetched(
         if paths:
             found[file.path] = paths.pop()
     return found
+
+
+def settle_leaving(
+    files: List[RemoteFile], seen: Dict[str, Tuple[int, int, int]]
+) -> Dict[str, Tuple[int, int, int]]:
+    """`seen` with each LEAVING file LEFT, or to fetch if it still moved."""
+    now = {file.path: (file.size, file.mtime) for file in files}
+    settled = dict(seen)
+    for path, (size, mtime, state) in seen.items():
+        if state == LEAVING:
+            same = now.get(path, (size, mtime)) == (size, mtime)
+            settled[path] = (size, mtime, LEFT if same else TO_FETCH)
+    return settled
+
+
+@dataclass
+class Place:
+    """The place last listed, and whether the user said what to fetch of what
+    was there first."""
+
+    host: str
+    folder: str
+    answered: bool
+
+    @classmethod
+    def of(cls, box: "Seedbox", answered: bool = False) -> "Place":
+        return cls(box.host, box.remote_folder.rstrip("/") or "/", answered)
+
+    def same(self, box: "Seedbox") -> bool:
+        other = Place.of(box)
+        return (self.host, self.folder) == (other.host, other.folder)
+
+
+def read_place(db: Database, seedbox: str) -> Optional[Place]:
+    with db.transaction() as conn:
+        row = conn.execute(
+            "SELECT value FROM options WHERE key = ?", (f"seedbox_place:{seedbox}",)
+        ).fetchone()
+    return Place(**json.loads(row["value"])) if row else None
+
+
+def write_place(db: Database, seedbox: str, place: Place) -> None:
+    with db.transaction() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO options (key, value) VALUES (?, ?)",
+            (f"seedbox_place:{seedbox}", json.dumps(asdict(place))),
+        )
+
+
+def is_asking(db: Database, box: "Seedbox") -> bool:
+    """Whether this place was listed and waits for the user's choice."""
+    place = read_place(db, box.id)
+    return place is not None and place.same(box) and not place.answered
+
+
+def items_to_choose(db: Database, box: "Seedbox") -> List[Dict[str, Any]]:
+    """What the user can choose to fetch, the most recent first: all that was
+    never fetched while the place asks, then what they left. Nothing while a
+    new place is not listed yet: the files known are those of the old one.
+
+    Returns:
+        [{"name" (the top folder, or the file), "files", "size"}].
+    """
+    place = read_place(db, box.id)
+    if place is None or not place.same(box):
+        return []
+    states = (LEFT, LEAVING) if place.answered else (TO_FETCH, LEFT, LEAVING)
+    with db.transaction() as conn:
+        rows = conn.execute(
+            "SELECT path, size, mtime, fetched FROM seedbox_files"
+            " WHERE seedbox = ? AND gone IS NULL",
+            (box.id,),
+        ).fetchall()
+    items: Dict[str, Dict[str, Any]] = {}
+    for row in rows:
+        if row["fetched"] not in states:
+            continue
+        name = PurePosixPath(row["path"]).parts[0]
+        item = items.setdefault(name, {"name": name, "files": 0, "size": 0, "at": 0})
+        item["files"] += 1
+        item["size"] += row["size"]
+        item["at"] = max(item["at"], row["mtime"])
+    ordered = sorted(items.values(), key=lambda item: (-item["at"], item["name"]))
+    return [{k: item[k] for k in ("name", "files", "size")} for item in ordered]
+
+
+def choose(db: Database, box: "Seedbox", fetch: List[str], leave: List[str]) -> None:
+    """Keep the choice of the user, by item: `fetch` is to fetch, `leave`
+    stays on the seedbox. An item in neither is as it was: one that arrived
+    after the list was shown is fetched. Ignored when the place changed since:
+    the new one must be listed, and ask, first."""
+    place = read_place(db, box.id)
+    if place is None or not place.same(box):
+        return
+    fetching, leaving = set(fetch), set(leave) - set(fetch)
+    with db.transaction() as conn:
+        rows = conn.execute(
+            "SELECT path, fetched FROM seedbox_files WHERE seedbox = ?", (box.id,)
+        ).fetchall()
+        for row in rows:
+            name = PurePosixPath(row["path"]).parts[0]
+            state = row["fetched"]
+            if name in fetching and state in (LEFT, LEAVING):
+                state = TO_FETCH
+            elif name in leaving and state == TO_FETCH:
+                state = LEAVING
+            else:
+                continue
+            conn.execute(
+                "UPDATE seedbox_files SET fetched = ? WHERE seedbox = ? AND path = ?",
+                (state, box.id, row["path"]),
+            )
+        write_place(db, box.id, Place.of(box, answered=True))
 
 
 def _skipped(name: str) -> bool:
@@ -469,6 +592,8 @@ class PassReport:
     # Those of `waiting` whose item only has files seen for the first time:
     # nothing shows they still move, the next pass checks their size.
     checking: List[str] = field(default_factory=list)
+    # The user is asked what to fetch first: nothing was fetched.
+    asking: bool = False
     # (path, bytes left, bytes free) of the files without room.
     no_room: List[Tuple[str, int, int]] = field(default_factory=list)
     # Why the pass stopped, if it did (SeedboxError.code).
@@ -534,7 +659,7 @@ class Fetcher:
         known: Dict[str, str],
     ) -> None:
         """Keep the sizes of this pass. The files of `known` (see
-        already_fetched) stay fetched, the others are to fetch."""
+        already_fetched) stay fetched or left, the others are to fetch."""
         with self._db.transaction() as conn:
             for path, old in known.items():
                 if path == old:
@@ -549,7 +674,8 @@ class Fetcher:
                     (path, self.box.id, old),
                 )
             for file in files:
-                fetched = 1 if file.path in known else 0
+                old_path = known.get(file.path)
+                fetched = seen[old_path][2] if old_path is not None else TO_FETCH
                 conn.execute(
                     "INSERT INTO seedbox_files (seedbox, path, size, mtime, fetched, date)"
                     " VALUES (?, ?, ?, ?, ?, ?)"
@@ -666,9 +792,12 @@ class Fetcher:
             return report
         try:
             files = await client.list(self.box.remote_folder)
-            seen = self._seen()
+            # No await from here to _remember(): a choice made meanwhile
+            # (choose(), on the same loop) would be lost.
+            seen = settle_leaving(files, self._seen())
             known = already_fetched(files, seen)
             self._remember(files, seen, known)
+            report.asking = self._asks(files)
             report.remote_count = len(files)
             items: Dict[str, List[RemoteFile]] = {}
             moving: set = set()
@@ -691,6 +820,8 @@ class Fetcher:
                     if before is not None:
                         changed.add(self._item(file))
             for name, item in items.items():
+                if report.asking:
+                    break
                 if name in moving:
                     # One of its files still moves, or is new: the whole
                     # item waits.
@@ -710,6 +841,18 @@ class Fetcher:
             except Exception as exc:  # noqa: BLE001 - closing a dropped link
                 logger.debug("Seedbox close failed: %s", exc)
         return report
+
+    def _asks(self, files: List[RemoteFile]) -> bool:
+        """Whether the user must first say what to fetch of what is there: the
+        first time this place is listed, if it has files never fetched. Once
+        asked, only an answer ends it: an empty list may be a disk away."""
+        place = read_place(self._db, self.box.id)
+        if place is not None and place.same(self.box):
+            return not place.answered
+        rows = self._seen()
+        asks = any(rows[file.path][2] != FETCHED for file in files)
+        write_place(self._db, self.box.id, Place.of(self.box, answered=not asks))
+        return asks
 
     async def _fetch_item(
         self,
@@ -969,6 +1112,10 @@ class SeedboxRunner:
             datetime.now(timezone.utc) + timedelta(minutes=minutes)
         ).isoformat(timespec="seconds")
         self._fetcher = None
+        now = self._settings.seedbox_box()
+        if now is not None and not Place.of(box).same(now):
+            # The place changed during the pass: list the new one at once.
+            self._last_pass = None
         if report.fetched:
             logger.info("Seedbox: %d files fetched", len(report.fetched))
         if report.error:
@@ -977,6 +1124,49 @@ class SeedboxRunner:
             self.on_pass(box.host, self._last)
         self._publish()
         return report
+
+    def choose(self, fetch: List[str], leave: List[str]) -> bool:
+        """Keep what the user chose to fetch and to leave, then pass. Called
+        on the loop of the server, never from a thread (see run_pass).
+
+        Returns:
+            False when the seedbox is off.
+        """
+        box = self._settings.seedbox_box()
+        if box is None:
+            return False
+        choose(self._db, box, fetch, leave)
+        # A pass runs: the next one comes right after it.
+        self._last_pass = None
+        self._publish()
+        if not self.running:
+            self.start_pass()
+        return True
+
+    def items(self) -> List[Dict[str, Any]]:
+        """What the user can choose to fetch (see items_to_choose)."""
+        box = self._settings.seedbox_box()
+        return items_to_choose(self._db, box) if box is not None else []
+
+    def _to_choose(self) -> Optional[Dict[str, Any]]:
+        """What waits for a choice, for the screens; None without any."""
+        box = self._settings.seedbox_box()
+        items = self.items()
+        if box is None or not items:
+            return None
+        try:
+            free: Optional[int] = max(
+                shutil.disk_usage(box.arrival).free - self._margin(), 0
+            )
+        except OSError:
+            free = None
+        return {
+            "asking": is_asking(self._db, box),
+            "items": len(items),
+            "files": sum(item["files"] for item in items),
+            "size": sum(item["size"] for item in items),
+            "free": free,
+        }
 
     def start_pass(self) -> None:
         """A pass now, in the background (the Pass now key)."""
@@ -1050,6 +1240,7 @@ class SeedboxRunner:
                 "resumed_from": transfer.resumed_from,
             },
             "fetching": fetcher.item if fetcher is not None else None,
+            "to_choose": self._to_choose(),
             "last": self._last,
             "next": self._next_date,
             "today": {"files": count, "bytes": size},
