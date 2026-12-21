@@ -828,6 +828,30 @@ def test_a_pass_by_hand_fetches(api, sftp_server, tmp_path):
     assert _arrived(tmp_path) == EXPECTED
 
 
+@pytest.mark.parametrize("auto_sort", [True, False])
+def test_what_arrives_is_sorted_at_once(
+    api, sftp_server, tmp_path, monkeypatch, auto_sort
+):
+    monkeypatch.setattr("sok.server.watcher.SETTLE", 0.1)
+    movies = tmp_path / "movies"
+    movies.mkdir()
+    change = {
+        "settings": {"auto_sort": auto_sort, "auto_sort_minutes": 1440},
+        "folders": {"movies": [str(movies)]},
+    }
+    assert api.patch("/api/settings", json=change).status_code == 200
+    api.patch("/api/seedbox", json={"fields": _fields(tmp_path, sftp_server["port"])})
+    _in_service(api)
+    _pass(api)
+    _pass(api)
+
+    end = time.monotonic() + (10 if auto_sort else 1)
+    while time.monotonic() < end and not list(movies.iterdir()):
+        time.sleep(0.05)
+    found = [path.name for path in movies.iterdir()]
+    assert found == (["Dune (2021).mkv"] if auto_sort else [])
+
+
 ALBUM = "Radiohead - In Rainbows"
 
 

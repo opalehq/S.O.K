@@ -39,6 +39,7 @@ from sok.server.api import (
     scans,
     seedbox,
     settings,
+    sort_now,
     watch,
     web,
 )
@@ -135,6 +136,7 @@ def create_app(folder: Optional[Path] = None) -> FastAPI:
         # The seedbox, fetched into its arrival folder beside the jobs.
         app.state.seedbox = SeedboxRunner(db, app.state.settings, app.state.events)
         app.state.seedbox.on_pass = app.state.notifier.seedbox_pass
+        app.state.seedbox.on_arrived = app.state.watcher.arrived
         app.state.library.on_checked = app.state.notifier.library_checked
         tasks = [
             asyncio.create_task(app.state.watcher.run()),
@@ -169,6 +171,7 @@ def create_app(folder: Optional[Path] = None) -> FastAPI:
     app.include_router(renames.router)
     app.include_router(events.router)
     app.include_router(watch.router)
+    app.include_router(sort_now.router)
     app.include_router(library.router)
     app.include_router(seedbox.router)
     folder_web = web.web_dir()

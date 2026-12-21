@@ -115,6 +115,8 @@ let seedboxItems: SeedboxItem[] = [
 ];
 let seedboxAsks = true;
 
+let sortKeyCreated: string | null = null;
+
 const seedboxSettings: SeedboxSettings = {
   enabled: false,
   protocol: "sftp",
@@ -867,6 +869,14 @@ async function answer(method: string, path: string, query: URLSearchParams, body
       return { chats: [], error: settings.notifications.telegram.token_set ? null : "not_set" };
     case "POST /api/settings/test-link":
       return { ...(body as object), ok: true, problem: null, tested: true };
+    case "GET /api/sort-key":
+      return { created: sortKeyCreated };
+    case "POST /api/sort-key":
+      sortKeyCreated = new Date().toISOString();
+      return { key: "demo-key-of-s-o-k-server-that-opens-nothing", created: sortKeyCreated };
+    case "DELETE /api/sort-key":
+      sortKeyCreated = null;
+      return { created: null };
     case "GET /api/watch":
       return clone(watch);
     case "GET /api/seedbox":
