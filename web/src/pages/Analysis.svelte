@@ -2,6 +2,7 @@
   // The Analysis, home of the server: what waits, by media type, the files
   // whose type is a guess, the last rename with its undo; on the scene, the
   // covers waiting, the source folders and the room on the disks.
+  import { foldersText } from "../lib/folders";
   import { onMount } from "svelte";
 
   import Split from "../components/layout/Split.svelte";
@@ -109,7 +110,16 @@
   // "Your library": what the destination folders hold, and the last check.
   const libraryCounts = $derived(library.summary?.counts ?? null);
   const libraryFacts = $derived.by((): Fact[] => {
-    return libraryCounts ? countFacts(libraryCounts.counts, libraryCounts.unavailable) : [];
+    if (!libraryCounts) return [];
+    // Only the types with a destination folder: a type never set up says
+    // nothing here (the menu keeps every type). Comics count with the books.
+    const folders = settings.data?.folders;
+    const shown = folders
+      ? MEDIA_PAGES.map((page) => page.mediaType!).filter(
+          (type) => folders[type]?.length || (type === "books" && folders.comics?.length),
+        )
+      : undefined;
+    return countFacts(libraryCounts.counts, libraryCounts.unavailable, shown);
   });
   /** The line under the counts: a folder gone, points to look at, nothing
    * to report, or not checked yet. */
@@ -257,10 +267,11 @@
     );
   });
 
+  /** "In …": the sources listed while there are one or two, counted beyond. */
   const sourcesText = $derived(
-    sources.length
-      ? new Intl.ListFormat(i18n.language, { type: "conjunction" }).format(sources)
-      : "",
+    foldersText(sources, i18n.language, (n) =>
+      t("web_sources_count_in", "your {n} source folders", { n }),
+    ),
   );
 </script>
 
