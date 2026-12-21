@@ -25,7 +25,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
 
 from sok.server.api.auth import require_login
-from sok.server.seedbox import check_connection
+from sok.server.seedbox import already_fetched, check_connection, seen_files
 from sok.server.settings import InvalidSetting, Settings
 
 router = APIRouter(prefix="/api/seedbox", dependencies=[Depends(require_login)])
@@ -105,8 +105,9 @@ async def test_seedbox(change: SeedboxChange, request: Request) -> dict:
         _known_key(request) if same_place else None,
         request.app.state.seedbox.connect,
     )
-    fetched = _fetched(request)
-    to_fetch = [f for f in report.files if fetched.get(f.path) != (f.size, f.mtime)]
+    # The same rule as a pass: a new date or a move is no new file.
+    known = already_fetched(report.files, seen_files(request.app.state.db, box.id))
+    to_fetch = [f for f in report.files if f.path not in known]
     margin = int(settings.value("free_space_margin_gb") * 1_000_000_000)
     try:
         free: Optional[int] = max(shutil.disk_usage(box.arrival).free - margin, 0)
@@ -121,15 +122,6 @@ async def test_seedbox(change: SeedboxChange, request: Request) -> dict:
         "to_fetch_bytes": sum(f.size for f in to_fetch),
         "free": free,
     }
-
-
-def _fetched(request: Request) -> Dict[str, tuple]:
-    with request.app.state.db.transaction() as conn:
-        rows = conn.execute(
-            "SELECT path, size, mtime FROM seedbox_files"
-            " WHERE seedbox = 'main' AND fetched = 1"
-        ).fetchall()
-    return {row["path"]: (row["size"], row["mtime"]) for row in rows}
 
 
 @router.post("/pass", status_code=status.HTTP_202_ACCEPTED)

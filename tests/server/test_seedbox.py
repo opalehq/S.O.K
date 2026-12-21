@@ -14,6 +14,7 @@ import asyncio
 import datetime
 import ipaddress
 import os
+import sqlite3
 import ssl
 import threading
 import time
@@ -22,7 +23,7 @@ import asyncssh
 import pytest
 
 from sok.server import seedbox as sb
-from sok.server.db import Database
+from sok.server.db import MIGRATIONS, Database
 from sok.server.seedbox import Fetcher, Seedbox, SeedboxError, check_connection
 
 USER, PASSWORD = "william", "secret"
@@ -250,6 +251,10 @@ EXPECTED = [
 ]
 
 
+# The migrations of sok.db in S.O.K 1.7.0.
+SCHEMA_1_7 = 14
+
+
 # -------------------------------------------------------------------- tests
 
 
@@ -294,6 +299,115 @@ def test_a_file_still_growing_waits(sftp_server, tmp_path, remote, db):
     assert "Dune.2021.mkv" not in report.checking
     assert "Dune.2021.mkv" not in report.fetched
     assert not (tmp_path / "arrival" / "Dune.2021.mkv").exists()
+
+
+@pytest.mark.parametrize("protocol", ["sftp", "ftp"])
+def test_a_fetched_file_with_a_new_date_is_not_fetched_again(
+    protocol, request, tmp_path, remote, db
+):
+    port = request.getfixturevalue(f"{protocol}_server")
+    port = port["port"] if protocol == "sftp" else port
+    fetcher = _fetcher(db, _box(tmp_path, protocol, port))
+    _two_passes(fetcher)
+    before = fetcher._seen()["Dune.2021.mkv"]
+    os.utime(remote / "complete" / "Dune.2021.mkv", (1_600_000_000, 1_600_000_000))
+
+    third, fourth = _two_passes(fetcher)
+
+    # The date did change for the seedbox, and is the one kept now.
+    assert fetcher._seen()["Dune.2021.mkv"][1] != before[1]
+    for report in (third, fourth):
+        assert report.error is None, report.detail
+        assert report.fetched == [] and report.waiting == []
+        assert report.to_fetch == 0
+    assert _arrived(tmp_path) == EXPECTED
+
+
+def test_a_fetched_file_with_a_new_size_is_fetched_again(
+    sftp_server, tmp_path, remote, db
+):
+    fetcher = _fetcher(db, _box(tmp_path, "sftp", sftp_server["port"]))
+    _two_passes(fetcher)
+    put(remote / "complete" / "Dune.2021.mkv", 310_000)
+
+    third, fourth = _two_passes(fetcher)
+
+    assert third.waiting == ["Dune.2021.mkv"] and third.fetched == []
+    assert fourth.fetched == ["Dune.2021.mkv"]
+    assert (tmp_path / "arrival" / "Dune.2021 (2).mkv").stat().st_size == 310_000
+
+
+@pytest.mark.parametrize("protocol", ["sftp", "ftp"])
+def test_a_fetched_file_moved_there_is_not_fetched_again(
+    protocol, request, tmp_path, remote, db
+):
+    port = request.getfixturevalue(f"{protocol}_server")
+    port = port["port"] if protocol == "sftp" else port
+    fetcher = _fetcher(db, _box(tmp_path, protocol, port))
+    _two_passes(fetcher)
+    with db.transaction() as conn:
+        conn.execute("UPDATE seedbox_files SET date = '2026-01-01T00:00:00+00:00'")
+    done = remote / "complete"
+    (done / "seeding").mkdir()
+    for name in ("Dune.2021.mkv", "Radiohead - In Rainbows"):
+        os.rename(done / name, done / "seeding" / name)
+
+    third, fourth = _two_passes(fetcher)
+
+    for report in (third, fourth):
+        assert report.error is None, report.detail
+        assert report.fetched == [] and report.waiting == []
+        assert report.to_fetch == 0
+    assert _arrived(tmp_path) == EXPECTED
+    # The old paths are followed, with their date: nothing was fetched today.
+    assert sorted(fetcher._seen()) == [f"seeding/{path}" for path in EXPECTED]
+    with db.transaction() as conn:
+        dates = conn.execute("SELECT DISTINCT date FROM seedbox_files").fetchall()
+    assert [row["date"] for row in dates] == ["2026-01-01T00:00:00+00:00"]
+
+
+def test_a_slow_move_there_is_not_fetched_again(sftp_server, tmp_path, remote, db):
+    fetcher = _fetcher(db, _box(tmp_path, "sftp", sftp_server["port"]))
+    _two_passes(fetcher)
+    old = remote / "complete" / "Dune.2021.mkv"
+    new = remote / "complete" / "seeding" / "Dune.2021.mkv"
+
+    # To another disk: a partial copy first, the old file goes at the end.
+    put(new, 100_000)
+    copying = asyncio.run(fetcher.run_pass())
+    put(new, 300_000)
+    old.unlink()
+    third, fourth = _two_passes(fetcher)
+
+    assert copying.waiting == ["seeding/Dune.2021.mkv"]
+    assert third.waiting == [] and third.fetched == [] and fourth.fetched == []
+    assert _arrived(tmp_path) == EXPECTED
+
+
+def test_a_copy_there_is_fetched(sftp_server, tmp_path, remote, db):
+    fetcher = _fetcher(db, _box(tmp_path, "sftp", sftp_server["port"]))
+    _two_passes(fetcher)
+    put(remote / "complete" / "again" / "Dune.2021.mkv", 300_000)
+
+    _, report = _two_passes(fetcher)
+
+    # The first is still there: this one is another file.
+    assert report.fetched == ["again/Dune.2021.mkv"]
+
+
+def test_one_moved_file_stands_for_one_only(sftp_server, tmp_path, remote, db):
+    fetcher = _fetcher(db, _box(tmp_path, "sftp", sftp_server["port"]))
+    _two_passes(fetcher)
+    done = remote / "complete"
+    (done / "Dune.2021.mkv").unlink()
+    put(done / "a" / "Dune.2021.mkv", 300_000)
+    put(done / "b" / "Dune.2021.mkv", 300_000)
+    # Same name but another size: another file.
+    put(done / "c" / "Dune.2021.mkv", 299_999)
+
+    _, report = _two_passes(fetcher)
+
+    assert len(report.fetched) == 2 and "c/Dune.2021.mkv" in report.fetched
 
 
 def test_a_key_logs_in(sftp_server, tmp_path, db, client_key):
@@ -427,6 +541,92 @@ def test_a_file_gone_from_the_seedbox_is_forgotten(sftp_server, tmp_path, remote
     os.remove(remote / "complete" / "Dune.2021.mkv")
     asyncio.run(fetcher.run_pass())
     assert "Dune.2021.mkv" not in fetcher._seen()
+
+
+def test_a_seedbox_empty_for_a_while_is_not_fetched_again(
+    sftp_server, tmp_path, remote, db
+):
+    fetcher = _fetcher(db, _box(tmp_path, "sftp", sftp_server["port"]))
+    _two_passes(fetcher)
+    done, away = remote / "complete", remote / "away"
+
+    # The disk of the seedbox is not mounted, then comes back.
+    os.rename(done, away)
+    done.mkdir()
+    empty, still_empty = _two_passes(fetcher)
+    done.rmdir()
+    os.rename(away, done)
+    back, after = _two_passes(fetcher)
+
+    assert empty.remote_count == still_empty.remote_count == 0
+    for report in (back, after):
+        assert report.error is None, report.detail
+        assert report.fetched == [] and report.to_fetch == 0
+    assert _arrived(tmp_path) == EXPECTED
+    with db.transaction() as conn:
+        rows = conn.execute("SELECT gone FROM seedbox_files").fetchall()
+    assert [row["gone"] for row in rows] == [None] * 3
+
+
+def test_a_move_seen_halfway_is_not_fetched_again(sftp_server, tmp_path, remote, db):
+    fetcher = _fetcher(db, _box(tmp_path, "sftp", sftp_server["port"]))
+    _two_passes(fetcher)
+    (remote / "complete" / "Dune.2021.mkv").unlink()
+    asyncio.run(fetcher.run_pass())  # neither the old one nor the new one
+    put(remote / "complete" / "seeding" / "Dune.2021.mkv", 300_000)
+
+    third, fourth = _two_passes(fetcher)
+
+    assert third.to_fetch == 0 and third.fetched == [] and fourth.fetched == []
+    assert "Dune.2021.mkv" not in fetcher._seen()
+
+
+def test_a_fetched_file_gone_is_forgotten_after_a_month(
+    sftp_server, tmp_path, remote, db, monkeypatch
+):
+    fetcher = _fetcher(db, _box(tmp_path, "sftp", sftp_server["port"]))
+    _two_passes(fetcher)
+    (remote / "complete" / "Dune.2021.mkv").unlink()
+    today = datetime.datetime.now(datetime.timezone.utc)
+
+    def on_day(days):
+        date = today + datetime.timedelta(days=days)
+        monkeypatch.setattr(sb, "_utc", lambda: date)
+        asyncio.run(fetcher.run_pass())
+        return "Dune.2021.mkv" in fetcher._seen()
+
+    # Counted from the first pass without it, not from the last one.
+    assert on_day(0) and on_day(20) and on_day(29)
+    assert not on_day(31)
+    put(remote / "complete" / "Dune.2021.mkv", 300_000)
+    _, report = _two_passes(fetcher)
+    assert report.fetched == ["Dune.2021.mkv"]
+
+
+def test_the_files_fetched_in_1_7_stay_known(sftp_server, tmp_path):
+    path = tmp_path / "sok.db"
+    old = sqlite3.connect(path)
+    for script in MIGRATIONS[:SCHEMA_1_7]:
+        old.executescript(script)
+    old.execute(f"PRAGMA user_version = {SCHEMA_1_7}")
+    old.executemany(
+        "INSERT INTO seedbox_files VALUES ('main', ?, ?, 1, 1, '2026-12-21')",
+        [
+            ("Dune.2021.mkv", 300_000),
+            ("Radiohead - In Rainbows/01 - 15 Step.flac", 50_000),
+            ("Radiohead - In Rainbows/02 - Nude.flac", 40_000),
+        ],
+    )
+    old.commit()
+    old.close()
+
+    db = Database(path)
+    fetcher = _fetcher(db, _box(tmp_path, "sftp", sftp_server["port"]))
+    first, second = _two_passes(fetcher)
+    db.close()
+
+    assert first.error is None and first.to_fetch == 0
+    assert second.fetched == []
 
 
 def test_an_album_arrives_whole(sftp_server, tmp_path, remote, db):
@@ -614,6 +814,24 @@ def test_a_pass_by_hand_fetches(api, sftp_server, tmp_path):
     assert second["today"] == {"files": 3, "bytes": 390_000}
     assert second["next"] is not None and not second["running"]
     assert _arrived(tmp_path) == EXPECTED
+
+
+def test_the_test_key_counts_like_a_pass(api, sftp_server, tmp_path, remote):
+    fields = _fields(tmp_path, sftp_server["port"])
+    api.patch("/api/seedbox", json={"fields": fields})
+    _pass(api)
+    _pass(api)
+    done = remote / "complete"
+    # A new date, a move, and one file never fetched.
+    os.utime(done / "Dune.2021.mkv", (1_600_000_000, 1_600_000_000))
+    os.rename(done / "Radiohead - In Rainbows", done / "In Rainbows")
+    put(done / "Alien.1979.mkv", 1_000)
+
+    answer = api.post("/api/seedbox/test", json={"fields": fields}).json()
+
+    assert answer["ok"] and answer["remote_count"] == 4
+    assert answer["to_fetch"] == 1 and answer["to_fetch_bytes"] == 1_000
+    assert _pass(api)["last"]["to_fetch"] == 1
 
 
 def test_the_events_give_the_seedbox_on_connect(api, sftp_server, tmp_path):

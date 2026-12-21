@@ -13,7 +13,10 @@
 A seedbox is reached in SFTP (asyncssh), FTPS or FTP (ftplib, in a thread).
 Each pass (Fetcher.run_pass) lists its remote folder, subfolders included,
 and takes a file only when it is finished: the same size and date as at the
-pass before, and not fetched before (the table seedbox_files).
+pass before, and not fetched before (the table seedbox_files). A file fetched
+whose date alone changed, or that moved to another folder there, is still the
+same file: it is not fetched again. One gone from the list is remembered for
+REMEMBER_DAYS, for a disk of the seedbox that comes back or a slow move.
 
 Files arrive by item: a file at the top of the remote folder, or a top
 folder (an album, a season) with all its files. An item waits while one of
@@ -68,6 +71,9 @@ CHUNK = 64 * 1024
 
 # Seconds to wait for the seedbox to answer.
 TIMEOUT = 30
+
+# Days a fetched file gone from the seedbox is remembered.
+REMEMBER_DAYS = 30
 
 # Files a client leaves while it downloads, on the seedbox itself: never
 # taken.
@@ -136,6 +142,50 @@ class Client(Protocol):
         ...
 
     async def close(self) -> None: ...
+
+
+def seen_files(db: Database, seedbox: str) -> Dict[str, Tuple[int, int, int]]:
+    """path → (size, mtime, fetched) as at the last pass, with the fetched
+    files gone since."""
+    with db.transaction() as conn:
+        rows = conn.execute(
+            "SELECT path, size, mtime, fetched FROM seedbox_files WHERE seedbox = ?",
+            (seedbox,),
+        ).fetchall()
+    return {row["path"]: (row["size"], row["mtime"], row["fetched"]) for row in rows}
+
+
+def already_fetched(
+    files: List[RemoteFile], seen: Dict[str, Tuple[int, int, int]]
+) -> Dict[str, str]:
+    """The files listed that were fetched before, whatever their date.
+
+    A file fetched whose path is gone from the list moved: the file of the
+    same name and size found elsewhere is that one, once. While the first is
+    still there, the other is a copy, and is to fetch.
+
+    Args:
+        files: The files on the seedbox now.
+        seen: path → (size, mtime, fetched), as seen_files() gives them.
+
+    Returns:
+        path → the path it was fetched under (the same one, unless it moved).
+    """
+    listed = {file.path for file in files}
+    gone: Dict[Tuple[str, int], List[str]] = {}
+    for path, (size, _mtime, fetched) in seen.items():
+        if fetched and path not in listed:
+            gone.setdefault((PurePosixPath(path).name, size), []).append(path)
+    found: Dict[str, str] = {}
+    for file in files:
+        before = seen.get(file.path)
+        if before is not None and before[2] and before[0] == file.size:
+            found[file.path] = file.path
+            continue
+        paths = gone.get((PurePosixPath(file.path).name, file.size))
+        if paths:
+            found[file.path] = paths.pop()
+    return found
 
 
 def _skipped(name: str) -> bool:
@@ -433,8 +483,12 @@ class PassReport:
     files: List[RemoteFile] = field(default_factory=list)
 
 
+def _utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return _utc().isoformat(timespec="seconds")
 
 
 class Fetcher:
@@ -471,41 +525,53 @@ class Fetcher:
     # ----------------------------------------------------------- the table
 
     def _seen(self) -> Dict[str, Tuple[int, int, int]]:
-        """path → (size, mtime, fetched) as at the pass before."""
-        with self._db.transaction() as conn:
-            rows = conn.execute(
-                "SELECT path, size, mtime, fetched FROM seedbox_files WHERE seedbox = ?",
-                (self.box.id,),
-            ).fetchall()
-        return {
-            row["path"]: (row["size"], row["mtime"], row["fetched"]) for row in rows
-        }
+        return seen_files(self._db, self.box.id)
 
     def _remember(
-        self, files: List[RemoteFile], seen: Dict[str, Tuple[int, int, int]]
+        self,
+        files: List[RemoteFile],
+        seen: Dict[str, Tuple[int, int, int]],
+        known: Dict[str, str],
     ) -> None:
-        """Keep the sizes of this pass; a file that changed is to fetch again."""
+        """Keep the sizes of this pass. The files of `known` (see
+        already_fetched) stay fetched, the others are to fetch."""
         with self._db.transaction() as conn:
-            for file in files:
-                before = seen.get(file.path)
-                fetched = (
-                    before[2]
-                    if before and (before[0], before[1]) == (file.size, file.mtime)
-                    else 0
-                )
-                conn.execute(
-                    "INSERT INTO seedbox_files (seedbox, path, size, mtime, fetched, date)"
-                    " VALUES (?, ?, ?, ?, ?, ?)"
-                    " ON CONFLICT (seedbox, path) DO UPDATE SET size = excluded.size,"
-                    " mtime = excluded.mtime, fetched = excluded.fetched",
-                    (self.box.id, file.path, file.size, file.mtime, fetched, _now()),
-                )
-            names = {file.path for file in files}
-            for path in set(seen) - names:
+            for path, old in known.items():
+                if path == old:
+                    continue
+                # Moved there: its row follows, with the date it was fetched.
                 conn.execute(
                     "DELETE FROM seedbox_files WHERE seedbox = ? AND path = ?",
                     (self.box.id, path),
                 )
+                conn.execute(
+                    "UPDATE seedbox_files SET path = ? WHERE seedbox = ? AND path = ?",
+                    (path, self.box.id, old),
+                )
+            for file in files:
+                fetched = 1 if file.path in known else 0
+                conn.execute(
+                    "INSERT INTO seedbox_files (seedbox, path, size, mtime, fetched, date)"
+                    " VALUES (?, ?, ?, ?, ?, ?)"
+                    " ON CONFLICT (seedbox, path) DO UPDATE SET size = excluded.size,"
+                    " mtime = excluded.mtime, fetched = excluded.fetched,"
+                    " gone = NULL",
+                    (self.box.id, file.path, file.size, file.mtime, fetched, _now()),
+                )
+            # A fetched file gone from the list is kept a while: it may come
+            # back (a disk not mounted, a slow move). The others are not.
+            for path in set(seen) - {file.path for file in files}:
+                conn.execute(
+                    "UPDATE seedbox_files SET gone = coalesce(gone, ?)"
+                    " WHERE seedbox = ? AND path = ?",
+                    (_now(), self.box.id, path),
+                )
+            limit = _utc() - timedelta(days=REMEMBER_DAYS)
+            conn.execute(
+                "DELETE FROM seedbox_files WHERE seedbox = ? AND gone IS NOT NULL"
+                " AND (fetched = 0 OR gone < ?)",
+                (self.box.id, limit.isoformat(timespec="seconds")),
+            )
 
     def _mark_fetched(self, file: RemoteFile) -> None:
         with self._db.transaction() as conn:
@@ -601,7 +667,8 @@ class Fetcher:
         try:
             files = await client.list(self.box.remote_folder)
             seen = self._seen()
-            self._remember(files, seen)
+            known = already_fetched(files, seen)
+            self._remember(files, seen, known)
             report.remote_count = len(files)
             items: Dict[str, List[RemoteFile]] = {}
             moving: set = set()
@@ -609,13 +676,13 @@ class Fetcher:
             # before: they truly still move.
             changed: set = set()
             for file in files:
+                if file.path in known:
+                    continue
                 before = seen.get(file.path)
                 stable = before is not None and (before[0], before[1]) == (
                     file.size,
                     file.mtime,
                 )
-                if stable and before is not None and before[2]:
-                    continue  # fetched already
                 report.to_fetch += 1
                 report.to_fetch_bytes += file.size
                 items.setdefault(self._item(file), []).append(file)

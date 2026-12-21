@@ -1330,11 +1330,23 @@ disks read it like the others, and the summary of an analysis marks it
   `options` (`seedbox_host_key:<id>`). Another key later stops the pass with
   `host_key_changed`; `forget_host_key()` trusts the next one.
 - The file stays on the seedbox. The table `seedbox_files` remembers the size,
-  date and state of each remote file; a file gone from the seedbox is forgotten.
+  date and state of each remote file. A fetched file is fetched again only when
+  its size changes: a new date alone (a client that checks or touches its
+  files) changes nothing. Nor does a move: when a fetched file is gone from its
+  path and one of the same name and size is found elsewhere, its row follows
+  (`already_fetched()`). While the first is still there, the other is a copy,
+  and is fetched.
+- A fetched file gone from the seedbox is remembered for 30 days
+  (`REMEMBER_DAYS`, from `gone`, the first pass without it), for a disk not
+  mounted for a while, or a move seen halfway. A file gone before it was fetched
+  is forgotten at once.
+- Two limits of this rule: another file with the name and size of a fetched one
+  that is gone (a `cover.jpg`) is taken for it, and a move whose old file stays
+  after the new one is complete for two passes is a copy.
 - Errors carry a `code` for the screens: `unreachable`, `refused`,
   `host_key_changed`, `no_folder`, `certificate`, `arrival`, `cut`.
   `check_connection()` (the Test key) connects and counts the files without
-  fetching.
+  fetching; those to fetch follow the rule of a pass (`already_fetched()`).
 
 The settings are one JSON object in `options` (`seedbox`): `enabled`,
 `protocol`, `host`, `port`, `username`, `auth` (`password`, or `key` in SFTP),
@@ -1551,7 +1563,7 @@ new entry.
 | `processed`      | The files already processed: `path`, `size`, `mtime_ns`, `target`, `operation_id`, `date`                                                                                                                                                                          |
 | `history`        | The rename history: `id`, `position`, `date`, `kind`, `media_type`, and the `operation` as JSON                                                                                                                                                                    |
 | `tracks`         | The tracks read of the videos: `path`, `size`, `mtime_ns`, `tracks` (JSON, `null` when `mkvmerge` cannot read the file)                                                                                                                                            |
-| `seedbox_files`  | The files seen on a seedbox: `seedbox`, `path`, `size`, `mtime`, `fetched`, `date`                                                                                                                                                                                 |
+| `seedbox_files`  | The files seen on a seedbox: `seedbox`, `path`, `size`, `mtime`, `fetched`, `date`, `gone` (since when a fetched file is no longer there)                                                                                                                          |
 | `notify_queue`   | The events waiting for a target (quiet hours, hourly, daily summary): `target`, `event` (JSON), `date`                                                                                                                                                             |
 
 `Database.transaction()` runs a block of statements together, under a lock: the
