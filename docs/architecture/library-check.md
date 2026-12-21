@@ -111,13 +111,13 @@ the same in the next check while the same files are concerned.
 **Duplicates.** The items are compared by what their names say, with
 `normalize_title`:
 
-| Media type | Same item when                                                                                                                    | Kept apart                     |
-| ---------- | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
-| Movies     | Same title and year                                                                                                               | Parts: `CD1`, `Part 2`         |
-| TV shows   | Same series (the folder under the destination, without its year) and same season and episode                                      |                                |
-| Music      | Same album folder (above a `CD1` folder), disc, number and title: `01 - Song.mp3` and `.flac`                                     | The same song on another album |
-| Books      | Same author, title and volume; all in different formats gives `formats` instead                                                   |                                |
-| Games      | Same platform folder, title, region, revision, languages and tags; the `.cue` and `.bin` of one game, and its discs, are one item | Another region or revision     |
+| Media type | Same item when                                                                                                                    | Kept apart                                                                |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| Movies     | Same title, year and edition                                                                                                      | Parts: `CD1`, `Part 2`; editions: `Director's Cut`, `Theatrical`, `IMAX`… |
+| TV shows   | Same series (the folder under the destination, without its year) and same season and episode                                      |                                                                           |
+| Music      | Same album folder (above a `CD1` folder), disc, number and title: `01 - Song.mp3` and `.flac`                                     | The same song on another album                                            |
+| Books      | Same author, title and volume; all in different formats gives `formats` instead                                                   |                                                                           |
+| Games      | Same platform folder, title, region, revision, languages and tags; the `.cue` and `.bin` of one game, and its discs, are one item | Another region or revision                                                |
 
 **The copy kept.** `details.keep` is the copy a duplicate keeps by default,
 the best one by what its name says (`best_copy()`): definition first
@@ -148,6 +148,25 @@ named `Author - Title`. A title all in small letters gets capitals. No
 name is proposed when a value the format needs is unknown, when the name
 of a book does not tell which part is the author, or when another file
 already has the name (the other copy of a duplicate). Games get none yet.
+
+The edition of a movie (`sok/core/editions.py`) is read after the year of
+its name only, so a title word stays a title word ("The Final Cut (2004)"):
+Director's Cut and its spellings, Theatrical, Extended, Unrated, Uncut,
+IMAX, Remastered, and any "<word> Cut" or "<word> Edition" ("Coda Cut",
+"Special Edition"). Two editions are two movies, not a duplicate; the same
+edition spelled two ways is one (`edition_key()`). A proposed name keeps the
+edition after the format, `Heat (1995) - Director's Cut.mkv`, and a name
+written so follows the format (`split_edition()`).
+
+The words after the episode number lose the release words: those never in
+a title (`RELEASE_WORD`: MULTi, VOSTFR, PROPER, REPACK…) end the title where
+they are; those that can be title words (`TRAILING_RELEASE_WORD`: FINAL,
+FRENCH, EXTENDED…) are dropped only at the end of the title and when not
+written like a title word ("FiNAL" goes, "The Final Problem" stays). The
+series title of an episode in a series folder is the one most episodes of
+the folder use (`_series_titles()`: "Beautés désespérées" in a "Desperate
+Housewives" folder), the folder name on a tie or when no episode tells one,
+so a rename never gives a series two titles.
 
 **Season folders.** An episode whose season (`S02E01`) is not the one of its
 folder (`Season 1`) gets the folder of its season next to it as `target`, or
@@ -334,8 +353,8 @@ of the desktop app use it: see
 `find_existing(target, source)` finds that copy, in this order: the file at
 the target; for an episode (`S01E02` in the target name), a video of the same
 season and episode in the target folder; for a movie, a video of the same
-title, year and part in the target folder. A hard link of the source is no
-copy.
+title, year, part and edition in the target folder (another edition is no
+copy). A hard link of the source is no copy.
 
 `read_quality(path, history)` reads what is known of a video (`Quality`:
 resolution, HDR, codec and source ranks of `quality.py`, 0 or `None` when

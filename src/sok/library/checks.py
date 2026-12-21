@@ -32,7 +32,7 @@ parts of a movie (CD1, CD2), the regions and revisions of a game.
 import os
 import re
 import string
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import (
     Any,
@@ -48,6 +48,7 @@ from typing import (
     Union,
 )
 
+from sok.core.editions import edition_key, edition_of, split_edition, with_edition
 from sok.core.batch import group_game_files, normalize_title
 from sok.file_operations.book_operations import BookFileOperations
 from sok.file_operations.book_series import find_volume, is_comic
@@ -173,16 +174,29 @@ def _duplicates(
 
 
 # Words of a release name that are no part of a title: "MULTi", "VOSTFR"…
+# The title ends where the first one is.
 RELEASE_WORD = re.compile(
-    r"(?<![a-z0-9])(?:multi|vostfr|vff|vfq|vf2?|truefrench|french|english|"
-    r"subbed|dubbed|proper|repack|internal|extended|uncut|remastered)(?![a-z0-9])",
+    r"(?<![a-z0-9])(?:multi|vostfr|vff|vfq|vf2?|truefrench|subbed|dubbed|proper|"
+    r"repack|rerip|internal)(?![a-z0-9])",
     re.I,
 )
+# Release words that are also words of a title ("The Final Problem", "The
+# English Patient"): dropped only at the end of the title, right before the
+# release part, and when not written like a title word ("FiNAL", not
+# "Final").
+TRAILING_RELEASE_WORD = re.compile(
+    r"final|real|limited|french|english|extended|uncut|remastered|unrated", re.I
+)
+
+
+def _title_cased(word: str) -> bool:
+    """ "Final" is written like a title word; "FINAL" and "FiNAL" are not."""
+    return word[:1].isupper() and word[1:].islower()
 
 
 def _words(text: str) -> str:
     """The title words of a piece of release name: "Half.Loop.1080p-GRP" is
-    "Half Loop".
+    "Half Loop", "FiNAL.MULTi.1080p" is "".
     """
     text = re.sub(r"[._]+", " ", text)
     for pattern in (
@@ -193,8 +207,14 @@ def _words(text: str) -> str:
         found = pattern.search(text)
         if found:
             text = text[: found.start()]
-    text = text.strip(" -[(")
-    return _cased(text)
+    words = text.strip(" -[(").split()
+    while (
+        words
+        and TRAILING_RELEASE_WORD.fullmatch(words[-1])
+        and not _title_cased(words[-1])
+    ):
+        words.pop()
+    return _cased(" ".join(words).strip(" -[("))
 
 
 def _cased(text: str) -> str:
@@ -209,16 +229,20 @@ def _name_finding(
     fmt: str,
     parts: Sequence[str],
     values: Optional[Dict[str, object]] = None,
+    edition: Optional[str] = None,
 ):
     """A NAME_FORMAT finding when the name does not follow the format, with
     the name the format gives as `target` when the name tells every value
-    the format needs (else no rename is proposed).
+    the format needs (else no rename is proposed). A movie keeps its
+    `edition` after it: "Heat (1995) - Director's Cut.mkv".
     """
     if follows_format(fmt, parts, optional_values(media_type)):
         return None
     target = None
     if values:
-        name = propose_name(media_type, fmt, values, file.path.suffix)
+        name = with_edition(
+            propose_name(media_type, fmt, values, file.path.suffix), edition
+        )
         # A name already taken (the other copy of a duplicate) is no rename.
         if name and name != file.path.name and not file.path.with_name(name).exists():
             target = str(file.path.with_name(name))
@@ -241,17 +265,27 @@ def _check_movies(files: List[LibraryFile], fmt: str) -> List[Finding]:
         info = ops.extract_info_from_filename(file.path.name)
         title = info.get("title") or file.path.stem
         part = MOVIE_PART.search(file.path.stem)
-        key = (normalize_title(title), info.get("year"), part and int(part.group(1)))
+        # Two editions of a movie are two movies: "Heat (1995) - Director's
+        # Cut" follows the format, its edition written after it.
+        base, written = split_edition(file.path.stem)
+        edition = written or edition_of(file.path.stem)
+        key = (
+            normalize_title(title),
+            info.get("year"),
+            part and int(part.group(1)),
+            edition_key(edition),
+        )
         finding = _name_finding(
             MOVIES,
             file,
             fmt,
-            [file.path.stem],
+            [base],
             {
                 "title": _cased(info.get("title") or ""),
                 "year": info.get("year"),
                 "quality": info.get("quality"),
             },
+            edition,
         )
         if finding:
             findings.append(finding)
@@ -259,6 +293,8 @@ def _check_movies(files: List[LibraryFile], fmt: str) -> List[Finding]:
             groups[key].append([file])
             year = info.get("year")
             shown = f"{title} ({year})" if year else title
+            if edition:
+                shown = f"{shown} - {edition}"
             # The title of a well-named copy: "Heat", not "heat".
             if finding is None:
                 titles[key] = shown
@@ -326,6 +362,41 @@ def _season_target(file: LibraryFile, season: int) -> Optional[Path]:
     return folder.parent / styled
 
 
+def _series_titles(
+    parsed: List[Tuple[LibraryFile, Dict[str, Any]]],
+) -> Dict[str, str]:
+    """The title to give the episodes of each series folder: the one most of
+    its episodes already use ("Beautés désespérées" in a "Desperate
+    Housewives" folder), so a rename never gives a series two titles. The
+    folder name wins a tie and serves when no episode tells a title.
+    """
+    votes: Dict[str, Counter] = defaultdict(Counter)
+    spelled: Dict[Tuple[str, str], str] = {}
+    folders: Dict[str, str] = {}
+    for file, info in parsed:
+        title = info.get("title") or ""
+        if len(file.relative.parts) < 2 or info.get("episode") is None:
+            continue
+        series_key, series_name = _series_key(file, title)
+        folder_title = _split_name(series_name)[0]
+        folders[series_key] = folder_title
+        key = normalize_title(title)
+        if key:
+            votes[series_key][key] += 1
+            spelled.setdefault((series_key, key), _cased(title))
+    chosen = {}
+    for series_key, folder_title in folders.items():
+        counts = votes[series_key]
+        best = max(counts.values(), default=0)
+        leaders = [key for key, n in counts.items() if n == best]
+        folder_key = normalize_title(folder_title)
+        if not leaders or folder_key in leaders:
+            chosen[series_key] = folder_title
+        else:
+            chosen[series_key] = spelled[(series_key, leaders[0])]
+    return chosen
+
+
 def _check_tv(
     files: List[LibraryFile], fmt: str
 ) -> Tuple[List[Finding], List[SeriesItem]]:
@@ -334,8 +405,9 @@ def _check_tv(
     titles: Dict[tuple, str] = {}
     series: Dict[str, SeriesItem] = {}
     findings = []
-    for file in files:
-        info = ops.extract_info_from_filename(file.path.name)
+    parsed = [(file, ops.extract_info_from_filename(file.path.name)) for file in files]
+    series_titles = _series_titles(parsed)
+    for file, info in parsed:
         season, episode = info.get("season"), info.get("episode")
         series_key, series_name = _series_key(file, info.get("title") or "")
         if series_key:
@@ -381,7 +453,7 @@ def _check_tv(
         if series_key and season is not None and episode is not None:
             code = EPISODES.search(file.path.stem)
             values = {
-                "title": _split_name(series_name)[0]
+                "title": series_titles.get(series_key, _split_name(series_name)[0])
                 if len(file.relative.parts) > 1
                 else _cased(info.get("title") or ""),
                 "season": season,

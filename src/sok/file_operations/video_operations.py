@@ -19,6 +19,7 @@ This module handles:
 """
 
 from pathlib import Path
+from sok.core.editions import edition_of
 from sok.core.utils import format_name
 from sok.core.interfaces import MediaItem
 from sok.core.name_patterns import EPISODE, MOVIE, match_user_pattern
@@ -403,6 +404,11 @@ class VideoFileOperations(FileParsingMixin, FileValidationMixin):
 
             new_name = re.sub(r"\s*\(\s*\)\s*", "", new_name)
             new_name = re.sub(r"\s+", " ", new_name).strip()
+            # An edition of the movie stays after the format: "Heat (1995) -
+            # Director's Cut.mkv", a version of the same movie for the players.
+            edition = edition_of(Path(original_filename).stem)
+            if edition:
+                new_name = f"{new_name} - {edition}"
 
             return format_name(f"{new_name}{extension}")
 

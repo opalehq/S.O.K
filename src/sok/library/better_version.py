@@ -55,6 +55,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from sok.core.batch import normalize_title
+from sok.core.editions import edition_key, edition_of, split_edition
 from sok.core.history import HistoryStore, Journal, Move
 from sok.file_operations.remux import mkvmerge_path
 from sok.file_operations.subtitle_language import language_from_name
@@ -452,9 +453,11 @@ def _videos(folder: Path) -> List[Path]:
     ]
 
 
-def _movie_key(stem: str) -> Tuple[str, Optional[str], Optional[str]]:
-    """(title, year, part) of a movie name: "Dune (2021)" and
-    "Dune.2021.1080p.BluRay" are the same movie."""
+def _movie_key(stem: str) -> Tuple[str, Optional[str], Optional[str], str]:
+    """(title, year, part, edition) of a movie name: "Dune (2021)" and
+    "Dune.2021.1080p.BluRay" are the same movie; "Heat (1995) - Director's
+    Cut" is another one than "Heat (1995)"."""
+    edition = edition_key(split_edition(stem)[1] or edition_of(stem))
     part = MOVIE_PART.search(stem)
     words = re.sub(r"[._]+", " ", stem)
     year = None
@@ -464,7 +467,8 @@ def _movie_key(stem: str) -> Tuple[str, Optional[str], Optional[str]]:
             year = found.group(1)
             words = words[: found.start()]
             break
-    return normalize_title(words.strip(" -[(")), year, part and part.group(1)
+    title = normalize_title(words.strip(" -[("))
+    return title, year, part and part.group(1), edition
 
 
 def _tracks(folder: Path) -> List[Path]:

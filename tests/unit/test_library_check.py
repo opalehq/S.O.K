@@ -88,6 +88,41 @@ def test_movie_duplicates_and_names(tmp_path):
     assert report.counts.movies == 4
 
 
+def test_two_editions_of_a_movie_are_no_duplicate(tmp_path):
+    # The names of a real library: two cuts of each movie.
+    write(tmp_path, "Star Trek II The Wrath of Khan (1982) Directors Cut.mkv")
+    write(tmp_path, "Star Trek II The Wrath of Khan (1982) Theatrical.mkv")
+    write(tmp_path, "The Godfather Part III (1990) Coda Cut.mkv")
+    write(tmp_path, "The Godfather Part III (1990) Directors Cut.mkv")
+    # The same edition twice, spelled two ways, is still a duplicate.
+    write(tmp_path, "Heat (1995) - Director's Cut.mkv")
+    write(tmp_path, "old/heat.1995.directors.cut.1080p.mkv")
+
+    report = check_library({MOVIES: [tmp_path]}, {})
+
+    [duplicate] = findings(report, DUPLICATE)
+    assert duplicate.title == "Heat (1995) - Director's Cut"
+    # A rename proposed keeps the edition, written after the format; the
+    # names the format already accepts are left as they are.
+    [wrong] = findings(report, NAME_FORMAT)
+    assert names(wrong) == ["heat.1995.directors.cut.1080p.mkv"]
+    assert Path(wrong.target).name == "Heat (1995) - Director's Cut.mkv"
+
+
+def test_a_title_word_before_the_year_is_no_edition(tmp_path):
+    write(tmp_path, "The Final Cut (2004).mkv")
+    write(tmp_path, "Extended Stay (2021).mkv")
+    write(tmp_path, "Final Destination (2000).mkv")
+    write(tmp_path, "old/final.destination.2000.1080p.mkv")
+
+    report = check_library({MOVIES: [tmp_path]}, {})
+
+    [duplicate] = findings(report, DUPLICATE)
+    assert duplicate.title == "Final Destination (2000)"
+    [wrong] = findings(report, NAME_FORMAT)
+    assert Path(wrong.target).name == "Final Destination (2000).mkv"
+
+
 def test_hard_links_are_duplicates_that_free_no_space(tmp_path):
     first = write(tmp_path, "Heat (1995).mkv")
     (tmp_path / "copy").mkdir()
@@ -126,6 +161,68 @@ def test_episodes(tmp_path):
         ["Severance.S02E01.mkv"]
     ]
     assert (report.counts.series, report.counts.episodes) == (2, 5)
+
+
+def test_release_words_never_enter_an_episode_title(tmp_path):
+    # Real names: "FiNAL" is a release word, not the title of the episode.
+    season = "Black Mirror/Saison 2"
+    write(
+        tmp_path, f"{season}/Black.Mirror.S02E03.FiNAL.MULTi.1080p.WEB.x264-CiELOS.mkv"
+    )
+    write(tmp_path, f"{season}/Black.Mirror.S02E02.PROPER.FRENCH.720p.HDTV.mkv")
+    # Title words that are also release words stay in the title.
+    write(tmp_path, "Sherlock/Season 4/Sherlock.S04E03.The.Final.Problem.1080p.mkv")
+    write(tmp_path, "Spies/Season 1/Spies.S01E01.The.English.Patient.MULTi.720p.mkv")
+
+    report = check_library({TV: [tmp_path]}, {})
+
+    targets = {
+        Path(f.files[0].path).name: Path(f.target).name
+        for f in findings(report, NAME_FORMAT)
+    }
+    assert targets == {
+        "Black.Mirror.S02E03.FiNAL.MULTi.1080p.WEB.x264-CiELOS.mkv": (
+            "Black Mirror S02E03.mkv"
+        ),
+        "Black.Mirror.S02E02.PROPER.FRENCH.720p.HDTV.mkv": "Black Mirror S02E02.mkv",
+        "Sherlock.S04E03.The.Final.Problem.1080p.mkv": (
+            "Sherlock S04E03 The Final Problem.mkv"
+        ),
+        "Spies.S01E01.The.English.Patient.MULTi.720p.mkv": (
+            "Spies S01E01 The English Patient.mkv"
+        ),
+    }
+
+
+def test_a_rename_keeps_the_title_most_episodes_of_the_series_use(tmp_path):
+    # Real names: the episodes carry the French title, the folder the other.
+    season = "Desperate Housewives/Saison 6"
+    write(tmp_path, f"{season}/Beautés désespérées S06E19 Si on vivait ensemble.mkv")
+    write(tmp_path, f"{season}/Beautés désespérées S06E21 Mon beau sapin.mkv")
+    write(
+        tmp_path,
+        f"{season}/Beautés désespérées S06E20 Comment devient-on un monstre .mkv",
+    )
+    # A tie: the folder name wins.
+    write(tmp_path, "Lost (2004)/Season 1/Lost S01E01 Pilot.mkv")
+    write(tmp_path, "Lost (2004)/Season 1/Perdus S01E02 Pilot Part 2.mkv")
+    write(tmp_path, "Lost (2004)/Season 1/lost.s01e03.720p.mkv")
+    # Right in the destination: the title of the name.
+    write(tmp_path, "the.office.s01e01.720p.mkv")
+
+    report = check_library({TV: [tmp_path]}, {})
+
+    targets = {
+        Path(f.files[0].path).name: Path(f.target).name if f.target else None
+        for f in findings(report, NAME_FORMAT)
+    }
+    assert targets == {
+        "Beautés désespérées S06E20 Comment devient-on un monstre .mkv": (
+            "Beautés désespérées S06E20 Comment devient-on un monstre.mkv"
+        ),
+        "lost.s01e03.720p.mkv": "Lost S01E03.mkv",
+        "the.office.s01e01.720p.mkv": "The Office S01E01.mkv",
+    }
 
 
 def test_music(tmp_path):
