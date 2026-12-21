@@ -524,6 +524,12 @@ The formats can be changed in the settings:
 | `comic_format` | `{series}/{series} - T{volume} - {title}`     |
 | `game_format`  | `{title} {tags}`                              |
 
+A movie whose name tells an edition after its year keeps it after the
+format: `The.Matrix.1999.Directors.Cut.1080p.mkv` is
+`The Matrix (1999) - Director's Cut.mkv` (`edition_of()` in
+`sok/core/editions.py`), a version of the same movie for Jellyfin, Plex and
+Kodi.
+
 **Books and comics** (`BookFileOperations.batch_target`). A `/` in
 `book_format` makes a folder, as in `music_format`. Without one, a book gets
 its own folder, `Author/Author - Title (Year)/`. A new install gets
