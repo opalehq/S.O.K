@@ -268,3 +268,24 @@ def test_one_shared_cache_per_folder(tmp_path):
 
     assert shared(tmp_path) is shared(tmp_path)
     assert shared(tmp_path) is not shared(tmp_path / "other")
+
+
+def test_the_real_resolution_is_kept_between_runs(tmp_path):
+    """A CD padded to 24 bits says so again from the cache."""
+    import numpy as np
+    import soundfile as sf
+
+    from sok.library.flac_check import real_resolution
+
+    padded = tmp_path / "padded.flac"
+    sound = np.random.default_rng(1).integers(-8000, 8000, 44100 * 5) << 16
+    sf.write(padded, sound.astype("int32"), 44100, subtype="PCM_24")
+    cache = tmp_path / CHECKS_FILE
+    checks = FlacChecks(cache)
+    check_files([padded], checks)
+    checks.save()
+
+    known = FlacChecks(cache).get(padded)
+
+    assert known.bit_depth == 24
+    assert real_resolution(known) == (16, 44100)

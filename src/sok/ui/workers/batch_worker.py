@@ -343,7 +343,7 @@ class CopiesWorker(BaseWorker):
 
 class FlacWorker(BaseWorker):
     """Worker that reads the sound of new lossless tracks: the fake FLAC
-    check (sok.library.flac_check), a second and a half a track, 4 at once.
+    check (sok.library.flac_check), about a second a track, 4 at once.
 
     The verdicts go into the shared cache, saved at the end, a stopped
     reading included.

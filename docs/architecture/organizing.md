@@ -462,7 +462,7 @@ the tags with `mutagen` in MP3 (ID3), FLAC, M4A, OGG and Opus;
   details of an album are asked once while the server runs (up to 200 albums
   kept). The web shows it on the scene of the album (`TagsTable.svelte`,
   `lib/tags.ts`) instead of its tracks, has a Music block in its settings
-  (Replace an MP3 with a FLAC, the two switches of the tags, greyed with hard
+  (Replace with a better version, the two switches of the tags, greyed with hard
   links), and its history counts the tracks written.
 
 ## From the home page

@@ -786,8 +786,10 @@ Ready row, it takes the targets of its files (`new_names()` under its
 destination), finds the copy there (`find_existing`) and compares from the
 names and the History, then from the files with mkvmerge (always in the image)
 when a name does not tell the resolution. A track is judged by the family of
-its format only: lossless (FLAC) over lossy (MP3) is better; its header (bit
-rate, bits, sample rate) is read for the screens. Turning
+its format: lossless (FLAC) over lossy (MP3) is better; its header (bit
+rate, bits, sample rate) is read for the screens. Two FLAC are judged by the
+resolution their sound really has, once both are read (see
+[A better version](../architecture/library-check.md#a-better-version)). Turning
 `music_better_version` off forgets the copies of the music rows.
 
 **Suspect FLAC.** With `find_suspect_flac` on, `Searcher.flac_checks()` gives
@@ -796,6 +798,8 @@ fake FLAC check too (`flac_rule()`, see
 [The fake FLAC check](../architecture/library-check.md#the-fake-flac-check)):
 not read yet, it waits as `unsure` (`checking`); suspect, it is `unsure`
 (`suspect`) and never replaces anything on its own, `auto_replace` included.
+While a row is `checking`, `replace: true` is refused (`invalid_replace`) and
+no `better_version` event is sent: it goes once the sound is read.
 `FlacReader` (`server/flac.py`) reads the sound: each `refresh_copies()` calls
 `on_copies`, and it reads, beside the jobs and never in their slot, the
 lossless tracks of the Ready music rows not read yet (4 at once), saves the

@@ -37,11 +37,13 @@ new copy, when the new one has none in their language.
 A track (music, with the setting music_better_version) is found by its name
 in the album folder, whatever its format, else by its track number. Only the
 family of its format decides: lossless (FLAC, ALAC, WAV…) over lossy (MP3,
-AAC, OGG…). Within a family, nothing is better: the copy is left. Its bit
-rate, depth and sample rate are read (mutagen) for the screens only. A
+AAC, OGG…). Within a family, nothing is better here: the copy is left. Its
+bit rate, depth and sample rate are read (mutagen) for the screens only. A
 lossless track that would be better is UNSURE when the fake FLAC check
 (sok.library.copies.flac_rule) finds it SUSPECT, or has not read it yet
-(CHECKING): it never replaces a copy on its own.
+(CHECKING): it never replaces a copy on its own. Two lossless tracks that
+the check reads are compared there by the resolution their sound really
+has (compare_real), never by the one their header says.
 """
 
 import json
@@ -121,6 +123,17 @@ MISSING_INFO = "missing_info"
 # sok.library.flac_check), or its sound not read yet.
 SUSPECT = "suspect"
 CHECKING = "checking"
+# Two lossless tracks: the resolution their sound really has decided; higher
+# on one side and lower on the other; or the copy of the library is suspect.
+REAL = "real"
+MIXED = "mixed"
+OLD_SUSPECT = "old_suspect"
+
+# The sample rates told apart between two lossless tracks. trueflac cannot
+# prove that a 48 kHz file was made from 44.1 kHz, nor a 192 kHz one from
+# 96 kHz: neither step counts as better.
+CD_RATE = 44100
+HIGH_RATE = 88200
 
 # The pieces of two files of the same size compared to call them identical:
 # one at the start, one in the middle, one at the end.
@@ -156,7 +169,9 @@ class Quality:
     Of a video: resolution, codec and source are ranks of quality.py (the
     higher, the better); hdr is True for HDR or Dolby Vision, False for SDR.
     Of a track: format is its extension ("flac"), lossless its family, then
-    its bit rate (kbit/s), bit depth and sample rate (Hz) when read.
+    its bit rate (kbit/s), bit depth and sample rate (Hz) when read;
+    real_bits and real_rate are what its sound really has, once the fake FLAC
+    check read it.
     """
 
     resolution: int = 0
@@ -169,6 +184,8 @@ class Quality:
     bitrate: int = 0
     bits: int = 0
     sample_rate: int = 0
+    real_bits: int = 0
+    real_rate: int = 0
 
 
 @dataclass
@@ -188,6 +205,8 @@ class Verdict:
     # The fake FLAC check of a new lossless track: {"status": ok, suspect
     # or unreadable, and the clue of a suspect one}; None when not read.
     flac: Optional[Dict[str, Any]] = None
+    # The same of the old copy, read when both are lossless.
+    old_flac: Optional[Dict[str, Any]] = None
 
 
 # ----------------------------------------------------------------- reading
@@ -376,6 +395,30 @@ def _compare_audio(new: Quality, old: Quality) -> Tuple[str, str]:
     if new.lossless != old.lossless:
         return (BETTER if new.lossless else NOT_BETTER), FORMAT
     return NOT_BETTER, SAME
+
+
+def compare_real(new: Quality, old: Quality) -> Tuple[str, str]:
+    """(verdict, reason) of two lossless tracks whose sound was read, by
+    their real resolution. What is not known never helps the new one."""
+
+    def step(rate: int) -> int:
+        if rate >= HIGH_RATE:
+            return HIGH_RATE
+        return CD_RATE if rate >= CD_RATE else rate
+
+    if not new.real_rate or not old.real_rate:
+        return NOT_BETTER, SAME
+    # Bits not known (more than 16 said, not proven): a CD for the new one,
+    # the most for the old one; the same when neither is known.
+    mine = (step(new.real_rate), new.real_bits or 16)
+    theirs = (step(old.real_rate), old.real_bits or (24 if new.real_bits else 16))
+    if mine == theirs:
+        return NOT_BETTER, SAME
+    if mine[0] >= theirs[0] and mine[1] >= theirs[1]:
+        return BETTER, REAL
+    if mine[0] <= theirs[0] and mine[1] <= theirs[1]:
+        return NOT_BETTER, REAL
+    return UNSURE, MIXED
 
 
 def _size(path: Path) -> Optional[int]:

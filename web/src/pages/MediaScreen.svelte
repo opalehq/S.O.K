@@ -20,12 +20,14 @@
   import { posterColor } from "../lib/color";
   import {
     changeText,
+    blownUp,
     copiesLine,
     copiesStatus,
     filesToSort,
     isTrack,
     qualityParts,
     rowVerdict,
+    shortResolution,
     trackFormat,
   } from "../lib/copies";
   import type { Verdict } from "../lib/copies";
@@ -812,7 +814,7 @@
   /** The second line of a row the library has, before "was …": [text,
    * part in ink]; null when the library has none of its files. */
   function copiesText(row: Row): [string, string] | null {
-    const line = copiesLine(row);
+    const line = copiesLine(row, i18n.language);
     if (!line) return null;
     const there = `${t("copies_row_there", "Already in your library")} · `;
     switch (line.kind) {
@@ -820,6 +822,10 @@
         return [`${t("copies_row_better", "Better version")} · `, line.change];
       case "unknown":
         return [there + t("copies_row_unknown", "quality unknown"), ""];
+      case "old_suspect":
+        return [there + t("copies_row_old_suspect", "suspect FLAC"), ""];
+      case "mixed":
+        return [there + t("copies_row_mixed", "other quality"), ""];
       case "same":
         return [there + t("copies_row_same", "same quality"), ""];
       case "identical":
@@ -856,7 +862,12 @@
     const better = found.filter((v) => v.verdict === "better");
     if (better.length === found.length) {
       const word = copiesWord(row);
-      return word ? `${changeText(better[0])} · ${word}` : changeText(better[0]);
+      // Short enough for a tile on a phone: "24/96", not "16/44.1 → 24/96".
+      const change =
+        better[0].reason === "real"
+          ? shortResolution(better[0].new, i18n.language)
+          : changeText(better[0]);
+      return word ? `${change} · ${word}` : change;
     }
     if (new Set(found.map((v) => v.verdict)).size === 1) return episodeVerdict(found[0])[0];
     return packText(row);
@@ -876,12 +887,15 @@
     if (row.status !== "ok") return null;
     if (flacChecking(row)) return [t("flac_tile_checking", "Reading the sound…"), "faint"];
     if (!row.flac?.suspect.length) return null;
+    if (copiesStatus(row) === "left") {
+      return [t("flac_tile_left", "Suspect FLAC · left"), "caution"];
+    }
     return row.copies_pending
       ? [t("flac_tile_pick", "Suspect FLAC · to pick"), "caution"]
       : [t("flac_tile_ready", "Suspect FLAC · ready"), "caution"];
   }
 
-  /** Why a suspect FLAC waits, or is sorted as it is; "" for none. */
+  /** Why a FLAC waits, is left, or is sorted though suspect; "" for none. */
   function flacNote(row: Row): string {
     if (row.status !== "ok") return "";
     if (flacChecking(row)) {
@@ -890,8 +904,36 @@
         "S.O.K reads the sound of these FLAC before it compares them: a few seconds.",
       );
     }
-    if (!row.flac?.suspect.length) return "";
-    if ((row.copies?.files ?? []).some((v) => v?.reason === "suspect")) {
+    const found = (row.copies?.files ?? []).filter((v): v is Verdict => v !== null);
+    const waits = copiesStatus(row) === "pick";
+    if (waits && found.some((v) => v.reason === "old_suspect")) {
+      return t(
+        "flac_note_old_suspect",
+        "The FLAC of your library was likely made from a compressed file (MP3, AAC…). Nothing suspect in this one. <b>Your call.</b>",
+      );
+    }
+    if (waits && found.some((v) => v.reason === "mixed")) {
+      return t(
+        "flac_note_mixed",
+        "This FLAC has more bits or more kHz than yours, but less of the other. <b>Your call.</b>",
+      );
+    }
+    if (!row.flac?.suspect.length) {
+      return found.every((v) => v.verdict === "not_better") && found.some((v) => blownUp(v.new))
+        ? t(
+            "flac_note_blown_up",
+            "This FLAC says more than its sound has: a CD saved in a bigger file. <b>It is no better than yours.</b>",
+          )
+        : "";
+    }
+    const picks = found.some((v) => v.verdict === "unsure" && v.reason === "suspect");
+    if (found.length && (!picks || copiesStatus(row) === "left")) {
+      return t(
+        "flac_note_left",
+        "This FLAC was likely made from a compressed file (MP3, AAC…). <b>Your library keeps its own.</b>",
+      );
+    }
+    if (picks) {
       return t(
         "flac_note_pick",
         "This FLAC was likely made from a compressed file (MP3, AAC…): it does not count as a better version. <b>Your call.</b>",
@@ -928,7 +970,7 @@
   /** What an episode of a pack is: [text, tone]. */
   function episodeVerdict(verdict: Verdict | null): [string, "ink" | "accent" | "faint"] {
     if (!verdict) return [t("copies_episode_new", "new"), "ink"];
-    if (verdict.verdict === "better") return [changeText(verdict), "accent"];
+    if (verdict.verdict === "better") return [changeText(verdict, i18n.language), "accent"];
     if (verdict.verdict === "unsure") return [t("copies_episode_unsure", "unsure"), "accent"];
     const old = isTrack(verdict) ? trackFormat(verdict.old) : qualityParts(verdict.old).resolution;
     const there = t("copies_episode_there", "already there");
@@ -968,25 +1010,27 @@
     }
     const note = kept
       ? t("copies_note_kept", "You <b>keep the old one</b>. This file stays where it is.")
-      : copies.state === "unsure"
-        ? t(
-            "copies_note_unsure",
-            "S.O.K cannot read the quality of the old file. <b>Your call.</b>",
-          )
-        : verdict.reason === "identical"
+      : flacNote(open) && isTrack(verdict)
+        ? ""
+        : copies.state === "unsure"
           ? t(
-              "copies_note_identical",
-              "Your library already has <b>this very file</b>. This one stays where it is.",
+              "copies_note_unsure",
+              "S.O.K cannot read the quality of the old file. <b>Your call.</b>",
             )
-          : verdict.reason === "same"
+          : verdict.reason === "identical"
             ? t(
-                "copies_note_same",
-                "Your library already has it, <b>in the same quality</b>. This file stays where it is.",
+                "copies_note_identical",
+                "Your library already has <b>this very file</b>. This one stays where it is.",
               )
-            : t(
-                "copies_note_better",
-                "Your library already has it, <b>better</b>. This file stays where it is.",
-              );
+            : verdict.reason === "same"
+              ? t(
+                  "copies_note_same",
+                  "Your library already has it, <b>in the same quality</b>. This file stays where it is.",
+                )
+              : t(
+                  "copies_note_better",
+                  "Your library already has it, <b>better</b>. This file stays where it is.",
+                );
     return { label: t("copies_already_here", "Already here"), path: verdict.old_path, note };
   });
 
@@ -2569,9 +2613,16 @@
               {/if}
             {:else}
               <!-- A better or unsure copy waits: replace, or keep the old one. -->
-              <button type="button" class="key key-sm key-primary" onclick={() => setReplace(true)}>
-                {t("copies_replace", "Replace")}
-              </button>
+              {#if !flacChecking(open)}
+                <!-- Not before the sound of its tracks is read. -->
+                <button
+                  type="button"
+                  class="key key-sm key-primary"
+                  onclick={() => setReplace(true)}
+                >
+                  {t("copies_replace", "Replace")}
+                </button>
+              {/if}
               <button type="button" class="key key-sm" onclick={() => setReplace(false)}>
                 {t("copies_keep_old", "Keep the old one")}
               </button>

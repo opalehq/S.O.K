@@ -13,10 +13,11 @@
 Once the copies of the rows are compared (after an analysis, a search, a
 choice, a change of the settings), FlacReader reads the sound of the
 lossless tracks of the Ready music rows that were not read yet, with
-sok.library.flac_check (a second and a half a track, 4 at once). Then it
+sok.library.flac_check (about a second a track, 4 at once). Then it
 compares the copies of those rows again: a FLAC that would replace an MP3
 waited as "checking" and is now better, or suspect (never replaced on its
-own), and the rows say which tracks are suspect.
+own), and the rows say which tracks are suspect. A FLAC over another FLAC
+needs both read: the copy of the library is read too.
 
 A track sorted before its sound was read is read at its new place, and the
 History then says whether it is suspect (HistoryStore.flac_to_read).
@@ -92,23 +93,28 @@ class FlacReader:
             await asyncio.shield(self._task)
 
     def _wanted(self, checks: Any) -> Tuple[List[int], List[Path]]:
-        """The Ready music rows with tracks not read, and those tracks."""
-        from sok.library.flac_check import is_checked
+        """The Ready music rows with tracks not read, and those tracks: their
+        own, and the copies of the library they are compared with. With them,
+        the rows that waited for a sound read meanwhile by the library check."""
+        from sok.library.copies import checking, to_read
+        from sok.server.copies import verdicts
 
         with self._db.transaction() as conn:
             rows = conn.execute(
-                "SELECT id, files FROM rows WHERE media_type = 'music' AND status = ?",
+                "SELECT id, files, copies FROM rows WHERE media_type = 'music' AND status = ?",
                 (STATUS_READY,),
             ).fetchall()
         ids: List[int] = []
         paths: List[Path] = []
         seen: Set[Path] = set()
         for row in rows:
-            todo = [
-                Path(f)
-                for f in json.loads(row["files"])
-                if is_checked(Path(f)) and checks.get(Path(f)) is None
-            ]
+            files = [Path(f) for f in json.loads(row["files"])]
+            found = verdicts(row)
+            todo = to_read(files, found, checks)
+            if not todo and checking(found):
+                every = files + [Path(v.old_path) for v in found or [] if v]
+                if all(path.exists() for path in every):
+                    ids.append(row["id"])
             if todo:
                 ids.append(row["id"])
                 for path in todo:
@@ -150,6 +156,9 @@ class FlacReader:
                 if ids:
                     await asyncio.to_thread(self._compare, ids)
                 await asyncio.to_thread(learn, self._history, checks)
+                self._events.publish({"type": "flac", "running": False})
+            elif ids:
+                await asyncio.to_thread(self._compare, ids)
                 self._events.publish({"type": "flac", "running": False})
             elif waiting:
                 # Read meanwhile by the library check: only the History learned.

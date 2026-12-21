@@ -31,6 +31,7 @@ EpisodeVerdicts lists the episodes of a season pack with what each is.
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Dict, List, Optional, Sequence, Tuple
 
@@ -38,6 +39,7 @@ from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
+from sok.config.config_manager import get_config_manager
 from sok.library import copies as rules
 from sok.library.better_version import BETTER, NOT_BETTER, UNSURE, Quality, Verdict
 from sok.library.copies import LEFT as LEFT
@@ -112,6 +114,39 @@ def audio_quality(quality: Quality, comma: bool = False) -> str:
     return ""
 
 
+def blown_up(quality: Quality) -> bool:
+    """Whether the sound of a track has less than its header says: a CD
+    blown up to 24 bits or 96 kHz."""
+    return bool(
+        (quality.real_rate and quality.real_rate < quality.sample_rate)
+        or (quality.real_bits and quality.real_bits < quality.bits)
+    )
+
+
+def real_quality(quality: Quality, comma: bool = False) -> str:
+    """ "16 bits · 44.1 kHz": what the sound of a track really has; "" when
+    it was not read."""
+    if not quality.real_rate:
+        return ""
+    if quality.real_bits:
+        return audio_quality(
+            replace(quality, bits=quality.real_bits, sample_rate=quality.real_rate),
+            comma,
+        )
+    rate = _decimal(quality.real_rate / 1000, comma)
+    return tr("copies_rate", "{rate} kHz").format(rate=rate)
+
+
+def short_resolution(quality: Quality, comma: bool = False) -> str:
+    """ "24/96", "16/44.1": the resolution a lossless track really has."""
+    bits = quality.real_bits or (0 if blown_up(quality) else quality.bits)
+    rate = quality.real_rate or quality.sample_rate
+    if not rate:
+        return ""
+    khz = _decimal(round(rate / 1000, 1), comma)
+    return f"{bits}/{khz}" if bits else f"{khz} kHz"
+
+
 def quality_parts(quality: Quality, comma: bool = False) -> Dict[str, str]:
     """The quality as the scene writes it; "" for what is unknown. A track:
     its format ("FLAC") and quality (audio_quality)."""
@@ -141,22 +176,30 @@ def clue_text(clue: Dict, comma: bool = False) -> str:
     return ""
 
 
-def flac_text(verdict: Verdict, comma: bool = False) -> str:
+def flac_text(verdict: Verdict, comma: bool = False, old: bool = False) -> str:
     """The "Checked" line of a track: what the fake FLAC check said of the
-    new one ("nothing suspect", the clue), "—" when not read."""
-    flac = verdict.flac or {}
+    new one, or of the old one ("nothing suspect", the clue), "—" when not
+    read. A lossy track is never read."""
+    flac = (verdict.old_flac if old else verdict.flac) or {}
     if flac.get("status") == "ok":
         return tr("copies_flac_ok", "nothing suspect")
     if flac.get("status") == "suspect":
         return clue_text(flac, comma)
-    if verdict.reason == "checking":
+    if verdict.reason == "checking" and (not old or verdict.old.lossless):
         return tr("copies_flac_checking", "reading…")
     return "—"
 
 
+def _comma() -> bool:
+    return get_config_manager().get("language", "en") != "en"
+
+
 def change_text(verdict: Verdict) -> str:
-    """ "1080p → 4K", "MP3 → FLAC": the criterion that decided, old then
-    new."""
+    """ "1080p → 4K", "MP3 → FLAC", "16/44.1 → 24/96": the criterion that
+    decided, old then new."""
+    if verdict.reason == "real":
+        old_real = short_resolution(verdict.old, _comma())
+        return f"{old_real} → {short_resolution(verdict.new, _comma())}"
     old, new = quality_parts(verdict.old), quality_parts(verdict.new)
     if is_track(verdict):
         return f"{old.get('format', '')} → {new.get('format', '')}"
@@ -164,6 +207,11 @@ def change_text(verdict: Verdict) -> str:
     if old[reason] and new[reason]:
         return f"{old[reason]} → {new[reason]}"
     return new[reason] or old[reason]
+
+
+def new_resolution(verdict: Verdict) -> str:
+    """ "24/96": the real resolution of a new lossless track."""
+    return short_resolution(verdict.new, _comma())
 
 
 def pack_text(entry: "Entry") -> str:
@@ -212,6 +260,10 @@ def row_line(entry: "Entry") -> Tuple[str, str]:
     if verdict.verdict == BETTER:
         return tr("copies_row_better", "Better version") + " · ", change_text(verdict)
     there = tr("copies_row_there", "Already in your library") + " · "
+    if verdict.reason == "old_suspect":
+        return there + tr("copies_row_old_suspect", "suspect FLAC"), ""
+    if verdict.reason == "mixed":
+        return there + tr("copies_row_mixed", "other quality"), ""
     if verdict.verdict == UNSURE:
         return there + tr("copies_row_unknown", "quality unknown"), ""
     if verdict.reason == "identical":
@@ -287,7 +339,8 @@ class CompareTable(QWidget):
         self.setFixedHeight(self.LINE * (len(self._rows()) + 2))
 
     def _rows(self) -> List[Tuple[str, str, str, str]]:
-        """(label, old, new, winner: "old", "new" or "")."""
+        """(label, old, new, tone: the winner "old", "new" or "", or which
+        side is suspect: "caution", "caution-old", "caution-both")."""
         verdict = self._verdict
         if is_track(verdict):
             return self._track_rows()
@@ -325,31 +378,52 @@ class CompareTable(QWidget):
         return rows
 
     def _track_rows(self) -> List[Tuple[str, str, str, str]]:
-        """A track: its format (the family decides), its quality, its size."""
+        """A track: its format (the family decides), its quality, what its
+        sound really has when that is less, what the check says, its size."""
         verdict = self._verdict
         old = quality_parts(verdict.old, self._comma)
         new = quality_parts(verdict.new, self._comma)
         winner = ""
-        if verdict.reason == "format":
+        if verdict.reason in ("format", "real"):
             winner = "new" if verdict.verdict == BETTER else "old"
+        blown = blown_up(verdict.old) or blown_up(verdict.new)
         rows = [
-            (tr("copies_format", "Format"), old["format"], new["format"], winner),
+            (
+                tr("copies_format", "Format"),
+                old["format"],
+                new["format"],
+                # Two lossless tracks: their format says nothing.
+                "" if verdict.reason == "real" else winner,
+            ),
             (
                 tr("copies_quality", "Quality"),
                 old["quality"] or "—",
                 new["quality"] or "—",
-                winner,
+                "" if blown else winner,
             ),
         ]
-        if verdict.flac is not None or verdict.reason == "checking":
-            # The fake FLAC check: a lossy track is never read ("—").
+        if blown:
+            rows.append(
+                (
+                    tr("copies_really", "In reality"),
+                    real_quality(verdict.old, self._comma) or "—",
+                    real_quality(verdict.new, self._comma) or "—",
+                    winner,
+                )
+            )
+        if verdict.flac or verdict.old_flac or verdict.reason == "checking":
             suspect = (verdict.flac or {}).get("status") == "suspect"
+            old_suspect = (verdict.old_flac or {}).get("status") == "suspect"
+            tone = winner
+            if suspect or old_suspect:
+                tone = "caution-both" if suspect and old_suspect else "caution"
+                tone = "caution-old" if old_suspect and not suspect else tone
             rows.append(
                 (
                     tr("copies_flac_checked", "Checked"),
-                    "—",
+                    flac_text(verdict, self._comma, old=True),
                     flac_text(verdict, self._comma),
-                    "caution" if suspect else winner,
+                    tone,
                 )
             )
         return rows + [
@@ -387,6 +461,7 @@ class CompareTable(QWidget):
         head.setCapitalization(head.Capitalization.AllUppercase)
         label_font, value_font, small = ui_font(14), ui_font(13, mono=True), ui_font(12)
         unknown = tr("copies_unknown", "unknown")
+        checked = tr("copies_flac_checked", "Checked")
 
         def text(x: float, y: float, w: float, value: str, font, tone: str) -> None:
             p.setFont(font)
@@ -423,20 +498,23 @@ class CompareTable(QWidget):
             text(0, y, self.LABEL, label, label_font, "ink-muted")
             old_tone = (
                 "caution"
-                if old == unknown
+                if old == unknown or winner in ("caution-old", "caution-both")
                 else "ink"
                 if winner == "old"
                 else "ink-faint"
             )
-            text(self.LABEL, y, column, old, value_font, old_tone)
+            # What the check says is a sentence: the text font, so it fits.
+            said = is_track(self._verdict) and label == checked
+            row_font = ui_font(13) if said else value_font
+            text(self.LABEL, y, column, old, row_font, old_tone)
             text(
                 self.LABEL + column,
                 y,
                 column,
                 new,
-                value_font,
+                row_font,
                 "caution"
-                if winner == "caution"
+                if winner in ("caution", "caution-both")
                 else "ink"
                 if winner == "new"
                 else "ink-faint",

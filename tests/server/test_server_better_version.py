@@ -508,6 +508,84 @@ def test_a_suspect_flac_never_replaces_the_mp3_on_its_own(tmp_path):
         assert sorted(p.suffix for p in there.iterdir()) == [".mp3", ".mp3"]
 
 
+@contextmanager
+def over_a_cd(tmp_path, blown_up):
+    """An album in 24 bits, 96 kHz arrives; the library has its first track,
+    from the CD.
+    blown_up: it was only made from the CD."""
+    import numpy as np
+    import soundfile as sf
+
+    rng = np.random.default_rng(1)
+
+    def sound(rate, top):
+        spec = np.fft.rfft(rng.standard_normal(rate * 4))
+        freqs = np.fft.rfftfreq(rate * 4, 1 / rate)
+        spec /= 1 + freqs / 2000
+        spec[freqs > top] = 0
+        out = np.fft.irfft(spec)
+        return 0.3 * out / np.abs(out).max()
+
+    downloads, library = tmp_path / "downloads", tmp_path / "music"
+    album = downloads / "Daft Punk - Discovery (2001)"
+    old = library / "Daft Punk - Discovery" / "01 - One More Time.flac"
+    for folder in (album, old.parent):
+        folder.mkdir(parents=True)
+    top = 21500 if blown_up else 48000
+    for name in ("01 - One More Time", "02 - Aerodynamic", "03 - Digital Love"):
+        sf.write(album / f"{name}.flac", sound(96000, top), 96000, subtype="PCM_24")
+    sf.write(old, sound(44100, 21500), 44100, subtype="PCM_16")
+    with TestClient(create_app(tmp_path)) as client:
+        client.post(
+            "/api/setup", json={"username": "william", "password": "correct horse"}
+        )
+        client.patch(
+            "/api/settings",
+            json={
+                "settings": {
+                    "language": "en",
+                    "file_mode": "move",
+                    "music_better_version": True,
+                },
+                "folders": {"sources": [str(downloads)], "music": [str(library)]},
+            },
+        )
+        client.post("/api/scans")
+        wait(client, "/api/scans/current", "scan")
+        yield client, old
+
+
+def test_a_flac_of_a_higher_real_resolution_replaces_the_cd(tmp_path):
+    import soundfile as sf
+
+    with over_a_cd(tmp_path, blown_up=False) as (client, old):
+        row = read_sound(client)
+        verdict = row["copies"]["files"][0]
+
+        assert (verdict["verdict"], verdict["reason"]) == ("better", "real")
+        assert (verdict["new"]["real_bits"], verdict["new"]["real_rate"]) == (24, 96000)
+        assert verdict["old_flac"] == {"status": "ok"}
+        assert row["copies_pending"] is True
+
+        client.patch(f"/api/rows/{row['id']}", json={"replace": True})
+        sort_music(client)
+
+        assert sf.info(str(old)).samplerate == 96000
+        assert trash(tmp_path / "music") == ["01 - One More Time.flac"]
+
+
+def test_a_cd_blown_up_to_96_khz_is_left(tmp_path):
+    with over_a_cd(tmp_path, blown_up=True) as (client, _old):
+        row = read_sound(client)
+        verdict = row["copies"]["files"][0]
+
+        assert (verdict["verdict"], verdict["reason"]) == ("not_better", "same")
+        assert (verdict["new"]["bits"], verdict["new"]["sample_rate"]) == (24, 96000)
+        assert verdict["new"]["real_rate"] == 44100
+        # The two tracks the library lacks go, this one stays.
+        assert row["copies"]["state"] == "partial"
+
+
 def sorted_flac(client):
     """What the History says of the tracks of the last sort, once read."""
     for _ in range(600):
@@ -667,3 +745,53 @@ def test_auto_replace_is_told(tmp_path, folders):
         ((media_type, names, replaced),) = told
         assert (media_type, replaced) == ("movies", True)
         assert len(names) == 1 and "Dune" in names[0]
+
+
+def test_replace_is_refused_until_the_sound_is_read(tmp_path, monkeypatch):
+    """An answer given too early would become "Replace anyway"."""
+    monkeypatch.setattr(FlacReader, "start", lambda self: None)
+    with over_a_cd(tmp_path, blown_up=True) as (client, old):
+        (row,) = rows(client, "music")
+        assert row["copies"]["files"][0]["reason"] == "checking"
+
+        refused = client.patch(f"/api/rows/{row['id']}", json={"replace": True})
+        kept = client.patch(f"/api/rows/{row['id']}", json={"replace": False})
+
+        assert refused.status_code == 422
+        assert kept.status_code == 200
+        assert old.exists()
+
+
+def test_a_better_version_is_told_once_its_sound_is_read(tmp_path, monkeypatch):
+    """Nothing is told while the sound is read, nor of a copy left after."""
+    told = []
+    start = FlacReader.start
+    monkeypatch.setattr(FlacReader, "start", lambda self: None)
+    for blown_up in (True, False):
+        folder = tmp_path / str(blown_up)
+        folder.mkdir()
+        with over_a_cd(folder, blown_up) as (client, _old):
+            searcher = client.app.state.searcher
+            searcher.on_better = lambda _type, names, _posters: told.append(names)
+            searcher.refresh_copies()
+            assert told == []
+            client.app.state.flac._loop.call_soon_threadsafe(
+                lambda: start(client.app.state.flac)
+            )
+            row = read_sound(client)
+            assert row["copies"]["state"] == ("partial" if blown_up else "better")
+            assert len(told) == (0 if blown_up else 1)
+
+
+def test_a_sound_read_meanwhile_does_not_leave_the_row_waiting(tmp_path, monkeypatch):
+    """The library check may read the same files first."""
+    start = FlacReader.start
+    monkeypatch.setattr(FlacReader, "start", lambda self: None)
+    with over_a_cd(tmp_path, blown_up=False) as (client, old):
+        checks = client.app.state.searcher.flac_checks()
+        check_files([old, *(tmp_path / "downloads").rglob("*.flac")], checks)
+        client.app.state.flac._loop.call_soon_threadsafe(
+            lambda: start(client.app.state.flac)
+        )
+
+        assert read_sound(client)["copies"]["state"] == "better"
