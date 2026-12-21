@@ -330,18 +330,19 @@
   function transferOf(op: Operation): string {
     const transfer = modeWordOf(op);
     return op.files.some((file) => file.converted)
-      ? t("web_transfer_converted", "{transfer}, converted to MKV", { transfer })
+      ? t("web_transfer_converted", "{transfer}, then convert to MKV", { transfer })
       : transfer;
   }
 
+  /** The file mode of a rename, named as in the Settings. */
   function modeWordOf(op: Operation): string {
     switch (op.files[0]?.mode) {
       case "link":
-        return t("web_transfer_link", "hard links");
+        return t("file_mode_link", "Hard link");
       case "copy":
-        return t("web_transfer_copy", "copied");
+        return t("file_mode_copy", "Copy");
       default:
-        return t("web_transfer_move", "moved");
+        return t("file_mode_move", "Move");
     }
   }
 
@@ -398,7 +399,7 @@
               },
               { label: t("web_from", "From"), value: shortPath(fromOf(open)), title: fromOf(open) },
               { label: t("web_to", "To"), value: shortPath(toOf(open)), title: toOf(open) },
-              { label: t("web_transfer", "Transfer"), value: transferOf(open) },
+              { label: t("web_transfer", "File mode"), value: transferOf(open) },
               ...languageFacts(open),
               ...metadataFacts(open),
               ...tagsFacts(open),

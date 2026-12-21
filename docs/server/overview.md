@@ -353,7 +353,13 @@ interface at each change and sends the `/api` requests to the server.
   caution) and the disks with the room left.
   Every media type has its screen (`MediaScreen`) says how many movies
   wait, where they were found and how many are recognized, to pick or not
-  found; the filters are words with their counts. A row: poster, title and
+  found. The texts name the source folders through `lib/folders.ts`: a
+  sentence about given files ("Found in …", "the files leave …") names only
+  the sources that hold them (`sourcesOf()`), every one; a general sentence
+  (the lead of the analysis page, the empty screens) lists one or two
+  sources and counts them from three ("your 6 source folders", the keys
+  `web_sources_count_in` and `web_sources_count_of`, one per grammatical
+  case); the filters are words with their counts. A row: poster, title and
   year, "was <file name>", and the 5-notch gauge, or "to pick" / "not found".
   Clicking a row opens its scene: the poster (its color lights the scene),
   title, year, a dotted sheet (quality and size from the row, file mode, the
@@ -402,7 +408,9 @@ interface at each change and sends the `/api` requests to the server.
   place) and "See the history", on the page that saw it run only: a click on
   a row opens the row instead, and a reload shows the rows. The renamed rows
   leave the list at the `rename` event that ends it. A tab without any row is
-  the centered empty screen, with the last rename of its type and its undo
+  the centered empty screen (taller than the window, it scrolls from its top
+  instead of sliding under the menu), with the last rename of its type and
+  its undo
   (`components/scene/LastRename.svelte`, shared with the analysis page;
   `lastRename()` in `lib/history.ts` skips the undone ones, the library fixes
   and the `discard` operations). The tabs of the list are All, Ready, To pick,
@@ -419,7 +427,8 @@ interface at each change and sends the `/api` requests to the server.
   "6 movies put away", from where to where, the tag `auto` and "Undone" /
   "Partly undone". Its scene: the covers fanned out, when, the title, a
   dotted sheet (put away by you or the automatic sorting, from, to, the
-  transfer; a long folder keeps its last folders, "…/torrents/complete/music",
+  file mode named as in the settings, "Move", "Hard link" or "Copy"; a long
+  folder keeps its last folders, "…/torrents/complete/music",
   whole under the mouse), the first files with "was …" (a subtitle "follows its video")
   and ↺ to put one back, then **Undo this** (or **Undo the rest**). A
   `discard` operation reads "1 file put in the trash", from its source, with
@@ -456,7 +465,9 @@ interface at each change and sends the `/api` requests to the server.
   with its bar, speed, time left and a resume after a cut, the last problem
   (with **Trust the new key** after `host_key_changed`), the items waiting for
   room, those still downloading there, the files fetched today, the next pass
-  and **Look now**. The arrival is marked "· Seedbox" among the sources.
+  and **Look now**. A long release name is cut ("…"): its column never grows
+  past the scene, so the percentage and the totals stay in view. The arrival
+  is marked "· Seedbox" among the sources.
 - **Notifications.** First the address of the server seen from outside
   (`public_url`, for the links) and the threshold of the disks
   (`low_disk_gb`). Then one line per target (`NotifyLine.svelte`), off, or
@@ -1217,7 +1228,9 @@ the home page, or `null`: see below) and `report` (`roots`, `counts`, `findings`
 as it is) and `left` (left as it is). The events send the same without the
 report, at most every 0.25 s.
 
-The Analysis page shows "Your library" between the sources and the disks:
+The Analysis page shows "Your library" between the sources and the disks,
+one line per media type that has a destination folder (comics count with
+the books; the menu keeps every type):
 `counts` (`counts`, `unavailable`, `gone`, `date`, `mark`) from
 `sok.library.counts`, kept in `options` (`library_counts`). The task of
 `Library` counts at start, then each minute when the history changed since

@@ -168,8 +168,13 @@ export interface LibraryCounts {
 }
 
 /** What the library holds, one fact per media type; a media type whose
- * folder is not there reads "unavailable", never zero. */
-export function countFacts(counts: Record<string, number>, unavailable: string[] = []): Fact[] {
+ * folder is not there reads "unavailable", never zero. With `shown`, only
+ * those types (the home keeps the types that have a destination folder). */
+export function countFacts(
+  counts: Record<string, number>,
+  unavailable: string[] = [],
+  shown?: string[],
+): Fact[] {
   const n = (key: string) => new Intl.NumberFormat(i18n.language).format(counts[key] ?? 0);
   const values: Record<string, string> = {
     movies: n("movies"),
@@ -188,7 +193,8 @@ export function countFacts(counts: Record<string, number>, unavailable: string[]
       : n("books"),
     games: n("games"),
   };
-  return MEDIA_PAGES.map((page): Fact => {
+  const pages = shown ? MEDIA_PAGES.filter((page) => shown.includes(page.mediaType!)) : MEDIA_PAGES;
+  return pages.map((page): Fact => {
     const type = page.mediaType!;
     const label = t(page.key, page.english);
     return unavailable.includes(type)

@@ -2,6 +2,7 @@
   // The screen of a media type (Movies first): what waits on the left, with
   // its filters and the selection; on the right the scene of the open row,
   // the results to pick, the covers chosen, or the end of a rename.
+  import { foldersText, listText, sourcesOf } from "../lib/folders";
   import { onMount, untrack } from "svelte";
 
   import Split from "../components/layout/Split.svelte";
@@ -1093,8 +1094,23 @@
   }
 
   const sources = $derived(settings.data?.folders.sources ?? []);
+  /** The sources in a general sentence ("The movies of … show here"):
+   * listed while there are one or two, counted beyond. */
   const sourcesText = $derived(
-    new Intl.ListFormat(i18n.language, { type: "conjunction" }).format(sources),
+    foldersText(sources, i18n.language, (n) =>
+      t("web_sources_count_of", "your {n} source folders", { n }),
+    ),
+  );
+  /** The sources that hold the files on screen, for a sentence about them
+   * ("Found in …", "the files leave …"): only theirs, every one named. */
+  const rowSourcesText = $derived(
+    listText(
+      sourcesOf(
+        active.flatMap((row) => row.files.map((file) => file.path)),
+        sources,
+      ),
+      i18n.language,
+    ) || sourcesText,
   );
 
   const facts = $derived.by<Fact[]>(() => {
@@ -1241,17 +1257,17 @@
         return t(
           "web_note_link",
           "Hard link to {folder}. The files also stay in {sources} to keep seeding.",
-          { folder, sources: sourcesText },
+          { folder, sources: rowSourcesText },
         );
       case "copy":
         return t("web_note_copy", "Copy to {folder}. The originals stay in {sources}.", {
           folder,
-          sources: sourcesText,
+          sources: rowSourcesText,
         });
       default:
         return t("web_note_move", "Moved to {folder}: the files leave {sources}.", {
           folder,
-          sources: sourcesText,
+          sources: rowSourcesText,
         });
     }
   });
@@ -1452,66 +1468,75 @@
 {/snippet}
 
 {#if rows !== null && !rows.length && !renaming}
-  <!-- Nothing to sort: the empty screen, centered. -->
+  <!-- Nothing to sort: the empty screen, centered while it fits (my-auto).
+       Taller than the window (the consoles of the games, a small window),
+       it scrolls from its top instead of sliding under the menu. -->
   <div
-    class="flex h-full flex-col items-center justify-center px-[120px] pb-10 text-center max-[699px]:px-5"
+    class="flex h-full flex-col items-center overflow-y-auto px-[120px] pb-10 text-center max-[699px]:px-5"
   >
-    <div class="relative mb-[18px] h-[190px] w-[270px] shrink-0" aria-hidden="true">
-      {#each [0, 1, 2] as i (i)}
-        <div
-          class="absolute top-3.5 h-[150px] w-[110px] rounded-xl bg-linear-135 from-key to-surface shadow-[inset_0_0_0_1px_var(--color-line),0_20px_40px_rgb(0_0_0/0.3)]"
-          style:left="{i * 80}px"
-          style:transform="rotate({(i - 1) * 8}deg) translateY({i === 1 ? 0 : 14}px)"
-          style:z-index={i === 1 ? 3 : 1}
-        ></div>
-      {/each}
-    </div>
-    <h1 class="m-0 text-[52px] leading-[1.04] font-[650] tracking-[-0.04em]">
-      {t(`web_title_no_${mediaType}`, "No movie to sort")}<span class="text-muted">.</span>
-    </h1>
-    <p class="mt-3 max-w-[640px] text-[16px] leading-[1.45] [overflow-wrap:anywhere] text-muted">
-      {t(
-        `web_empty_${mediaType}`,
-        "The movies of {sources} show here after an analysis. S.O.K finds their title, year and poster, then puts each one in its place.",
-        { sources: sourcesText },
-      )}
-    </p>
-    {#if error}<p class="mt-3 text-[14px] text-danger" role="alert">{error}</p>{/if}
-    <div class="mt-[26px] flex justify-center gap-2.5">
-      {#if analysis.running}
-        <button type="button" class="key" disabled>{t("web_analyzing", "Analyzing…")}</button>
-      {:else}
-        <button type="button" class="key key-primary" onclick={analyze}>
-          {t("web_analyze", "Analyze")}
-        </button>
-      {/if}
-      <a class="key" href="{SITE_URL}/guide" target="_blank" rel="noopener">
-        {t("web_how_it_works", "How it works")}
-      </a>
-    </div>
-    {#if last}
-      <!-- The last rename of the type, which can be undone. -->
-      <div class="mt-[30px] w-full max-w-[640px]">
-        <LastRename
-          operation={last}
-          history
-          onundone={() => {
-            last = null;
-            refreshSummary();
-          }}
-        />
-      </div>
-    {/if}
-    {#if games}
-      <p class="label mt-[34px]">
-        {tn("web_n_consoles", CONSOLES.length, "{n} console recognized", "{n} consoles recognized")}
-      </p>
-      <div class="mt-3 flex max-w-[560px] flex-wrap justify-center gap-1.5">
-        {#each CONSOLES as name (name)}
-          <span class="tag px-[7px] py-[3px]">{name}</span>
+    <div class="my-auto flex w-full flex-col items-center pt-6">
+      <div class="relative mb-[18px] h-[190px] w-[270px] shrink-0" aria-hidden="true">
+        {#each [0, 1, 2] as i (i)}
+          <div
+            class="absolute top-3.5 h-[150px] w-[110px] rounded-xl bg-linear-135 from-key to-surface shadow-[inset_0_0_0_1px_var(--color-line),0_20px_40px_rgb(0_0_0/0.3)]"
+            style:left="{i * 80}px"
+            style:transform="rotate({(i - 1) * 8}deg) translateY({i === 1 ? 0 : 14}px)"
+            style:z-index={i === 1 ? 3 : 1}
+          ></div>
         {/each}
       </div>
-    {/if}
+      <h1 class="m-0 text-[52px] leading-[1.04] font-[650] tracking-[-0.04em]">
+        {t(`web_title_no_${mediaType}`, "No movie to sort")}<span class="text-muted">.</span>
+      </h1>
+      <p class="mt-3 max-w-[640px] text-[16px] leading-[1.45] [overflow-wrap:anywhere] text-muted">
+        {t(
+          `web_empty_${mediaType}`,
+          "The movies of {sources} show here after an analysis. S.O.K finds their title, year and poster, then puts each one in its place.",
+          { sources: sourcesText },
+        )}
+      </p>
+      {#if error}<p class="mt-3 text-[14px] text-danger" role="alert">{error}</p>{/if}
+      <div class="mt-[26px] flex justify-center gap-2.5">
+        {#if analysis.running}
+          <button type="button" class="key" disabled>{t("web_analyzing", "Analyzing…")}</button>
+        {:else}
+          <button type="button" class="key key-primary" onclick={analyze}>
+            {t("web_analyze", "Analyze")}
+          </button>
+        {/if}
+        <a class="key" href="{SITE_URL}/guide" target="_blank" rel="noopener">
+          {t("web_how_it_works", "How it works")}
+        </a>
+      </div>
+      {#if last}
+        <!-- The last rename of the type, which can be undone. -->
+        <div class="mt-[30px] w-full max-w-[640px]">
+          <LastRename
+            operation={last}
+            history
+            onundone={() => {
+              last = null;
+              refreshSummary();
+            }}
+          />
+        </div>
+      {/if}
+      {#if games}
+        <p class="label mt-[34px]">
+          {tn(
+            "web_n_consoles",
+            CONSOLES.length,
+            "{n} console recognized",
+            "{n} consoles recognized",
+          )}
+        </p>
+        <div class="mt-3 flex max-w-[560px] flex-wrap justify-center gap-1.5">
+          {#each CONSOLES as name (name)}
+            <span class="tag px-[7px] py-[3px]">{name}</span>
+          {/each}
+        </div>
+      {/if}
+    </div>
   </div>
 {:else}
   <Split open={sceneOpen} onclose={() => (sceneOpen = false)}>
@@ -1560,7 +1585,7 @@
             )}
           {/if}
         {:else}
-          {t("web_found_in", "Found in {sources}.", { sources: sourcesText })}
+          {t("web_found_in", "Found in {sources}.", { sources: rowSourcesText })}
         {/if}
         {#if count("ok")}<b class="font-medium text-ink">
             {tn("web_n_ready", count("ok"), "{n} recognized", "{n} recognized")}
@@ -1760,10 +1785,10 @@
                     {@const [line, ink] = copiesText(row) ?? ["", ""]}
                     <!-- "Better version · 1080p → 4K · was …" -->
                     <div class="mt-[3px] truncate text-[12.5px] text-muted">
+                      <!-- The space before "·" is written: the one of the markup is
+                           trimmed at the start of the span. -->
                       {line}{#if ink}<span class="text-ink">{ink}</span>{/if}<span
-                        class="font-mono text-[12px] text-faint"
-                      >
-                        · {was(row)}</span
+                        class="font-mono text-[12px] text-faint">{` · ${was(row)}`}</span
                       >
                     </div>
                   {:else}

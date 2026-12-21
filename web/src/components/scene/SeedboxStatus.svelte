@@ -93,7 +93,9 @@
 
 {#if status?.enabled}
   <p class="label mt-[30px] mb-3">{t("web_seedbox", "Seedbox")}</p>
-  <div class="grid w-full gap-3 text-[14px] text-muted">
+  <!-- minmax(0, 1fr): a long release name is cut ("…"), it never widens the
+       column past the scene and pushes the percentage and totals out. -->
+  <div class="grid w-full grid-cols-[minmax(0,1fr)] gap-3 text-[14px] text-muted">
     <div class="flex [align-items:last_baseline] gap-2">
       <span class="max-w-[60%] shrink-0 truncate"
         >{status.host} · {status.protocol.toUpperCase()}</span
@@ -111,7 +113,7 @@
       <div>
         <div class="flex gap-2.5">
           <span class="min-w-0 flex-1 truncate text-ink">{status.transfer.path}</span>
-          <span class="font-mono text-[13px]">{percent} %</span>
+          <span class="shrink-0 font-mono text-[13px]">{percent} %</span>
         </div>
         <div class="mt-1.5 h-1 overflow-hidden rounded-sm bg-line-strong">
           <div class="h-full rounded-sm bg-ink" style:width="{percent}%"></div>

@@ -47,13 +47,15 @@
       onclick={follow}
       aria-current={on ? "page" : undefined}
       class={[
-        "mr-[30px] shrink-0 text-[26px] leading-[30px] font-semibold tracking-[-0.035em] max-[999px]:mr-5 max-[999px]:text-[22px]",
+        "relative mr-[30px] shrink-0 text-[26px] leading-[30px] font-semibold tracking-[-0.035em] max-[999px]:mr-5 max-[999px]:text-[22px]",
         on ? "text-ink" : "text-faint hover:text-muted",
       ]}
     >
+      <!-- The count sits in the gap after the name (absolute): it comes and
+           goes without moving the other entries. -->
       {t(page.key, page.english)}{#if waiting}<sup
           class={[
-            "ml-[3px] align-[14px] font-mono text-[11px] font-medium tracking-normal",
+            "absolute top-0 left-full ml-[3px] font-mono text-[11px] leading-none font-medium tracking-normal",
             on ? "text-accent-text" : "text-faint",
           ]}
         >
