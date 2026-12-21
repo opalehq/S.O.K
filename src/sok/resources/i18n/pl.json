@@ -1659,6 +1659,7 @@
     "web_seedbox_no_room": "Za mało miejsca.",
     "web_seedbox_no_room_detail": "{name} potrzebuje {left}; po zachowaniu zapasu zostaje {free}. Przyjdzie, gdy zrobi się miejsce.",
     "web_seedbox_still_there": "wciąż się tam pobiera",
+    "web_seedbox_checking": "w trakcie sprawdzania",
     "web_seedbox_pass_now": "Sprawdź teraz",
     "web_seedbox_first_pass": "Pierwsze sprawdzenie za chwilę.",
     "web_seedbox_try": "Wypełnij pola, a potem Sprawdź połączenie.",

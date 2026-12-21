@@ -119,6 +119,7 @@ function seedboxStatus(): SeedboxStatus {
     protocol: seedboxSettings.protocol,
     running: false,
     transfer: null,
+    fetching: null,
     last: null,
     next: null,
     today: { files: 0, bytes: 0 },

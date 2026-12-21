@@ -416,6 +416,9 @@ class PassReport:
     fetched: List[str] = field(default_factory=list)
     # Files the seedbox is still writing, or seen for the first time.
     waiting: List[str] = field(default_factory=list)
+    # Those of `waiting` whose item only has files seen for the first time:
+    # nothing shows they still move, the next pass checks their size.
+    checking: List[str] = field(default_factory=list)
     # (path, bytes left, bytes free) of the files without room.
     no_room: List[Tuple[str, int, int]] = field(default_factory=list)
     # Why the pass stopped, if it did (SeedboxError.code).
@@ -457,6 +460,9 @@ class Fetcher:
         self._stopping = False
         # The transfer running, for the screens.
         self.current: Optional[Transfer] = None
+        # The item being fetched, between its files too (current is None
+        # there), so the screens never show it as still on the seedbox.
+        self.item: Optional[str] = None
 
     def stop(self) -> None:
         """Stop at the next chunk: the .part stays, the next pass resumes."""
@@ -599,6 +605,9 @@ class Fetcher:
             report.remote_count = len(files)
             items: Dict[str, List[RemoteFile]] = {}
             moving: set = set()
+            # Items with a file whose size or date changed since the pass
+            # before: they truly still move.
+            changed: set = set()
             for file in files:
                 before = seen.get(file.path)
                 stable = before is not None and (before[0], before[1]) == (
@@ -612,10 +621,15 @@ class Fetcher:
                 items.setdefault(self._item(file), []).append(file)
                 if not stable:
                     moving.add(self._item(file))
+                    if before is not None:
+                        changed.add(self._item(file))
             for name, item in items.items():
                 if name in moving:
-                    # One of its files still moves: the whole item waits.
+                    # One of its files still moves, or is new: the whole
+                    # item waits.
                     report.waiting.extend(f.path for f in item)
+                    if name not in changed:
+                        report.checking.extend(f.path for f in item)
                     continue
                 if self._stopping:
                     break
@@ -638,6 +652,19 @@ class Fetcher:
         on_progress: Optional[Callable[[Optional[Transfer]], None]],
     ) -> None:
         """Fetch the files of an item, then move them out together."""
+        self.item = self._item(item[0])
+        try:
+            await self._fetch_files(client, item, report, on_progress)
+        finally:
+            self.item = None
+
+    async def _fetch_files(
+        self,
+        client: Client,
+        item: List[RemoteFile],
+        report: PassReport,
+        on_progress: Optional[Callable[[Optional[Transfer]], None]],
+    ) -> None:
         for file in item:
             if self._stopping:
                 return
@@ -861,6 +888,7 @@ class SeedboxRunner:
             "detail": report.detail,
             "fetched": report.fetched,
             "waiting": report.waiting,
+            "checking": report.checking,
             "no_room": [
                 {"path": path, "left": left, "free": free}
                 for path, left, free in report.no_room
@@ -954,6 +982,7 @@ class SeedboxRunner:
                 "speed": round(transfer.speed),
                 "resumed_from": transfer.resumed_from,
             },
+            "fetching": fetcher.item if fetcher is not None else None,
             "last": self._last,
             "next": self._next_date,
             "today": {"files": count, "bytes": size},

@@ -1497,6 +1497,7 @@
     "web_seedbox_no_room": "Não há espaço suficiente.",
     "web_seedbox_no_room_detail": "{name} precisa de {left}; restam {free} guardando a margem. Chega quando houver espaço.",
     "web_seedbox_still_there": "ainda a transferir lá",
+    "web_seedbox_checking": "em verificação",
     "web_seedbox_pass_now": "Ver agora",
     "web_seedbox_first_pass": "A primeira passagem chega daqui a pouco.",
     "web_seedbox_try": "Preenche os campos e depois Testar a ligação.",

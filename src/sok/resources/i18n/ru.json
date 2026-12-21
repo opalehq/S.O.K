@@ -1659,6 +1659,7 @@
     "web_seedbox_no_room": "Не хватает места.",
     "web_seedbox_no_room_detail": "{name} нужно {left}; с учётом запаса осталось {free}. Придёт, когда освободится место.",
     "web_seedbox_still_there": "ещё качается там",
+    "web_seedbox_checking": "проверяется",
     "web_seedbox_pass_now": "Проверить сейчас",
     "web_seedbox_first_pass": "Первая проверка начнётся через минуту.",
     "web_seedbox_try": "Заполни поля, затем нажми «Проверить соединение».",

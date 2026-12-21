@@ -1497,6 +1497,7 @@
     "web_seedbox_no_room": "Not enough room.",
     "web_seedbox_no_room_detail": "{name} needs {left}; {free} are left, the margin kept. It arrives once room is made.",
     "web_seedbox_still_there": "still downloading there",
+    "web_seedbox_checking": "being checked",
     "web_seedbox_pass_now": "Look now",
     "web_seedbox_first_pass": "The first pass comes in a moment.",
     "web_seedbox_try": "Fill in the fields, then Test the connection.",

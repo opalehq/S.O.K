@@ -19,13 +19,17 @@
       new Date(date),
     );
 
-  // The items still moving on the seedbox: their top folder, once each;
-  // never the one on its way here.
-  const moving = $derived(
-    [...new Set((last?.waiting ?? []).map((path) => path.split("/")[0]))].filter(
-      (name) => name !== status?.transfer?.path.split("/")[0],
-    ),
-  );
+  // The items that wait on the seedbox: their top folder, once each; never
+  // the one on its way here. An item with only new files is being checked
+  // (the next pass compares its size); one whose files changed still moves.
+  const top = (path: string) => path.split("/")[0];
+  const moving = $derived.by(() => {
+    const checking = new Set((last?.checking ?? []).map(top));
+    const here = status?.fetching ?? (status?.transfer ? top(status.transfer.path) : null);
+    return [...new Set((last?.waiting ?? []).map(top))]
+      .filter((name) => name !== here)
+      .map((name) => ({ name, checking: checking.has(name) }));
+  });
 
   const head = $derived.by(() => {
     if (!status) return "";
@@ -165,11 +169,13 @@
       </div>
     {/each}
 
-    {#each moving.slice(0, 2) as name (name)}
+    {#each moving.slice(0, 2) as item (item.name)}
       <div class="flex gap-2.5">
-        <span class="min-w-0 flex-1 truncate">{name}</span>
+        <span class="min-w-0 flex-1 truncate">{item.name}</span>
         <span class="shrink-0 text-[13px] text-faint">
-          {t("web_seedbox_still_there", "still downloading there")}
+          {item.checking
+            ? t("web_seedbox_checking", "being checked")
+            : t("web_seedbox_still_there", "still downloading there")}
         </span>
       </div>
     {/each}

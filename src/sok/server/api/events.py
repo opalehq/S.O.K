@@ -10,9 +10,10 @@
 # ===----------------------------------------------------------------------=== #
 """GET /api/events: the events of the server as server-sent events.
 
-The stream starts with the state of the analysis ("scan" event), then sends
-each event as it happens, and a comment every 15 seconds so that proxies
-keep the connection open.
+The stream starts with the state of the analysis ("scan" event) and of the
+seedbox ("seedbox" event), so that a page that reconnects after a cut (a tab
+put to sleep) is up to date again. Then it sends each event as it happens,
+and a comment every 15 seconds so that proxies keep the connection open.
 """
 
 import asyncio
@@ -37,11 +38,13 @@ def _message(event: dict) -> str:
 async def events(request: Request) -> StreamingResponse:
     bus = request.app.state.events
     first = {"type": "scan", **request.app.state.scans.summary()}
+    seedbox = {"type": "seedbox", **request.app.state.seedbox.status()}
 
     async def stream() -> AsyncIterator[str]:
         queue = bus.subscribe()
         try:
             yield _message(first)
+            yield _message(seedbox)
             while not await request.is_disconnected():
                 try:
                     event = await asyncio.wait_for(queue.get(), KEEP_ALIVE_SECONDS)
