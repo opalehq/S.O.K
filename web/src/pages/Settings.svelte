@@ -58,7 +58,9 @@
   } from "../lib/settings.svelte";
   import { chooseTheme, theme, THEME_CHOICES, type ThemeChoice } from "../lib/theme.svelte";
   import { loadWatch, watch } from "../lib/watch.svelte";
-  import { loadSeedbox, seedbox, type SeedboxTest } from "../lib/seedbox.svelte";
+  import { choice, loadSeedbox, seedbox, type SeedboxTest } from "../lib/seedbox.svelte";
+  import SeedboxChoice from "../components/scene/SeedboxChoice.svelte";
+  import { screen } from "../lib/screen.svelte";
   import { sizeText } from "../lib/disks";
   import { seedboxProblemText } from "../lib/errors";
 
@@ -97,6 +99,7 @@
     return () => {
       clearInterval(clock);
       setLight(null);
+      choice.open = false;
     };
   });
 
@@ -841,7 +844,7 @@
 
   // ------------------------------------------------------------ The scene
 
-  type Scene = "browse" | "file" | "seedbox" | "auto" | "library" | "notify" | "account";
+  type Scene = "browse" | "choice" | "file" | "seedbox" | "auto" | "library" | "notify" | "account";
   const SCENES: Partial<Record<Block, Scene>> = {
     seedbox: "seedbox",
     auto: "auto",
@@ -850,7 +853,30 @@
     account: "account",
     about: "account",
   };
-  const view = $derived<Scene>(browsing ? "browse" : (SCENES[block] ?? "file"));
+  // What to fetch from the seedbox: when asked for, and by itself beside its
+  // block at the first connection.
+  const waits = $derived(seedbox.status?.enabled ? seedbox.status.to_choose : null);
+  const choosing = $derived(
+    Boolean(waits) &&
+      (screen.narrow
+        ? choice.open
+        : block === "seedbox" && (choice.open || (Boolean(waits?.asking) && !seedboxTest))),
+  );
+  const view = $derived<Scene>(
+    browsing ? "browse" : choosing ? "choice" : (SCENES[block] ?? "file"),
+  );
+
+  // The question comes while the settings are open (the seedbox was just
+  // saved): the sheet rises by itself.
+  let asked = false;
+  let sawStatus = false;
+  $effect(() => {
+    if (!seedbox.status) return;
+    const asks = Boolean(waits?.asking);
+    if (asks && !asked && sawStatus) choice.open = true;
+    asked = asks;
+    sawStatus = true;
+  });
 
   // The example of the preview: the type whose model or folders are open.
   const example = $derived.by(() => {
@@ -1031,7 +1057,16 @@
   <p class="mt-0.5 mb-2 max-w-[600px] text-[13px] leading-[1.5] text-faint">{text}</p>
 {/snippet}
 
-<Split bind:pane onscroll={follow} open={browsing !== null} onclose={() => (browsing = null)} sheet>
+<Split
+  bind:pane
+  onscroll={follow}
+  open={browsing !== null || choosing}
+  onclose={() => {
+    browsing = null;
+    choice.open = false;
+  }}
+  sheet
+>
   <h1 class="m-0 mb-[18px] text-[50px] leading-[1.04] font-[650] tracking-[-0.04em]">
     {t("settings", "Settings")}<span class="text-muted">.</span>
   </h1>
@@ -1801,6 +1836,8 @@
         onpick={pickFolder}
         oncancel={() => (browsing = null)}
       />
+    {:else if view === "choice"}
+      <SeedboxChoice />
     {:else if view === "file"}
       <NamePreview
         label={t("web_live_preview", "Live preview")}
@@ -1865,6 +1902,12 @@
             label={t("web_seedbox_not_fetched", "Not fetched yet")}
             value={`${tested?.to_fetch ?? last?.to_fetch ?? 0} · ${sizeText(tested?.to_fetch_bytes ?? last?.to_fetch_bytes ?? 0, i18n.language)}`}
           />
+          {#if waits && !waits.asking}
+            <Line
+              label={t("web_seedbox_left_there", "Left on the seedbox")}
+              value={`${waits.files} · ${sizeText(waits.size, i18n.language)}`}
+            />
+          {/if}
           {#if tested?.free !== null && tested?.free !== undefined}
             <Line
               label={t("web_seedbox_free", "Free for the arrival")}

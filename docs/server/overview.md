@@ -165,6 +165,8 @@ JSON under `/api`. FastAPI's own `/docs` page is turned off.
 | `GET /api/seedbox`                     | Yes   | The seedbox: `settings` (no password, no key) and `status` (see [Seedbox](#seedbox))                                             |
 | `PATCH /api/seedbox`                   | Yes   | `{fields}`: changes its settings; a secret given empty is removed, one left out is kept; answers like `GET`                      |
 | `POST /api/seedbox/test`               | Yes   | `{fields}`: connects with them over the saved ones, without saving; answers `{ok, error, remote_count, to_fetch, free}`          |
+| `GET /api/seedbox/items`               | Yes   | What can be chosen: `{items: [{name, files, size}]}`, the most recent first (see [Seedbox](#seedbox))                            |
+| `POST /api/seedbox/choice`             | Yes   | `{fetch, leave}`: names of items to fetch and to leave there, then a pass; `409` with `seedbox_off`                              |
 | `POST /api/seedbox/pass`               | Yes   | A pass now (`202`); `409` with `seedbox_off` or `already_running`                                                                |
 | `POST /api/seedbox/trust-key`          | Yes   | Trusts the next key of the seedbox, after `host_key_changed`                                                                     |
 
@@ -1343,6 +1345,23 @@ disks read it like the others, and the summary of an analysis marks it
 - Two limits of this rule: another file with the name and size of a fetched one
   that is gone (a `cover.jpg`) is taken for it, and a move whose old file stays
   after the new one is complete for two passes is a copy.
+- The first time a place (host and remote folder) has files never fetched, a
+  pass only lists them (`report.asking`) and nothing is fetched until the user
+  chooses, even after a restart. `Place` keeps the place and whether it was
+  answered (`seedbox_place:<id>` in `options`); another host or folder asks
+  again, one empty at its first listing asks nothing. Once asked, only an
+  answer ends the question: an empty list may be a disk that is away. Until a
+  new place is listed, there is nothing to choose and a choice is ignored. A
+  seedbox in service in 1.7 is marked answered by a migration.
+- The choice is by item (`items_to_choose()`, `choose()`): `fetch`, `leave`, and
+  an item in neither, which came after the list was shown, is fetched. A file
+  left is `LEAVING`, then `LEFT` at the next pass; one that changed meanwhile
+  was still downloading there and is fetched. A file left follows the same rule
+  as a fetched one (new date, move) and can be chosen later.
+- `SeedboxChoice.svelte` is the list, on the scene of the settings: by itself
+  beside the Seedbox block while the server asks, over the page under 1000px,
+  and with "Choose among the rest" later. `SeedboxAsk.svelte` reminds of it on
+  the Analysis page, in the list, since a phone never shows that scene.
 - Errors carry a `code` for the screens: `unreachable`, `refused`,
   `host_key_changed`, `no_folder`, `certificate`, `arrival`, `cut`.
   `check_connection()` (the Test key) connects and counts the files without
@@ -1365,9 +1384,11 @@ analysis by hand. Its `status()` (`GET /api/seedbox` and the events `seedbox`,
 once a second during a transfer) gives the transfer running with its speed,
 `fetching` (the top folder of the item being fetched, also between two of its
 files, when no transfer runs), the last pass (`fetched`, `waiting`,
-`checking`, `no_room`, `error`, what is left to fetch), the next pass and the
-files fetched today. The host key kept in `options` is JSON, like every value
-there: `Settings.values()` reads them all.
+`checking`, `no_room`, `error`, what is left to fetch), the next pass, the
+files fetched today and `to_choose` (`asking`, the count of `items` and
+`files`, their `size`, the room `free`; null when nothing waits for a choice).
+The host key kept in `options` is JSON, like every value there:
+`Settings.values()` reads them all.
 
 `tests/server/test_seedbox.py` runs real small servers on `127.0.0.1`: an
 asyncssh SFTP server with a password and an ed25519 key, and pyftpdlib for FTP
@@ -1563,7 +1584,7 @@ new entry.
 | `processed`      | The files already processed: `path`, `size`, `mtime_ns`, `target`, `operation_id`, `date`                                                                                                                                                                          |
 | `history`        | The rename history: `id`, `position`, `date`, `kind`, `media_type`, and the `operation` as JSON                                                                                                                                                                    |
 | `tracks`         | The tracks read of the videos: `path`, `size`, `mtime_ns`, `tracks` (JSON, `null` when `mkvmerge` cannot read the file)                                                                                                                                            |
-| `seedbox_files`  | The files seen on a seedbox: `seedbox`, `path`, `size`, `mtime`, `fetched`, `date`, `gone` (since when a fetched file is no longer there)                                                                                                                          |
+| `seedbox_files`  | The files seen on a seedbox: `seedbox`, `path`, `size`, `mtime`, `fetched` (0 to fetch, 1 fetched, 2 left there, 3 just left), `date`, `gone` (since when it is no longer there)                                                                                   |
 | `notify_queue`   | The events waiting for a target (quiet hours, hourly, daily summary): `target`, `event` (JSON), `date`                                                                                                                                                             |
 
 `Database.transaction()` runs a block of statements together, under a lock: the

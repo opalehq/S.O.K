@@ -38,6 +38,7 @@
     }
     if (status.running) return t("web_seedbox_looking", "looking…");
     if (last?.error) return t("web_seedbox_stopped", "stopped");
+    if (status.to_choose?.asking) return t("web_seedbox_asks", "waits for your choice");
     if (last?.no_room.length)
       return tn(
         "web_seedbox_wait_room",
