@@ -642,6 +642,8 @@ class Fetcher:
         # The item being fetched, between its files too (current is None
         # there), so the screens never show it as still on the seedbox.
         self.item: Optional[str] = None
+        # Called with the files of each item once it is in the arrival.
+        self.on_arrived: Optional[Callable[[List[str]], None]] = None
 
     def stop(self) -> None:
         """Stop at the next chunk: the .part stays, the next pass resumes."""
@@ -880,9 +882,11 @@ class Fetcher:
                 return
             if not await self._fetch(client, file, report, on_progress):
                 return  # no room: the item waits, its files stay staged
+        arrived: List[str] = []
         for file in item:
             staged, target = self._staged(file), self._target(file)
             if not staged.exists():
+                arrived.append(str(target))
                 continue  # already in the arrival (see _fetch)
             try:
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -892,8 +896,11 @@ class Fetcher:
             except OSError as exc:
                 raise SeedboxError("arrival", str(exc)) from exc
             self._mark_fetched(file)
+            arrived.append(str(target))
             report.fetched.append(file.path)
             report.fetched_bytes += file.size
+        if self.on_arrived is not None:
+            self.on_arrived(arrived)
         _prune(self.box.arrival / STAGING)
 
     async def _fetch(
@@ -1024,8 +1031,8 @@ class SeedboxRunner:
     """Fetch from the seedbox every few minutes, beside the jobs of the server.
 
     It never holds the slot of the analyses and renames: the files it fetches
-    land in the arrival, a source, where the automatic sorting finds them at
-    its next check (or the next analysis by hand). The events "seedbox" carry
+    land in the arrival, a source, where the automatic sorting, when it is
+    on, takes each item as soon as it is whole (or the next analysis by hand). The events "seedbox" carry
     its status, and the progress of a transfer once a second.
     """
 
@@ -1053,6 +1060,9 @@ class SeedboxRunner:
         # Called after each pass with the host and the last report (the
         # notifications of the seedbox, server/notify.py).
         self.on_pass: Optional[Callable[[str, Dict[str, Any]], None]] = None
+        # Called with the files of each item that arrived (the automatic
+        # sorting, server/watcher.py).
+        self.on_arrived: Optional[Callable[[List[str]], None]] = None
 
     async def run(self) -> None:
         """Pass forever, every `minutes` of the seedbox (the task of the
@@ -1087,6 +1097,7 @@ class SeedboxRunner:
         self.running = True
         self._last_pass = self._clock()
         self._fetcher = Fetcher(self._db, box, self._margin(), self.connect)
+        self._fetcher.on_arrived = self.on_arrived
         self._publish()
         try:
             report = await self._fetcher.run_pass(self._on_progress)

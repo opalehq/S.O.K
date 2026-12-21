@@ -59,6 +59,7 @@
   import { chooseTheme, theme, THEME_CHOICES, type ThemeChoice } from "../lib/theme.svelte";
   import { loadWatch, watch } from "../lib/watch.svelte";
   import { choice, loadSeedbox, seedbox, type SeedboxTest } from "../lib/seedbox.svelte";
+  import SortKey from "../components/settings/SortKey.svelte";
   import SeedboxChoice from "../components/scene/SeedboxChoice.svelte";
   import { screen } from "../lib/screen.svelte";
   import { sizeText } from "../lib/disks";
@@ -1408,6 +1409,11 @@
               min
             </label>
           </Line>
+          <SortKey
+            open={openLine === "sortkey"}
+            ontoggle={() => toggle("sortkey")}
+            address={String(data.settings.public_url || location.origin)}
+          />
           <!-- A better version for sure: no Replace to wait for. -->
           <div class="mt-3">
             <Switch

@@ -14,16 +14,22 @@ One account, created on the first visit or from SOK_USERNAME and
 SOK_PASSWORD. The password is hashed with Argon2. A login opens a session
 of 30 days, kept in a cookie; the database only holds the SHA-256 of its
 token. After 5 failed logins, the next attempts wait 30 seconds.
+
+The sort key lets another program say that a download is finished
+(server/api/sort_now.py), and nothing else. The database holds its SHA-256
+only: it is shown once, when it is made.
 """
 
 import hashlib
+import hmac
+import json
 import logging
 import os
 import secrets
 import threading
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Callable, List, Optional
+from typing import Callable, Dict, List, Optional
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
@@ -37,6 +43,9 @@ SESSION_DAYS = 30
 MAX_FAILURES = 5
 WAIT_SECONDS = 30
 MIN_PASSWORD_LENGTH = 8
+
+# The sort key in the options table: {"hash", "created"}.
+SORT_KEY = "sort_key"
 
 
 def auth_disabled() -> bool:
@@ -252,3 +261,34 @@ class Accounts:
             db.execute(
                 "DELETE FROM sessions WHERE token_hash = ?", (_token_hash(token),)
             )
+
+    def make_sort_key(self) -> str:
+        """A new sort key; the one before no longer works."""
+        key = secrets.token_urlsafe(32)
+        value = {"hash": _token_hash(key), "created": _iso(self._now())}
+        with self._db.transaction() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO options (key, value) VALUES (?, ?)",
+                (SORT_KEY, json.dumps(value)),
+            )
+        return key
+
+    def remove_sort_key(self) -> None:
+        with self._db.transaction() as db:
+            db.execute("DELETE FROM options WHERE key = ?", (SORT_KEY,))
+
+    def _sort_key(self) -> Optional[Dict[str, str]]:
+        with self._db.transaction() as db:
+            row = db.execute(
+                "SELECT value FROM options WHERE key = ?", (SORT_KEY,)
+            ).fetchone()
+        return json.loads(row["value"]) if row else None
+
+    def sort_key_created(self) -> Optional[str]:
+        """When the sort key was made; None without one."""
+        kept = self._sort_key()
+        return kept["created"] if kept else None
+
+    def sort_key_valid(self, key: str) -> bool:
+        kept = self._sort_key()
+        return kept is not None and hmac.compare_digest(kept["hash"], _token_hash(key))

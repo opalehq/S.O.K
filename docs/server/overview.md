@@ -103,6 +103,7 @@ pull it without logging in.
 | `server/api/renames.py`                       | The routes of the renames and of the history                                                |
 | `server/api/web.py`                           | Serves the built interface (`web/dist`)                                                     |
 | `server/watcher.py`, `server/api/watch.py`    | `Watcher`: the automatic sorting of the source folders; `GET /api/watch`                    |
+| `server/api/sort_now.py`                      | `POST /api/sort-now`, called by a download client, and its key (`/api/sort-key`)            |
 | `server/notify.py`                            | `Notifier`: the events to each target (Discord, ntfy, Gotify, Telegram, e-mail, Apprise, Jellyfin, Plex, a webhook, a script); the queue |
 | `server/notify_render.py`                     | What a notification says (`message()`), and how each service shows it                       |
 | `server/library.py`, `server/api/library.py`  | `Library`: the check of the library, its last report, its fixes, the night work; its routes |
@@ -142,6 +143,8 @@ JSON under `/api`. FastAPI's own `/docs` page is turned off.
 | `POST /api/to-check`                   | Yes   | `{path, kind}`: gives a file to check its type and searches its row; answers the summary                                         |
 | `GET /api/events`                      | Yes   | Server-sent events (see [Live events](#live-events))                                                                             |
 | `GET /api/watch`                       | Yes   | The automatic sorting: on or off, last check, last run (see [Automatic sorting](#automatic-sorting))                             |
+| `POST /api/sort-now`                   | Key   | `{name}`: a download its client says finished (`202`); `401` `wrong_key`, `404` `not_found`, `409` `auto_sort_off`, `422` `no_name`               |
+| `/api/sort-key`                        | Yes   | `GET` when the key was made, `POST` a new one (given this once), `DELETE` (see [Automatic sorting](#automatic-sorting))          |
 | `GET /api/rows?type=movies`            | Yes   | The rows of a tab (see [Rows](#rows))                                                                                            |
 | `GET /api/rows/{id}`                   | Yes   | One row                                                                                                                          |
 | `PATCH /api/rows/{id}`                 | Yes   | `{selected?, destination?, folder?}`: picks a candidate (the row is then Ready), a destination folder, or the folder of a series |
@@ -1173,7 +1176,7 @@ Every 30 seconds (`TICK`) it looks at the clock; when `auto_sort` is on and
 2. lists the files of the source folders with their size and `mtime_ns`
    (`snapshot()`), without hidden files and downloads in progress
    (`PARTIAL_SUFFIXES`: `.part`, `.partial`, `.!qb`, `.!ut`, `.crdownload`,
-   `.download`);
+   `.download`, `.fret`);
 3. keeps the **finished** files: those with the same size and date as at the
    check before. The first check after a start, or after the switch is turned
    on, only learns the files;
@@ -1192,6 +1195,24 @@ Every 30 seconds (`TICK`) it looks at the clock; when `auto_sort` is on and
    the rename, and a failure leaves it on its row with why. A Ready row that
    nobody released (found again by an analysis after an undo, say) is never
    taken without a new file.
+
+A download client can say that a download is finished: `POST /api/sort-now`
+with its `name`, in a form or in JSON, and the sort key, in
+`Authorization: Bearer <key>` or `X-Api-Key`. `Watcher.sort_now()` looks for a file or a folder of this name in
+the source folders, at any depth; of a path, only the last part counts, since
+the client may see the folders under other paths. It wakes the task, which
+sorts these files once they stay the same for `SETTLE` (5) seconds, and only
+them: the others may still be written. A row that also holds files not said
+finished is left to the checks. After `GIVE_UP` (10 minutes) of changes,
+they are left to the checks. The key opens this route only; `options` keeps its
+SHA-256 (`sort_key`), so it is shown once, when it is made: `SortKey.svelte`,
+a line of the Automatic sorting block, gives it with the command to paste in
+qBittorrent or Transmission (`sortCommand()` in `sortKey.ts`), at the
+`public_url`, else the address of the page.
+
+What the seedbox brings takes the same way: `SeedboxRunner.on_arrived` gives
+each item to `Watcher.arrived()` once it is whole in the arrival, even while
+the pass goes on with the next one.
 
 The analyses and renames have `auto` set (columns of `scans` and `renames`, and
 in their summaries). The last run is kept in the `options` table
