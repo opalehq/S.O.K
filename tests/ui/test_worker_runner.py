@@ -11,6 +11,7 @@
 import threading
 
 from PySide6.QtCore import QObject, Signal
+from PySide6.QtWidgets import QWidget
 
 from sok.ui.controllers.worker_runner import WorkerRunner
 
@@ -62,3 +63,17 @@ def test_error_callback_runs_in_the_gui_thread(qtbot):
 
     qtbot.waitUntil(lambda: len(calls) == 1)
     assert calls == [("boom", True)]
+
+
+def test_a_runner_is_free_after_each_worker(qtbot):
+    """The thread was sometimes deleted before the runner knew it ended: it
+    stayed busy, about once in a hundred runs."""
+    parent = QWidget()
+    qtbot.addWidget(parent)
+    runner = WorkerRunner(parent)
+
+    for _ in range(500):
+        runner.run(FakeWorker(), lambda *_: None, lambda _err: None)
+        qtbot.waitUntil(lambda: not runner.is_running(), timeout=2000)
+
+    assert not runner._callbacks
