@@ -1425,6 +1425,7 @@
     "flac_note_checking": "S.O.K liest den Klang dieser FLAC, bevor es sie vergleicht: ein paar Sekunden.",
     "flac_note_pick": "Dieses FLAC wurde wohl aus einer komprimierten Datei erstellt (MP3, AAC…): Es gilt nicht als bessere Version. <b>Du entscheidest.</b>",
     "flac_note_ready": "Dieses FLAC wurde wohl aus einer komprimierten Datei erstellt (MP3, AAC…). Deine Bibliothek hat dieses Album nicht: <b>Es wird wie die anderen einsortiert</b>, und die Prüfung der Bibliothek weist darauf hin.",
+    "history_suspect_flac": "Verdächtiges FLAC",
     "flac_more_suspect_one": "+ {n} verdächtiger Titel",
     "flac_more_suspect_other": "+ {n} verdächtige Titel",
     "music_write_tags": "Infos in die Titel schreiben",

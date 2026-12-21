@@ -2217,7 +2217,11 @@ class BatchPage(QWidget):
             elif entry.status != STATUS_DONE:
                 entry.phase = "stays"
         worker = BatchOrganizeWorker(
-            mappings, str(dest), self.organize_method(), replacing=replacing
+            mappings,
+            str(dest),
+            self.organize_method(),
+            replacing=replacing,
+            flac=self.flac_checks(),
         )
         self._run = _Run(
             worker=worker,

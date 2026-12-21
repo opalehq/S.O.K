@@ -143,6 +143,7 @@ class BatchOrganizeWorker(BaseWorker):
         organize: OrganizeBatch,
         config=None,
         replacing: Optional[Dict[str, str]] = None,
+        flac: Any = None,
     ):
         """Initialize the worker.
 
@@ -154,8 +155,11 @@ class BatchOrganizeWorker(BaseWorker):
             config: Optional ConfigManager.
             replacing: Source file -> the copy of the library it replaces
                 (a better version); passed to organize only when given.
+            flac: The fake FLAC verdicts (flac_check.shared) the history
+                keeps of the tracks, or None.
         """
         super().__init__(config)
+        self._flac = flac
         self._mappings = mappings
         self._dest = dest_path
         self._organize = organize
@@ -233,7 +237,13 @@ class BatchOrganizeWorker(BaseWorker):
             # Their names follow the title and number they get.
             tagger.name_tracks(self._mappings)
         sheets = self._sheets()
+        heard: Dict[str, Any] = {}
+        if self._flac is not None:
+            from sok.library.flac_check import hear
+
+            heard = hear([file for file, _ in self._mappings], self._flac)
         with record(content_kind(self._mappings[0][1])) as journal:
+            journal.flac = heard
             try:
                 more: Dict[str, Any] = (
                     {"replacing": self._replacing} if self._replacing else {}

@@ -250,3 +250,49 @@ def test_one_file_left_over_is_listed(qtbot):
 
     assert len(scene._lines) == 5
     assert scene._more.isHidden()
+
+
+def test_the_suspect_flac_of_an_album_come_first_with_their_clue(qtbot, rename_history):
+    cut = {"status": "suspect", "clue": "cut", "cutoff_hz": 16000}
+    album = Operation(
+        id="album",
+        date="2026-12-21T15:42:00",
+        kind="album",
+        moves=[
+            Move(f"/in/{i}.flac", f"/out/{i}.flac", flac={"status": "ok"})
+            for i in range(1, 9)
+        ],
+    )
+    album.moves[6].flac = dict(cut)
+    # Put back: no longer in the library.
+    album.moves[7].flac, album.moves[7].undone = dict(cut), True
+    rename_history.add(album)
+    page = HistoryPage()
+    qtbot.addWidget(page)
+
+    # A scene of its own: the one of the page would undo the file for real.
+    scene = history_page.HistoryScene()
+    qtbot.addWidget(scene)
+    scene.show_operation(album)
+    asked = []
+    scene.undo_file.connect(asked.append)
+
+    assert page._rows[0]._suspect
+    assert (tr("history_suspect_flac", "Suspect FLAC"), "1 track") in (
+        scene._sheet._fields
+    )
+    assert [line.new.text() for line in scene._lines][:2] == ["7.flac", "1.flac"]
+    assert "16" in scene._lines[0].was.text()
+    # The key still puts that very file back.
+    scene._lines[0].button.clicked.emit()
+    assert asked == [6]
+
+
+def test_an_album_with_nothing_suspect_says_nothing(qtbot, rename_history):
+    rename_history.add(operation("a"))
+    page = HistoryPage()
+    qtbot.addWidget(page)
+
+    assert not page._rows[0]._suspect
+    labels = [label for label, _ in page._scene._sheet._fields]
+    assert tr("history_suspect_flac", "Suspect FLAC") not in labels

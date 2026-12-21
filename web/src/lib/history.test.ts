@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { lastRename, type Operation } from "./history";
+import { lastRename, suspectFiles, type Operation } from "./history";
 
 function op(id: string, extra: Partial<Operation> = {}): Operation {
   return {
@@ -29,5 +29,18 @@ describe("lastRename", () => {
     expect(lastRename(list)?.id).toBe("a");
     expect(lastRename(list, "movies")?.id).toBe("b");
     expect(lastRename(list, "music")).toBeNull();
+  });
+});
+
+describe("suspectFiles", () => {
+  it("leaves out the tracks put back, clean or not read yet", () => {
+    const files = [
+      { index: 0, flac: { status: "suspect" }, undone: false },
+      { index: 1, flac: { status: "suspect" }, undone: true },
+      { index: 2, flac: { status: "ok" }, undone: false },
+      { index: 3, flac: { status: "pending" }, undone: false },
+      { index: 4, flac: null, undone: false },
+    ] as Operation["files"];
+    expect(suspectFiles(op("a", { files })).map((file) => file.index)).toEqual([0]);
   });
 });

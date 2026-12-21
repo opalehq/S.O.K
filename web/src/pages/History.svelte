@@ -11,10 +11,12 @@
   import { posterColor } from "../lib/color";
   import { sizeText } from "../lib/disks";
   import { errorText } from "../lib/errors";
+  import { clueText } from "../lib/flac";
   import {
     forgetProcessed,
     loadHistory,
     loadProcessed,
+    suspectFiles,
     undo,
     type Operation,
     type ProcessedFile,
@@ -26,8 +28,7 @@
   import { setLight } from "../lib/light.svelte";
   import { decoded, follow, hold, href, router } from "../lib/router.svelte";
   import { bigPosterUrl, posterUrl } from "../lib/rows";
-  import { renames } from "../lib/renames.svelte";
-  import { refreshSummary, startScan } from "../lib/scan.svelte";
+  import { analysis, refreshSummary, startScan } from "../lib/scan.svelte";
   import { loadSettings, settings } from "../lib/settings.svelte";
 
   let operations = $state<Operation[] | null>(null);
@@ -61,9 +62,10 @@
     };
   });
 
-  // Both lists, for their counts; read again after each rename.
+  // Both lists, for their counts; read again after each rename, and once the
+  // sound of the new FLAC is read.
   $effect(() => {
-    void renames.current?.status;
+    void analysis.changes;
     const release = hold();
     loadHistory()
       .then((found) => {
@@ -403,6 +405,7 @@
               ...languageFacts(open),
               ...metadataFacts(open),
               ...tagsFacts(open),
+              ...flacFacts(open),
             ]
           : [],
   );
@@ -489,9 +492,28 @@
     return list;
   }
 
-  // The files of the scene: the first ones, each with its subtitles.
+  /** The tracks that are suspect FLAC. */
+  function flacFacts(op: Operation): Fact[] {
+    const n = suspectFiles(op).length;
+    if (!n) return [];
+    return [
+      {
+        label: t("history_suspect_flac", "Suspect FLAC"),
+        value: tn("web_n_tracks", n, "{n} track", "{n} tracks"),
+        tone: "caution",
+      },
+    ];
+  }
+
+  // The files of the scene: the first ones, each with its subtitles; the
+  // suspect FLAC of an album before its other tracks.
   const FILES_SHOWN = 4;
-  const sceneFiles = $derived(open ? open.files.slice(0, FILES_SHOWN) : []);
+  const sceneFiles = $derived.by(() => {
+    if (!open) return [];
+    const suspect = suspectFiles(open);
+    const others = open.files.filter((file) => !suspect.includes(file));
+    return [...suspect, ...others].slice(0, FILES_SHOWN);
+  });
   const moreFiles = $derived(open ? Math.max(0, open.files.length - FILES_SHOWN) : 0);
 
   const processedFacts = $derived.by<Fact[]>(() => {
@@ -719,7 +741,12 @@
                   >
                     {opTitle(op)}
                   </div>
-                  <div class="truncate text-[13px] text-muted">{rowText(op)}</div>
+                  <div class="truncate text-[13px] text-muted">
+                    {#if suspectFiles(op).length}
+                      <span class="text-caution">{t("history_suspect_flac", "Suspect FLAC")}</span> ·
+                    {/if}
+                    {rowText(op)}
+                  </div>
                 </div>
                 <span class="flex items-center justify-end gap-2 text-[13px] text-muted">
                   {#if op.auto}<span class="tag">auto</span>{/if}
@@ -881,6 +908,12 @@
                   <div class="mt-0.5 truncate text-[12px] text-caution">
                     {t("web_purged_on", "emptied from the trash on {day}", {
                       day: shortDay(file.purged),
+                    })}
+                  </div>
+                {:else if file.flac?.status === "suspect" && !back}
+                  <div class="mt-0.5 text-[12px] text-caution">
+                    {t("web_library_suspect_copy", "suspect: {clue}", {
+                      clue: clueText(file.flac),
                     })}
                   </div>
                 {:else}

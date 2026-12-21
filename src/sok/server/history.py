@@ -227,6 +227,8 @@ def describe(
                 # puts the old ones back.
                 "tags": move.tags,
                 "tags_error": move.tags_error,
+                # What the fake FLAC check says of a lossless track.
+                "flac": move.flac,
                 "undone": move.undone,
                 # The day the S.O.K trash was emptied of it: it can no
                 # longer be put back.

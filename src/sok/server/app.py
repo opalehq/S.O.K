@@ -131,8 +131,12 @@ def create_app(folder: Optional[Path] = None) -> FastAPI:
         if auth_disabled():
             logger.warning("SOK_AUTH=none: the login is turned off")
         # The sound of the new FLAC, read after each comparison of copies.
-        app.state.flac = FlacReader(db, app.state.searcher, app.state.events)
+        # And that of the tracks sorted before it was read, for the History.
+        app.state.flac = FlacReader(
+            db, app.state.searcher, app.state.events, app.state.history
+        )
         app.state.flac.attach()
+        app.state.renamer.on_unread = app.state.flac.start
         # The seedbox, fetched into its arrival folder beside the jobs.
         app.state.seedbox = SeedboxRunner(db, app.state.settings, app.state.events)
         app.state.seedbox.on_pass = app.state.notifier.seedbox_pass

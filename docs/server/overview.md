@@ -1546,13 +1546,27 @@ to 3 posters of the rows it renamed, kept in the result of its rename by
 [Conversion to MKV](#conversion-to-mkv)), `languages` and `languages_error`
 (see [Track languages](#track-languages)), `metadata` and `metadata_error`
 (see [Information in the files](#information-in-the-files)), `undone`,
-`follows` (the new path of the video of a subtitle), `purged` (the day the
+`flac` (what the fake FLAC check says of a lossless track, see below, `null`
+when it is not checked), `follows` (the new path of the video of a subtitle),
+`purged` (the day the
 S.O.K trash was emptied of it: it can no longer be put back). An operation of
 the library check (kind `library`, no `media_type`) also gives
 `removed_folders` (the empty folders it removed) and `folders_back` (undoing
 made them again). The scene says "moved,
 converted to MKV", the track languages written and the videos whose
 languages were not, and the videos whose information was written or not.
+
+With `find_suspect_flac` on, a sort (`Renamer._rename()`) takes the verdict of each
+lossless track before it moves and gets its tags (`flac_check.hear()`):
+`{"status": "ok"}`, `"suspect"` with its `clue` and `codec` or `cutoff_hz`,
+`"unreadable"`, or `"pending"` for a track sorted before its sound was read (a
+new album sorted on its own does not wait for it). `FlacReader` reads the
+pending ones at their new place, after the sort or at the next start of the
+server, and `flac_check.learn()` gives the history their verdict. A sort
+already in the history before that says nothing: its tracks are not read
+again. The History page says "Suspect
+FLAC" on the row, counts the tracks in the sheet, and lists them before the
+other files with their clue; it reads the history again at the event `flac`.
 
 `POST /api/history/{id}/undo` undoes the whole operation, or with `{"index"}`
 one file and its subtitles. It answers `restored` (the paths put back),
