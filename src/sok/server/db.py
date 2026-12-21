@@ -174,6 +174,9 @@ MIGRATIONS: List[str] = [
     """
     ALTER TABLE rows ADD COLUMN copies_left INTEGER NOT NULL DEFAULT 0;
     """,
+    """
+    ALTER TABLE seedbox_files ADD COLUMN gone TEXT;
+    """,
 ]
 
 
