@@ -127,6 +127,10 @@ export interface Row {
   /** Whether it waits for Replace (a better or unsure copy) or is left
    * (every file already there as good): never sorted until then. */
   copies_pending?: boolean;
+  /** Left in the downloads (S.O.K Server 1.8): the library already has
+   * every file as good, or the user kept the old copy. Never sorted, and no
+   * longer to pick; "Replace anyway" still takes it. */
+  copies_left?: boolean;
   /** The fake FLAC check of the lossless tracks of a music row; null
    * without any, or with the setting find_suspect_flac off. */
   flac?: FlacSummary | null;
@@ -218,6 +222,7 @@ export interface SeriesFolder {
  * folder (or a video for its languages or for Replace, a PDF of images for
  * comic or book) is to pick, though its match is Ready. */
 export function statusOf(row: Row): RowStatus {
+  if (row.copies_left) return "left";
   return row.folder_pending || row.language_pending || row.kind_pending || row.copies_pending
     ? "ambiguous"
     : row.status;
@@ -255,6 +260,13 @@ export async function loadSheet(id: number): Promise<Sheet | null> {
 
 export async function loadRows(mediaType: string): Promise<Row[]> {
   return (await api<{ rows: Row[] }>(`/api/rows?type=${mediaType}`)).rows;
+}
+
+/** Send the files of a left row to the S.O.K trash of their source; the
+ * History puts them back. Answers the id of the History operation. */
+export async function discardRow(id: number): Promise<string | null> {
+  return (await api<{ operation: string | null }>(`/api/rows/${id}/discard`, { method: "POST" }))
+    .operation;
 }
 
 export function changeRow(

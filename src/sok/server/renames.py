@@ -64,7 +64,8 @@ from sok.file_operations.track_languages import TrackLanguageError, fill_languag
 from sok.server import copies
 from sok.server.db import Database
 from sok.server.events import EventBus
-from sok.server.history import History
+from sok.library.better_version import discard as discard_file
+from sok.server.history import DISCARD_KIND, History
 from sok.server.jobs import RENAME, Busy, Jobs
 from sok.server.metadata import poster_path, video_info
 from sok.server.notify import Notifier
@@ -116,6 +117,14 @@ class RenameError(Exception):
 
     def detail(self) -> Dict[str, str]:
         return {"code": self.code, **self.details}
+
+
+def _inside(path: Path, folder: Path) -> bool:
+    try:
+        Path(os.path.abspath(path)).relative_to(folder)
+    except ValueError:
+        return False
+    return True
 
 
 def _now() -> str:
@@ -222,6 +231,63 @@ class Renamer:
         )
         self._publish()
         return rename_id
+
+    def discard(self, row_id: int) -> Optional[str]:
+        """Send the files of a left row (copies.left: the library already
+        has them, or the user kept the old copy) to the S.O.K trash of their
+        source, as one operation of the History that undoing puts back. The
+        row goes; with a hard link or a copy, the torrent stops seeding.
+
+        Returns:
+            The id of the History operation (None when no file moved).
+
+        Raises:
+            RenameError: unknown_row, not_left, scan_running or
+                already_running, missing_files (none of its files is still
+                in a source), discard_failed (none could move: the row stays).
+        """
+        with self._db.transaction() as conn:
+            row = conn.execute("SELECT * FROM rows WHERE id = ?", (row_id,)).fetchone()
+        if row is None:
+            raise RenameError("unknown_row")
+        if not row["copies_left"]:
+            raise RenameError("not_left")
+        try:
+            self._jobs.check(RENAME)
+        except Busy as exc:
+            raise RenameError(exc.code) from exc
+        sources = [
+            Path(os.path.abspath(s))
+            for s in (self._settings.sources() if self._settings is not None else [])
+        ]
+        files = [
+            Path(f)
+            for f in json.loads(row["files"])
+            if os.path.isfile(f) and any(_inside(Path(f), s) for s in sources)
+        ]
+        if not files:
+            raise RenameError("missing_files")
+        failed: List[str] = []
+        with record(DISCARD_KIND, store=self._history) as journal:
+            for file in files:
+                try:
+                    discard_file(file, sources, journal)
+                except OSError as exc:
+                    logger.warning("Not sent to the trash: %s: %s", file, exc)
+                    failed.append(str(file))
+        if len(failed) == len(files):
+            raise RenameError("discard_failed")
+        with self._db.transaction() as conn:
+            if failed:
+                # The files that could not move stay in the row.
+                conn.execute(
+                    "UPDATE rows SET files = ? WHERE id = ?",
+                    (json.dumps(failed), row_id),
+                )
+            else:
+                conn.execute("DELETE FROM rows WHERE id = ?", (row_id,))
+        self._publish()
+        return journal.operation_id
 
     def _ready_rows(self, media_type: str, row_ids: Optional[List[int]]) -> List[Any]:
         with self._db.transaction() as conn:

@@ -118,6 +118,8 @@ class Entry:
     copies: Optional[List[Any]] = None
     copies_for: Tuple[Any, ...] = ()
     replace: bool = False
+    # The user kept the old copy of the library: left, never sorted.
+    kept: bool = False
 
     @property
     def key(self) -> Path:

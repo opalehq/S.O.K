@@ -629,7 +629,7 @@ class BatchPage(QWidget):
             checked_for = (str(dest), tuple(str(target) for _, target in pairs))
             if entry.copies_for == checked_for:
                 continue
-            entry.replace, entry.copies_for = False, checked_for
+            entry.replace, entry.kept, entry.copies_for = False, False, checked_for
             # From the names and the History at once; the files are read
             # in the background when a name does not tell the resolution.
             try:
@@ -679,12 +679,19 @@ class BatchPage(QWidget):
         # The runner ends once this returns.
         QTimer.singleShot(0, self._read_copies)
 
-    def _toggle_replace(self) -> None:
-        """Replace the copy of the library with the item, or no longer."""
+    def _replace(self) -> None:
+        """Replace the copy of the library with the item."""
+        self._set_replace(True)
+
+    def _keep_old(self) -> None:
+        """Keep the copy of the library: the item is left, never sorted."""
+        self._set_replace(False)
+
+    def _set_replace(self, replace: bool) -> None:
         entry = self._list.entry(self._list.current())
         if entry is None:
             return
-        entry.replace = not entry.replace
+        entry.replace, entry.kept = replace, not replace
         self._list.refresh_row(entry.key)
         self._update_summary()
         self._refresh_action_state()
@@ -700,15 +707,19 @@ class BatchPage(QWidget):
             and entry is not None
             and entry.status == STATUS_OK
         )
-        self._replace_btn.setVisible(shown)
-        if shown and entry is not None:
-            if entry.replace:
-                text = tr("copies_keep_old", "Keep the old one")
-            elif now in (copies_ui.BETTER, copies_ui.UNSURE):
-                text = tr("copies_replace", "Replace")
-            else:
-                text = tr("copies_replace_anyway", "Replace anyway")
-            self._replace_btn.setText(text)
+        # Waiting: Replace and Keep the old one. Replaced: Keep the old one.
+        # Left (as good, or kept): Replace anyway.
+        waiting = shown and entry is not None and copies_ui.waits(entry)
+        replaced = shown and entry is not None and entry.replace
+        self._replace_btn.setVisible(shown and not replaced)
+        self._keep_btn.setVisible(waiting or replaced)
+        self._replace_btn.set_primary(waiting)
+        if shown and not replaced:
+            self._replace_btn.setText(
+                tr("copies_replace", "Replace")
+                if waiting
+                else tr("copies_replace_anyway", "Replace anyway")
+            )
 
     def copies_extra(self, entry: Entry) -> Optional[QWidget]:
         """What the scene shows between the title and the sheet for an item
@@ -732,7 +743,7 @@ class BatchPage(QWidget):
         now = copies_ui.state(entry)
         days = copies_ui.trash_days(get_config_manager())
         # A pack shows what Replace would do; a file, once it is sure.
-        goes = entry.replace or now == copies_ui.BETTER
+        goes = entry.replace or (now == copies_ui.BETTER and not entry.kept)
         if len(entry.files) > 1:
             leaving = [
                 v for f, v in zip(entry.files, entry.copies or []) if v is not None
@@ -796,10 +807,21 @@ class BatchPage(QWidget):
                 )
         else:
             label, path = tr("copies_already_here", "Already here"), old
-            if now == copies_ui.UNSURE:
+            if entry.kept:
+                note = tr(
+                    "copies_note_kept",
+                    "You <b>keep the old one</b>. This file stays where it is.",
+                )
+            elif now == copies_ui.UNSURE:
                 note = tr(
                     "copies_note_unsure",
                     "S.O.K cannot read the quality of the old file. <b>Your call.</b>",
+                )
+            elif verdict.reason == "identical":
+                note = tr(
+                    "copies_note_identical",
+                    "Your library already has <b>this very file</b>. "
+                    "This one stays where it is.",
                 )
             elif verdict.reason == "same":
                 note = tr(
@@ -1070,8 +1092,14 @@ class BatchPage(QWidget):
         # For an item the library has: Replace first. In a narrow column
         # "This is not it" is the first key to go to the row under.
         self._replace_btn = self._scene.add_action()
-        self._replace_btn.clicked.connect(self._toggle_replace)
+        self._replace_btn.clicked.connect(self._replace)
         self._replace_btn.setVisible(False)
+        # Beside Replace while a better copy waits: keep the old one.
+        self._keep_btn = self._scene.add_action(
+            tr("copies_keep_old", "Keep the old one")
+        )
+        self._keep_btn.clicked.connect(self._keep_old)
+        self._keep_btn.setVisible(False)
         self._not_it_btn = self._scene.add_action(wraps_first=True)
         self._not_it_btn.clicked.connect(self._open_picker)
         self._leave_btn = self._scene.add_action()

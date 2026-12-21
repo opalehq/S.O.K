@@ -79,6 +79,8 @@ def test_the_scene_compares_and_offers_replace(page):
     assert isinstance(page._scene._extra, CompareTable)
     assert not page._replace_btn.isHidden()
     assert page._replace_btn.text() == "Replace"
+    assert page._replace_btn._primary
+    assert not page._keep_btn.isHidden()
     assert "trash" in page._scene._destination_label.text()
 
 
@@ -86,13 +88,44 @@ def test_replace_makes_it_ready_and_sends_the_old_copy_along(page):
     dune = entries(page)["Dune"]
     page._list.set_current(dune.key)
 
-    page._toggle_replace()
+    page._replace()
 
     assert page._action_btn._count == 2
-    assert page._replace_btn.text() == "Keep the old one"
+    assert page._replace_btn.isHidden()
+    assert not page._keep_btn.isHidden()
     page._start_rename()
     worker = page.runs[0][0]
     assert worker._replacing == {str(dune.key): str(page.old)}
+
+
+def test_keep_the_old_one_leaves_it_without_a_question(page):
+    dune = entries(page)["Dune"]
+    page._list.set_current(dune.key)
+
+    page._keep_old()
+
+    assert (dune.kept, dune.replace) == (True, False)
+    assert page._row_data(dune).status == "left"
+    # Still not sorted, and no longer waiting.
+    assert page._action_btn._count == 1
+    assert page.summary().waiting == 0
+    assert page._keep_btn.isHidden()
+    assert page._replace_btn.text() == "Replace anyway"
+    assert not page._replace_btn._primary
+    _label, _path, note, _fields = page._copies_scene(dune)
+    assert "keep the old one" in note
+    assert "trash" not in page._scene._destination_label.text()
+
+
+def test_replace_after_keep_takes_it_again(page):
+    dune = entries(page)["Dune"]
+    page._list.set_current(dune.key)
+    page._keep_old()
+
+    page._replace()
+
+    assert (dune.kept, dune.replace) == (False, True)
+    assert page._action_btn._count == 2
 
 
 def test_a_new_destination_checks_again(page, tmp_path):

@@ -53,6 +53,10 @@ MEDIA_TYPE_OF_KIND = {
     "game": "games",
 }
 
+# The kind of an operation that sent new copies the user did not keep to
+# the S.O.K trash of their source (Renamer.discard): no tab, no rename.
+DISCARD_KIND = "discard"
+
 
 class UnknownOperation(LookupError):
     """No operation of the history has this id, or no file this index."""

@@ -105,6 +105,15 @@ describe("copiesStatus and copiesLine", () => {
     expect(copiesLine(left)).toEqual({ kind: "in", quality: "1080p" });
     const same = row([verdict({ verdict: "not_better", reason: "same" })], { state: "left" });
     expect(copiesLine(same)).toEqual({ kind: "same" });
+    const identical = row([verdict({ verdict: "not_better", reason: "identical" })], {
+      state: "left",
+    });
+    expect(copiesStatus(identical)).toBe("left");
+    expect(copiesLine(identical)).toEqual({ kind: "identical" });
+  });
+
+  it("say a copy whose old one is kept is left, whatever its verdict", () => {
+    expect(copiesStatus(row([verdict()], { answer: false }))).toBe("left");
   });
 
   it("say an unknown quality is to pick", () => {

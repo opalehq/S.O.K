@@ -134,6 +134,148 @@ def test_keep_the_old_one_makes_it_wait_again(better):
     assert answer.json()["copies"]["answer"] is False
 
 
+def counts(client, media_type):
+    return client.get("/api/scans/current").json()["counts"][media_type]
+
+
+def test_a_waiting_copy_is_to_pick_not_left(better):
+    (row,) = rows(better, "movies")
+
+    assert row["copies_left"] is False
+    summary = counts(better, "movies")
+    assert (summary["ambiguous"], summary["left"], summary["total"]) == (1, 0, 1)
+
+
+def test_keep_the_old_one_leaves_the_row(better):
+    (row,) = rows(better, "movies")
+
+    answer = better.patch(f"/api/rows/{row['id']}", json={"replace": False})
+
+    assert answer.json()["copies_pending"] is True
+    assert answer.json()["copies_left"] is True
+    summary = counts(better, "movies")
+    assert (summary["ambiguous"], summary["left"], summary["total"]) == (0, 1, 0)
+    assert rename(better, "movies").status_code == 409
+
+
+def test_replace_after_keep_takes_the_row_again(better):
+    (row,) = rows(better, "movies")
+    better.patch(f"/api/rows/{row['id']}", json={"replace": False})
+
+    answer = better.patch(f"/api/rows/{row['id']}", json={"replace": True})
+
+    assert answer.json()["copies_left"] is False
+    assert counts(better, "movies")["left"] == 0
+    assert rename(better, "movies").status_code == 202
+
+
+def test_an_identical_copy_is_left_without_a_question(tmp_path, folders):
+    put(folders["downloads"] / "Dune.2021.2160p.UHD.BluRay.REMUX.HDR.mkv", "same bytes")
+    put(folders["movies"] / "Dune.2021.720p.mkv", "same bytes")
+    with start(tmp_path, folders) as client:
+        (row,) = rows(client, "movies")
+
+        assert row["copies"]["state"] == "left"
+        assert row["copies"]["files"][0]["reason"] == "identical"
+        assert row["copies_left"] is True
+        assert counts(client, "movies")["total"] == 0
+
+
+def test_a_left_row_is_never_told_as_a_better_version(tmp_path, folders):
+    put(folders["downloads"] / "Dune.2021.720p.mkv", "new")
+    put(folders["movies"] / "Dune.2021.2160p.mkv", "old")
+    with start(tmp_path, folders) as client:
+        told = _told(client)
+        with client.app.state.db.transaction() as conn:
+            conn.execute("UPDATE rows SET copies_pending = 0, copies_left = 0")
+
+        client.app.state.searcher.refresh_copies()
+
+        (row,) = rows(client, "movies")
+        assert row["copies_left"] is True
+        assert told == []
+
+
+def test_a_left_copy_goes_to_the_trash_of_its_source_and_comes_back(tmp_path, folders):
+    new = put(folders["downloads"] / "Dune.2021.720p.mkv", "new")
+    put(folders["downloads"] / "Dune.2021.720p.fr.srt", "sub")
+    put(folders["movies"] / "Dune.2021.2160p.mkv", "old")
+    with start(tmp_path, folders) as client:
+        (row,) = rows(client, "movies")
+
+        answer = client.post(f"/api/rows/{row['id']}/discard")
+
+        assert answer.status_code == 200
+        assert not new.exists()
+        assert sorted(trash(folders["downloads"])) == [
+            "Dune.2021.720p.fr.srt",
+            "Dune.2021.720p.mkv",
+        ]
+        assert rows(client, "movies") == []
+        assert (folders["movies"] / "Dune.2021.2160p.mkv").read_text() == "old"
+        (operation, *_) = client.get("/api/history").json()["operations"]
+        assert (operation["id"], operation["kind"]) == (
+            answer.json()["operation"],
+            "discard",
+        )
+
+        assert (
+            client.post(f"/api/history/{operation['id']}/undo", json={}).status_code
+            == 200
+        )
+
+        assert new.read_text() == "new"
+        assert (folders["downloads"] / "Dune.2021.720p.fr.srt").exists()
+
+
+def test_a_row_that_waits_cannot_go_to_the_trash(better, folders):
+    (row,) = rows(better, "movies")
+
+    answer = better.post(f"/api/rows/{row['id']}/discard")
+
+    assert (answer.status_code, answer.json()["detail"]) == (409, "not_left")
+    assert (folders["downloads"] / "Dune.2021.2160p.WEB-DL.x265.mkv").exists()
+
+
+def test_a_left_row_stays_when_no_file_can_go_to_the_trash(
+    tmp_path, folders, monkeypatch
+):
+    from sok.server import renames
+
+    new = put(folders["downloads"] / "Dune.2021.720p.mkv", "new")
+    put(folders["movies"] / "Dune.2021.2160p.mkv", "old")
+    with start(tmp_path, folders) as client:
+        (row,) = rows(client, "movies")
+
+        def refuse(*args, **kwargs):
+            raise OSError("read-only")
+
+        monkeypatch.setattr(renames, "discard_file", refuse)
+        answer = client.post(f"/api/rows/{row['id']}/discard")
+
+        assert (answer.status_code, answer.json()["detail"]) == (409, "discard_failed")
+        assert new.exists()
+        assert [r["id"] for r in rows(client, "movies")] == [row["id"]]
+
+
+def test_an_unknown_row_cannot_go_to_the_trash(better):
+    assert better.post("/api/rows/999/discard").status_code == 404
+
+
+def test_the_trash_of_a_source_is_emptied_like_the_others(tmp_path, folders):
+    put(folders["downloads"] / "Dune.2021.720p.mkv", "new")
+    put(folders["movies"] / "Dune.2021.2160p.mkv", "old")
+    with start(tmp_path, folders) as client:
+        (row,) = rows(client, "movies")
+        client.post(f"/api/rows/{row['id']}/discard")
+        (today,) = (folders["downloads"] / ".sok-trash").iterdir()
+        old_day = today.rename(today.with_name("2020-01-01"))
+
+        client.app.state.library._purge()
+
+        assert not old_day.exists()
+
+
 def test_replace_is_refused_for_a_row_the_library_lacks(tmp_path, folders):
     put(folders["downloads"] / "Dune.2021.1080p.mkv")
     with start(tmp_path, folders) as client:
@@ -153,6 +295,7 @@ def test_a_copy_as_good_is_left_unless_replace_anyway(tmp_path, folders):
         (row,) = rows(client, "movies")
         assert row["copies"]["state"] == "left"
         assert row["copies_pending"] is True
+        assert row["copies_left"] is True
 
         client.patch(f"/api/rows/{row['id']}", json={"replace": True})
 

@@ -7,7 +7,10 @@ import { setLibraryStatus, type LibraryStatus } from "./library.svelte";
 import { setSeedboxStatus, type SeedboxStatus } from "./seedbox.svelte";
 import { setWatch, type WatchStatus } from "./watch.svelte";
 
-export type RowStatus = "pending" | "ok" | "ambiguous" | "missing";
+/** The statuses of a row; "left" is a row left in the downloads (the
+ * library already has it, or the old copy was kept), counted apart from
+ * the total of its tab. */
+export type RowStatus = "pending" | "ok" | "ambiguous" | "missing" | "left";
 
 export type Counts = Record<RowStatus | "total", number>;
 

@@ -31,9 +31,11 @@ from sok.library.better_version import (
 from sok.media.music.album import Album
 
 
-def touch(path: Path, text: str = "x") -> Path:
+def touch(path: Path, text: str = "") -> Path:
+    """A file; its own path as content by default, so that two files are
+    never identical copies (better_version.same_content) by accident."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+    path.write_text(text or str(path))
     return path
 
 

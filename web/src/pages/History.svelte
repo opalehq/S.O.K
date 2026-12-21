@@ -84,15 +84,20 @@
   });
 
   const sections = $derived(operations ? sectionsOf(operations, new Date()) : []);
+  // The lead counts the renames only: not the fixes of the library check,
+  // nor the copies sent to the trash.
+  const renamesDone = $derived(
+    (operations ?? []).filter((op) => op.kind !== "library" && op.kind !== "discard"),
+  );
   const oldest = $derived(
-    (operations ?? []).reduce(
+    renamesDone.reduce(
       (first, op) => (Date.parse(op.date) < Date.parse(first) ? op.date : first),
-      operations?.[0]?.date ?? "",
+      renamesDone[0]?.date ?? "",
     ),
   );
   const open = $derived(operations?.find((op) => op.id === openId) ?? null);
   const videoFiles = (op: Operation) => op.files.filter((file) => !file.follows);
-  const total = $derived((operations ?? []).reduce((sum, op) => sum + videoFiles(op).length, 0));
+  const total = $derived(renamesDone.reduce((sum, op) => sum + videoFiles(op).length, 0));
 
   // The light: the first cover of the operation open, or of the selection.
   $effect(() => {
@@ -260,6 +265,9 @@
             "{n} empty folders removed",
           );
     }
+    if (op.kind === "discard") {
+      return tn("web_op_discard", n, "{n} file put in the trash", "{n} files put in the trash");
+    }
     return tn(`web_op_${op.media_type}`, n, "{n} file put away", "{n} files put away");
   }
 
@@ -281,6 +289,11 @@
   }
 
   function rowText(op: Operation): string {
+    if (op.kind === "discard") {
+      return t("web_op_discard_from", "From {folder}, a copy your library already has", {
+        folder: fromOf(op),
+      });
+    }
     return op.kind === "library"
       ? t("web_op_library_in", "In {folder}", { folder: libraryFolder(op) })
       : t("web_from_to", "From {from} · to {to}", { from: fromOf(op), to: toOf(op) });
@@ -365,20 +378,32 @@
   const facts = $derived<Fact[]>(
     open && open.kind === "library"
       ? libraryFacts(open)
-      : open
+      : open && open.kind === "discard"
         ? [
-            {
-              label: t("web_put_away_by", "Put away by"),
-              value: open.auto ? t("web_by_auto", "the automatic sorting") : t("web_by_you", "you"),
-            },
+            // A copy the library already had, sent to the trash of its source.
             { label: t("web_from", "From"), value: shortPath(fromOf(open)), title: fromOf(open) },
-            { label: t("web_to", "To"), value: shortPath(toOf(open)), title: toOf(open) },
-            { label: t("web_transfer", "Transfer"), value: transferOf(open) },
-            ...languageFacts(open),
-            ...metadataFacts(open),
-            ...tagsFacts(open),
+            {
+              label: t("web_fact_trash", "Trash"),
+              value: shortPath(`${fromOf(open).replace(/\/$/, "")}/.sok-trash`),
+              title: `${fromOf(open).replace(/\/$/, "")}/.sok-trash`,
+            },
           ]
-        : [],
+        : open
+          ? [
+              {
+                label: t("web_put_away_by", "Put away by"),
+                value: open.auto
+                  ? t("web_by_auto", "the automatic sorting")
+                  : t("web_by_you", "you"),
+              },
+              { label: t("web_from", "From"), value: shortPath(fromOf(open)), title: fromOf(open) },
+              { label: t("web_to", "To"), value: shortPath(toOf(open)), title: toOf(open) },
+              { label: t("web_transfer", "Transfer"), value: transferOf(open) },
+              ...languageFacts(open),
+              ...metadataFacts(open),
+              ...tagsFacts(open),
+            ]
+          : [],
   );
 
   /** The track languages a rename wrote, and the videos it could not. */
@@ -504,7 +529,7 @@
 {#snippet fan(op: Operation, big: boolean)}
   {@const covers = op.covers?.length ? op.covers : [null]}
   {@const square = op.media_type === "music"}
-  {#if op.kind === "library" && !op.covers?.length}
+  {#if (op.kind === "library" || op.kind === "discard") && !op.covers?.length}
     <!-- A fix of the library check: the drawing of the library. -->
     <span
       class={[
@@ -642,16 +667,18 @@
       </h1>
       {#if operations?.length}
         <p class="mt-3 text-[15px] leading-[1.45] text-muted">
-          {tn(
-            "web_history_lead",
-            operations.length,
-            "{n} rename since {date}, {files} files.",
-            "{n} renames since {date}, {files} files.",
-            {
-              date: shortDay(oldest),
-              files: total,
-            },
-          )}
+          {#if renamesDone.length}
+            {tn(
+              "web_history_lead",
+              renamesDone.length,
+              "{n} rename since {date}, {files}.",
+              "{n} renames since {date}, {files}.",
+              {
+                date: shortDay(oldest),
+                files: tn("web_history_lead_files", total, "{n} file", "{n} files"),
+              },
+            )}
+          {/if}
           {t("web_history_lead_undo", "Each one can be undone while its files have not moved.")}
         </p>
       {/if}
@@ -973,7 +1000,9 @@
                 ? t("web_undo_rest", "Undo the rest")
                 : open.kind === "library"
                   ? t("web_undo_fix", "Undo this fix")
-                  : t("web_undo_this", "Undo this")}
+                  : open.kind === "discard"
+                    ? t("web_undo_discard", "Put it back")
+                    : t("web_undo_this", "Undo this")}
             </button>
           </div>
         {/if}

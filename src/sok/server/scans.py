@@ -70,6 +70,9 @@ INTERRUPTED = "interrupted"
 # batch engine (ok, ambiguous, missing).
 PENDING = "pending"
 ROW_STATUSES = (PENDING, "ok", "ambiguous", "missing")
+# The rows left in the downloads (copies.left): counted apart, not in the
+# total of a tab.
+LEFT = "left"
 # The covers of a media type the summary gives, for the Analysis screen.
 COVERS = 3
 
@@ -410,18 +413,21 @@ class Scans:
                 "SELECT * FROM scans ORDER BY id DESC LIMIT 1"
             ).fetchone()
             counts = {
-                media_type: {status: 0 for status in ROW_STATUSES}
+                media_type: {status: 0 for status in (*ROW_STATUSES, LEFT)}
                 for media_type in MEDIA_TYPES
             }
             for row in conn.execute(
+                # A row left in the downloads (a copy the library already has
+                # as good, or the old copy kept) is left, outside the total.
                 # A series waiting for the choice of its folder, a video for
                 # the languages of its tracks or for Replace (a copy in the
                 # library), a PDF of images for comic or book, is to pick.
-                "SELECT media_type, CASE WHEN folder_pending OR language_pending"
+                "SELECT media_type, CASE WHEN copies_left THEN ?"
+                " WHEN folder_pending OR language_pending"
                 " OR kind_pending OR copies_pending"
                 " THEN ? ELSE status"
                 " END AS status, COUNT(*) AS n FROM rows GROUP BY 1, 2",
-                (STATUS_AMBIGUOUS,),
+                (LEFT, STATUS_AMBIGUOUS),
             ):
                 counts[row["media_type"]][row["status"]] = row["n"]
             covers: Dict[str, List[str]] = {

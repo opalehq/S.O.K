@@ -74,3 +74,17 @@ export async function loadProcessed(): Promise<ProcessedFile[]> {
 export function forgetProcessed(paths: string[]): Promise<{ forgotten: number }> {
   return api("/api/processed/forget", { method: "POST", body: { paths } });
 }
+
+/** The last rename, which can be undone, of a media type or of any: not a
+ * fix of the library check, nor copies sent to the trash, nor one undone. */
+export function lastRename(operations: Operation[], mediaType?: string): Operation | null {
+  return (
+    operations.find(
+      (op) =>
+        !op.undone &&
+        op.kind !== "library" &&
+        op.kind !== "discard" &&
+        (mediaType === undefined || op.media_type === mediaType),
+    ) ?? null
+  );
+}
