@@ -24,6 +24,7 @@
     type LastSorting,
   } from "../lib/notifyPreview";
   import OpenBox from "../components/settings/OpenBox.svelte";
+  import SeedboxAnswer from "../components/settings/SeedboxAnswer.svelte";
   import SeedboxForm from "../components/settings/SeedboxForm.svelte";
   import SortDial from "../components/settings/SortDial.svelte";
   import Switch from "../components/settings/Switch.svelte";
@@ -62,8 +63,6 @@
   import SortKey from "../components/settings/SortKey.svelte";
   import SeedboxChoice from "../components/scene/SeedboxChoice.svelte";
   import { screen } from "../lib/screen.svelte";
-  import { sizeText } from "../lib/disks";
-  import { seedboxProblemText } from "../lib/errors";
 
   const DOCS_URL = "https://opalehq.github.io/S.O.K/";
 
@@ -1857,7 +1856,6 @@
       {@const box = seedbox.settings}
       {@const last = seedbox.status?.last}
       {@const tested = seedboxTest !== "testing" ? seedboxTest : null}
-      {@const problem = tested ? tested.error : (last?.error ?? null)}
       <p class="label mb-[22px] self-stretch">
         {t("web_live_preview", "Live preview")} · {t("web_seedbox", "Seedbox")}
       </p>
@@ -1867,59 +1865,14 @@
       >
         {#if seedboxTest === "testing"}
           <p class="text-muted">{t("testing", "Testing...")}</p>
-        {:else if !tested && !last}
+        {:else if tested || last}
+          <SeedboxAnswer answer={tested ?? last!} protocol={box?.protocol ?? "sftp"} />
+        {:else}
           <p class="text-muted">
             {box?.enabled
               ? t("web_seedbox_first_pass", "The first pass comes in a moment.")
               : t("web_seedbox_try", "Fill in the fields, then Test the connection.")}
           </p>
-        {:else if problem}
-          <p class="font-semibold text-caution">
-            {t("web_seedbox_refused_title", "Connection failed")}
-          </p>
-          <p class="leading-[1.5] text-muted">
-            {seedboxProblemText(problem, tested?.detail ?? last?.detail ?? "")}
-          </p>
-        {:else}
-          <p class="flex items-center gap-2 font-semibold">
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2.4"
-              aria-hidden="true"><path d="m5 12 5 5 9-10" /></svg
-            >
-            {t("web_seedbox_connected", "Connected in {protocol}", {
-              protocol: (box?.protocol ?? "sftp").toUpperCase(),
-            })}
-          </p>
-          <Line
-            label={t("web_seedbox_on_box", "On the seedbox")}
-            value={tn(
-              "web_n_files",
-              tested?.remote_count ?? last?.remote_count ?? 0,
-              "{n} file",
-              "{n} files",
-            )}
-          />
-          <Line
-            label={t("web_seedbox_not_fetched", "Not fetched yet")}
-            value={`${tested?.to_fetch ?? last?.to_fetch ?? 0} · ${sizeText(tested?.to_fetch_bytes ?? last?.to_fetch_bytes ?? 0, i18n.language)}`}
-          />
-          {#if waits && !waits.asking}
-            <Line
-              label={t("web_seedbox_left_there", "Left on the seedbox")}
-              value={`${waits.files} · ${sizeText(waits.size, i18n.language)}`}
-            />
-          {/if}
-          {#if tested?.free !== null && tested?.free !== undefined}
-            <Line
-              label={t("web_seedbox_free", "Free for the arrival")}
-              value={sizeText(tested.free, i18n.language)}
-            />
-          {/if}
         {/if}
       </div>
       <p class="mt-[22px] self-stretch text-[13px] leading-[1.5] text-faint">

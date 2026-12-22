@@ -2,6 +2,7 @@
   import Choice from "./Choice.svelte";
   import Line from "./Line.svelte";
   import OpenBox from "./OpenBox.svelte";
+  import SeedboxAnswer from "./SeedboxAnswer.svelte";
   import Switch from "./Switch.svelte";
   import { errorText } from "../../lib/errors";
   import { t } from "../../lib/i18n.svelte";
@@ -21,7 +22,8 @@
   // The Seedbox block of the settings: a switch, then its fields on a panel
   // (protocol, address, login, folders, rate, pace), Test and Save. The
   // password and the key never come back: a field left empty keeps them.
-  // The answer of Test shows on the scene (ontest).
+  // The answer of Test shows on the scene (ontest), and under the keys where
+  // the scene is closed (under 1000px).
   let {
     onbrowse,
     ontest,
@@ -40,6 +42,8 @@
   let done = $state(false);
   // The answer of Test took the scene: the first choice needs its key again.
   let tested = $state(false);
+  // The answer of Test, until a field changes.
+  let answer = $state<SeedboxTest | "testing" | null>(null);
 
   const value = <K extends keyof SeedboxFields>(key: K): SeedboxFields[K] =>
     key in typed ? typed[key] : (saved?.[key as keyof typeof saved] as SeedboxFields[K]);
@@ -55,6 +59,7 @@
   function set<K extends keyof SeedboxFields>(key: K, input: SeedboxFields[K]) {
     typed = { ...typed, [key]: input };
     done = false;
+    answer = null;
   }
 
   /** The typed fields as the server takes them: numbers for the numbers. */
@@ -93,10 +98,16 @@
     error = "";
     choice.open = false;
     tested = true;
-    ontest("testing");
+    answer = "testing";
+    ontest(answer);
     try {
-      ontest(await testSeedbox(fields()));
+      const sent = typed;
+      const said = await testSeedbox(fields());
+      ontest(said);
+      // A field changed meanwhile: the answer is not about what is typed.
+      if (typed === sent) answer = said;
     } catch (exc) {
+      answer = null;
       ontest(null);
       tested = false;
       error = errorText(exc);
@@ -338,5 +349,14 @@
         </button>
       {/if}
     </div>
+    {#if screen.narrow && answer}
+      <div class="mt-4 grid gap-2.5 text-[14px]" role="status">
+        {#if answer === "testing"}
+          <p class="text-muted">{t("testing", "Testing...")}</p>
+        {:else}
+          <SeedboxAnswer {answer} {protocol} />
+        {/if}
+      </div>
+    {/if}
   </OpenBox>
 {/if}
