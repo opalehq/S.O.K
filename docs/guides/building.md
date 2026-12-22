@@ -141,6 +141,7 @@ line.
 
 The desktop workflows write `.env` from the `SOK_ENV` repository secret, which
 holds the contents of that file: without it the builds stop. The image never
-gets it. Each workflow can also be run
+gets it, only the `OPENSUBTITLES_API_KEY` secret
+([Docker image](/server/overview/#docker-image)). Each workflow can also be run
 by hand from the Actions tab, on any branch: the package is then kept as an
 artifact of the run instead of being attached to a release.

@@ -131,6 +131,8 @@ jobs:
     uses: ./.github/workflows/build-docker.yml
     with:
       tag: v${{ needs.release.outputs.version }}
+    secrets:
+      OPENSUBTITLES_API_KEY: ${{ secrets.OPENSUBTITLES_API_KEY }}
 
   demo:
     # The demo of S.O.K Server on the website (/demo): built from this version
