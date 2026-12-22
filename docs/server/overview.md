@@ -467,7 +467,9 @@ interface at each change and sends the `/api` requests to the server.
   a field left empty keeps them. **Test the connection** sends the typed
   fields (`POST /api/seedbox/test`) and its answer shows on the scene: the
   files on the seedbox, those not fetched yet, the room free for the arrival,
-  or the problem in words (`seedboxProblemText` in `errors.ts`). The store is
+  or the problem in words (`seedboxProblemText` in `errors.ts`). Under 1000px,
+  where the scene is closed, the same answer (`SeedboxAnswer`) shows under the
+  keys until a field changes. The store is
   `lib/seedbox.svelte.ts`; the events `seedbox` keep its status up to date.
   The Analysis page shows a Seedbox section under the sources
   (`components/scene/SeedboxStatus.svelte`, only when it is on): the transfer
