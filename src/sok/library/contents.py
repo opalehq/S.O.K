@@ -26,7 +26,7 @@ import subprocess
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from sok.core.editions import edition_key, edition_of, split_edition
 from sok.core.batch import normalize_title
@@ -41,7 +41,7 @@ from sok.library.checks import (
     _album_item,
     _cased,
     _episode_numbers,
-    _series_key,
+    _series_keys,
     _split_name,
     _words,
 )
@@ -294,20 +294,12 @@ def _list_series(
     shelf: _Shelf, files: List[LibraryFile], before: Mapping[str, str]
 ) -> None:
     ops = VideoFileOperations()
-    named = []
-    years: Dict[str, Set[int]] = {}
-    for file in files:
-        info = ops.extract_info_from_filename(file.path.name)
-        key, name = _series_key(file, info.get("title") or "")
+    infos = [ops.extract_info_from_filename(file.path.name) for file in files]
+    keys = _series_keys(
+        [(file, info.get("title") or "") for file, info in zip(files, infos)]
+    )
+    for file, info, (key, name) in zip(files, infos, keys):
         title, year, _ = _split_name(name or file.path.stem)
-        key = key or file.path.stem
-        named.append((file, info, key, name, title, year))
-        if year:
-            years.setdefault(key, set()).add(year)
-    for file, info, key, name, title, year in named:
-        # "Dark" and "Dark (2017)" are one series, as in the report; "Doctor
-        # Who (1963)" and "Doctor Who (2005)" are two.
-        two = len(years.get(key, ())) > 1
         in_folder = len(file.relative.parts) > 1
         folder = str(file.root / file.relative.parts[0]) if in_folder else None
         season, episodes = _episode_numbers(
@@ -316,7 +308,7 @@ def _list_series(
         code = EPISODES.search(file.path.stem)
         shelf.add(
             TV,
-            (key, year or "") if two else (key,),
+            (key or file.path.stem,),
             _held(
                 file,
                 season=season,
