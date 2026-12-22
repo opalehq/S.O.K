@@ -754,6 +754,23 @@ trusted one, then the most downloaded. OpenSubtitles wants one key for the
 application, never one per user. Only S.O.K Server downloads them
 ([Missing subtitles](/server/overview/#missing-subtitles)).
 
+**Subtitles in the MKV** (`sok.file_operations.embed_subtitles`, used by S.O.K
+Server only). `embed_subtitles()` has mkvmerge write a new MKV next to the video
+(`<video>.sok-subs-…`): everything the video has, plus a track per subtitle, with
+its language and its forced and hearing impaired flags, never on by default. The
+new file must have the same tracks plus the new ones, the same chapters,
+attachments and duration; only then does it replace the video. It takes about the
+time of a copy and the room of the video. A video with a second hard link, or
+changed meanwhile, is left alone. `embeddable()` says beforehand which files
+cannot go in:
+
+- a format mkvmerge does not read (MicroDVD `.sub`; a VobSub `.idx` with its
+  `.sub` is fine);
+- a text whose encoding is unsure (UTF-8, UTF-16 and a clear Windows-1252 are
+  known): its letters would be wrong for good;
+- a text whose last line is after the end of the video: players would show a
+  longer video.
+
 ## Rename history
 
 Each rename can be undone, from its page once it is over ("Undo the
