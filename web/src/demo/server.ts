@@ -428,7 +428,15 @@ export function demoEvents(): Events {
 const busy = () => scan.status === "running" || rename?.status === "running";
 
 /** The routes of /api/library. */
-const libraryAnswer = createLibrary({ publish, history, busy, local, utc });
+const libraryAnswer = createLibrary({
+  publish,
+  history,
+  busy,
+  local,
+  utc,
+  place: () =>
+    subtitlesSettings.place === "mkv" && settings.settings.file_mode !== "link" ? "mkv" : "beside",
+});
 
 /** An analysis of the downloads folder: detect, then search, as the server. */
 async function runScan(auto: boolean, find: () => void): Promise<void> {

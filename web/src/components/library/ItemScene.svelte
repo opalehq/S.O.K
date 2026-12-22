@@ -2,7 +2,7 @@
   // The scene of an item of the library: its quality, its size, where its
   // files are, its seasons with what is missing in its place, and what the
   // check found about it. The files are asked when it opens.
-  import type { Snippet } from "svelte";
+  import { tick, type Snippet } from "svelte";
 
   import {
     findingsOf,
@@ -20,8 +20,11 @@
   import { languageNames } from "../../lib/format";
   import { i18n, t } from "../../lib/i18n.svelte";
   import type { Finding } from "../../lib/library.svelte";
+  import { analysis } from "../../lib/scan.svelte";
+  import { loadSubtitles, subtitles } from "../../lib/subtitles.svelte";
   import Facts, { type Fact } from "../scene/Facts.svelte";
   import Cover from "./Cover.svelte";
+  import SubtitleAdd from "./SubtitleAdd.svelte";
 
   let {
     item,
@@ -62,6 +65,9 @@
 
   $effect(() => {
     void version;
+    // A subtitle put into its video, or taken out.
+    void analysis.changes;
+    void adding;
     const asked = id;
     failed = "";
     loadItem(asked)
@@ -76,9 +82,59 @@
   $effect(() => {
     void id;
     toggled = {};
+    adding = null;
   });
 
+  // The videos a subtitle is being added to: an episode, or the copies of a
+  // movie. The scene goes back to where it was after.
+  let adding = $state.raw<string[] | null>(null);
+  let top = $state<HTMLElement>();
+  let scrolled = 0;
+
+  $effect(() => {
+    if ((item.media_type === "movies" || item.media_type === "tv") && !subtitles.status) {
+      loadSubtitles().catch(() => {});
+    }
+  });
+
+  /** What scrolls around the scene. */
+  function scroller(): HTMLElement | null {
+    let node = top?.parentElement ?? null;
+    while (node && !/auto|scroll/.test(getComputedStyle(node).overflowY)) node = node.parentElement;
+    return node;
+  }
+
+  async function openAdd(paths: string[]) {
+    const around = scroller();
+    scrolled = around?.scrollTop ?? 0;
+    adding = paths;
+    await tick();
+    around?.scrollTo(0, 0);
+  }
+
+  async function closeAdd() {
+    adding = null;
+    await tick();
+    scroller()?.scrollTo(0, scrolled);
+  }
+
   const read = $derived(details?.id === id ? details : null);
+  const canAdd = $derived(!!subtitles.status?.available && !!read);
+  // The copies of a movie, the best one first; the paths of the episodes
+  // that have one number: no subtitle has two episodes.
+  const copies = $derived.by(() => {
+    if (item.media_type !== "movies") return [];
+    const held = read?.held ?? [];
+    const best = held.find((f) => JSON.stringify(f.quality) === JSON.stringify(item.quality));
+    return [...new Set([best, ...held].flatMap((file) => file?.path ?? []))];
+  });
+  const episodes = $derived(
+    new Set(
+      item.media_type === "tv"
+        ? read?.held.filter((f) => f.season !== null && f.numbers.length === 1).map((f) => f.path)
+        : [],
+    ),
+  );
   const seasons = $derived(read ? seasonsOf(read, all) : []);
   const first = $derived(
     seasons.length === 1 ? seasons[0] : (seasons.find((s) => s.missing > 0) ?? null),
@@ -184,133 +240,170 @@
   }
 </script>
 
-{#snippet entries(season: Season)}
-  {#each season.entries as entry, i (entry.path ?? `missing-${entry.number}-${i}`)}
-    <div
-      class="flex items-baseline gap-3 py-[5px] text-[13px] [contain-intrinsic-size:auto_30px] [content-visibility:auto]"
-      title={entry.path ?? undefined}
+{#snippet entry(one: Entry)}
+  {#if entryCode(one)}
+    <span class="min-w-[1.6em] shrink-0 font-mono text-[12.5px] text-faint">
+      {entryCode(one)}
+    </span>
+  {/if}
+  <span class={["min-w-0 flex-1 truncate", one.size === null && "text-muted"]}>
+    {entryName(one)}
+  </span>
+  {#if one.size === null}
+    <span class={["text-[12.5px]", calm ? "text-faint" : "text-caution"]}
+      >{t("web_library_is_missing", "missing")}</span
     >
-      {#if entryCode(entry)}
-        <span class="min-w-[1.6em] shrink-0 font-mono text-[12.5px] text-faint">
-          {entryCode(entry)}
-        </span>
-      {/if}
-      <span class={["min-w-0 flex-1 truncate", entry.size === null && "text-muted"]}>
-        {entryName(entry)}
-      </span>
-      {#if entry.size === null}
-        <span class={["text-[12.5px]", calm ? "text-faint" : "text-caution"]}
-          >{t("web_library_is_missing", "missing")}</span
-        >
-      {:else}
-        <span class="font-mono text-[12.5px] whitespace-nowrap text-faint">
-          {sizeText(entry.size, i18n.language)}
-        </span>
-      {/if}
-    </div>
+  {:else}
+    <span class="font-mono text-[12.5px] whitespace-nowrap text-faint">
+      {sizeText(one.size, i18n.language)}
+    </span>
+  {/if}
+{/snippet}
+
+{#snippet entries(season: Season)}
+  {#each season.entries as one, i (one.path ?? `missing-${one.number}-${i}`)}
+    {@const path = one.path}
+    {#if canAdd && path && episodes.has(path)}
+      <button
+        type="button"
+        class="-mx-2.5 flex w-[calc(100%+1.25rem)] cursor-pointer items-baseline gap-3 rounded-lg px-2.5 py-[5px] text-left text-[13px] [contain-intrinsic-size:auto_30px] [content-visibility:auto] hover:bg-raised/60"
+        title={path}
+        aria-label={`${entryCode(one)} ${entryName(one)}: ${t("web_add_subtitles", "Add subtitles")}`}
+        onclick={() => openAdd([path])}
+      >
+        {@render entry(one)}
+        <span class="text-faint" aria-hidden="true">›</span>
+      </button>
+    {:else}
+      <div
+        class="flex items-baseline gap-3 py-[5px] text-[13px] [contain-intrinsic-size:auto_30px] [content-visibility:auto]"
+        title={path ?? undefined}
+      >
+        {@render entry(one)}
+      </div>
+    {/if}
   {/each}
 {/snippet}
 
-<div
-  class={[
-    "shrink-0 rounded-xl shadow-[0_30px_60px_var(--drop)]",
-    music ? "w-[200px]" : "w-[150px]",
-  ]}
->
-  <Cover poster={item.poster} title={item.title} square={music} />
-</div>
-<p
-  class="mt-6 text-center text-[30px] leading-[1.1] font-[650] tracking-[-0.035em] [overflow-wrap:anywhere]"
->
-  {item.title}
-</p>
-{#if item.by}<p class="mt-1.5 text-center text-[15px] text-muted">{item.by}</p>{/if}
-{#if item.year}<p class="mt-1.5 font-mono text-[13px] text-muted">{item.year}</p>{/if}
-<div class="mt-[18px] w-full"><Facts {facts} /></div>
-
-{#if paths.length}
-  <div class="mt-4 grid w-full gap-1.5">
-    {#each paths as path (path)}
-      <p class="font-mono text-[12.5px] leading-[1.5] [overflow-wrap:anywhere] text-muted">
-        {path}
-      </p>
-    {/each}
-  </div>
-{/if}
-{#if failed}<p class="mt-4 w-full text-[14px] text-danger" role="alert">{failed}</p>{/if}
-
-{#if whole}
-  {@render body(whole)}
-{:else if others.length}
-  <div class="mt-5 w-full">
-    <p class="label mb-1">{t("web_library_look", "To look at")}</p>
-    {#each others as finding (finding.id)}{@render row(finding)}{/each}
-  </div>
+<span bind:this={top} hidden></span>
+{#if adding}
+  <SubtitleAdd item={id} title={item.title} paths={adding} onback={closeAdd} />
+{:else}
+  {@render scene()}
 {/if}
 
-{#if listed && seasons.length}
-  <div class="mt-5 w-full">
-    {#if seasons.length === 1 && item.media_type !== "tv"}
-      <div class="border-t border-line pt-2">{@render entries(seasons[0])}</div>
-    {:else}
-      {#each seasons as season (season.season)}
-        {@const own = findingsOf(season, others)}
-        {@const fixable = own.filter(isReady)}
-        <button
-          type="button"
-          class="flex w-full cursor-pointer items-baseline gap-3 border-t border-line py-2.5 text-left text-[14px]"
-          aria-expanded={isOpen(season)}
-          onclick={() => (toggled = { ...toggled, [String(season.season)]: !isOpen(season) })}
-        >
-          <b class="flex-1 font-semibold">{seasonName(season.season)}</b>
-          <span
-            class={[
-              "font-mono text-[12.5px]",
-              (season.missing && !calm) || own.length ? "text-caution" : "text-muted",
-            ]}
-          >
-            {season.missing || (item.known && season.season)
-              ? t("web_library_x_of_y", "{n} of {total}", {
-                  n: season.held,
-                  total: season.held + season.missing,
-                })
-              : season.held || season.entries.length}
-          </span>
-          <span class="w-[66px] text-right font-mono text-[12.5px] text-faint">
-            {sizeText(season.size, i18n.language)}
-          </span>
-        </button>
-        {#if isOpen(season)}
-          <div class="pb-2 pl-3.5">
-            {@render entries(season)}
-            {#if own.length && seasons.length > 1}
-              <div class="flex gap-4 pt-1.5 text-[13px]">
-                {#if fixable.length}
-                  <button type="button" class="link" disabled={busy} onclick={() => onfix(fixable)}>
-                    {t("web_library_fix_season", "Fix this season")}
-                  </button>
-                {/if}
-                <button type="button" class="link" onclick={() => onleave(own)}>
-                  {t("web_library_leave_season", "Leave this season")}
-                </button>
-              </div>
-            {/if}
-          </div>
-        {/if}
-      {/each}
-    {/if}
+{#snippet scene()}
+  <div
+    class={[
+      "shrink-0 rounded-xl shadow-[0_30px_60px_var(--drop)]",
+      music ? "w-[200px]" : "w-[150px]",
+    ]}
+  >
+    <Cover poster={item.poster} title={item.title} square={music} />
   </div>
-{/if}
-
-{#if findings.length}
-  <div class="mt-6 flex flex-wrap justify-center gap-2.5">
-    {#if ready.length}
-      <button type="button" class="key key-sm" disabled={busy} onclick={() => onfix(ready)}>
-        {fixText()}<span class="legend">{ready.length}</span>
-      </button>
-    {/if}
-    <button type="button" class="key key-sm" onclick={() => onleave(findings)}>
-      {leaveText()}
+  <p
+    class="mt-6 text-center text-[30px] leading-[1.1] font-[650] tracking-[-0.035em] [overflow-wrap:anywhere]"
+  >
+    {item.title}
+  </p>
+  {#if item.by}<p class="mt-1.5 text-center text-[15px] text-muted">{item.by}</p>{/if}
+  {#if item.year}<p class="mt-1.5 font-mono text-[13px] text-muted">{item.year}</p>{/if}
+  <div class="mt-[18px] w-full"><Facts {facts} /></div>
+  {#if canAdd && copies.length}
+    <button type="button" class="key key-sm mt-5" onclick={() => openAdd(copies)}>
+      {t("web_add_subtitles", "Add subtitles")}
     </button>
-  </div>
-{/if}
+  {/if}
+
+  {#if paths.length}
+    <div class="mt-4 grid w-full gap-1.5">
+      {#each paths as path (path)}
+        <p class="font-mono text-[12.5px] leading-[1.5] [overflow-wrap:anywhere] text-muted">
+          {path}
+        </p>
+      {/each}
+    </div>
+  {/if}
+  {#if failed}<p class="mt-4 w-full text-[14px] text-danger" role="alert">{failed}</p>{/if}
+
+  {#if whole}
+    {@render body(whole)}
+  {:else if others.length}
+    <div class="mt-5 w-full">
+      <p class="label mb-1">{t("web_library_look", "To look at")}</p>
+      {#each others as finding (finding.id)}{@render row(finding)}{/each}
+    </div>
+  {/if}
+
+  {#if listed && seasons.length}
+    <div class="mt-5 w-full">
+      {#if seasons.length === 1 && item.media_type !== "tv"}
+        <div class="border-t border-line pt-2">{@render entries(seasons[0])}</div>
+      {:else}
+        {#each seasons as season (season.season)}
+          {@const own = findingsOf(season, others)}
+          {@const fixable = own.filter(isReady)}
+          <button
+            type="button"
+            class="flex w-full cursor-pointer items-baseline gap-3 border-t border-line py-2.5 text-left text-[14px]"
+            aria-expanded={isOpen(season)}
+            onclick={() => (toggled = { ...toggled, [String(season.season)]: !isOpen(season) })}
+          >
+            <b class="flex-1 font-semibold">{seasonName(season.season)}</b>
+            <span
+              class={[
+                "font-mono text-[12.5px]",
+                (season.missing && !calm) || own.length ? "text-caution" : "text-muted",
+              ]}
+            >
+              {season.missing || (item.known && season.season)
+                ? t("web_library_x_of_y", "{n} of {total}", {
+                    n: season.held,
+                    total: season.held + season.missing,
+                  })
+                : season.held || season.entries.length}
+            </span>
+            <span class="w-[66px] text-right font-mono text-[12.5px] text-faint">
+              {sizeText(season.size, i18n.language)}
+            </span>
+          </button>
+          {#if isOpen(season)}
+            <div class="pb-2 pl-3.5">
+              {@render entries(season)}
+              {#if own.length && seasons.length > 1}
+                <div class="flex gap-4 pt-1.5 text-[13px]">
+                  {#if fixable.length}
+                    <button
+                      type="button"
+                      class="link"
+                      disabled={busy}
+                      onclick={() => onfix(fixable)}
+                    >
+                      {t("web_library_fix_season", "Fix this season")}
+                    </button>
+                  {/if}
+                  <button type="button" class="link" onclick={() => onleave(own)}>
+                    {t("web_library_leave_season", "Leave this season")}
+                  </button>
+                </div>
+              {/if}
+            </div>
+          {/if}
+        {/each}
+      {/if}
+    </div>
+  {/if}
+
+  {#if findings.length}
+    <div class="mt-6 flex flex-wrap justify-center gap-2.5">
+      {#if ready.length}
+        <button type="button" class="key key-sm" disabled={busy} onclick={() => onfix(ready)}>
+          {fixText()}<span class="legend">{ready.length}</span>
+        </button>
+      {/if}
+      <button type="button" class="key key-sm" onclick={() => onleave(findings)}>
+        {leaveText()}
+      </button>
+    </div>
+  {/if}
+{/snippet}

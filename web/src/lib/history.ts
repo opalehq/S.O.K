@@ -28,6 +28,9 @@ export interface HistoryFile {
   downloaded?: boolean;
   /** A subtitle put into the MKV of its video, or a video that got some. */
   embedded?: boolean;
+  /** Of a subtitle added by hand (kind "subtitle") whose track is to leave
+   * the MKV: "waiting", or why it could not. */
+  removal?: "waiting" | "missing" | "failed" | null;
   undone: boolean;
   /** The day the S.O.K trash was emptied of it: it cannot be put back. */
   purged?: string | null;
@@ -109,7 +112,8 @@ export function forgetProcessed(paths: string[]): Promise<{ forgotten: number }>
 }
 
 /** The last rename, which can be undone, of a media type or of any: not a
- * fix of the library check, nor copies sent to the trash, nor one undone. */
+ * fix of the library check, nor copies sent to the trash, nor a subtitle added
+ * by hand, nor one undone. */
 export function lastRename(operations: Operation[], mediaType?: string): Operation | null {
   return (
     operations.find(
@@ -117,6 +121,7 @@ export function lastRename(operations: Operation[], mediaType?: string): Operati
         !op.undone &&
         op.kind !== "library" &&
         op.kind !== "discard" &&
+        op.kind !== "subtitle" &&
         (mediaType === undefined || op.media_type === mediaType),
     ) ?? null
   );

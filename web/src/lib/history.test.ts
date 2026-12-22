@@ -18,6 +18,7 @@ describe("lastRename", () => {
     const list = [
       op("a", { kind: "discard" }),
       op("b", { kind: "library" }),
+      op("s", { kind: "subtitle" }),
       op("c", { undone: true }),
       op("d"),
     ];

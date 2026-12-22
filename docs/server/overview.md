@@ -258,6 +258,7 @@ interface at each change and sends the `/api` requests to the server.
 | `src/lib/renames.svelte.ts`  | The last rename, kept live by the `rename` and `progress` events; `startRename()`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `src/lib/library.svelte.ts`  | The library check (`GET /api/library`), kept live by the `library` events; `startCheck()`, `stopCheck()`, `fixFindings()`, `leaveFindings()`, `chooseIdentity()`, `searchIdentity()` |
 | `src/lib/contents.svelte.ts` | What the library holds (`GET /api/library/items`): `loadItems()`, `loadItem()`, `sortItems()`, the seasons with what is missing, the texts of the posters (tested)                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `src/lib/addSubtitles.ts`   | `findSubtitles()`, `addSubtitle()` for a video of the library, and why one could not be added                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `src/lib/history.ts`         | `loadHistory()`, `undo()`, `loadProcessed()`, `forgetProcessed()`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `src/lib/settings.svelte.ts` | `loadSettings()`, `saveSettings(change)`, `testKey(service, key?, secret?)`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `src/lib/theme.svelte.ts`    | The theme of the browser (`dark`, the default, `light` or `system`, in `localStorage`; the old `orange` becomes `light`), set as `data-theme` on `<html>`; `startTheme()`, `chooseTheme()`                                                                                                                                                                                                                                                                                                                                                                                     |
@@ -439,7 +440,7 @@ interface at each change and sends the `/api` requests to the server.
   its undo
   (`components/scene/LastRename.svelte`, shared with the analysis page;
   `lastRename()` in `lib/history.ts` skips the undone ones, the library fixes
-  and the `discard` operations). The tabs of the list are All, Ready, To pick,
+  and the `discard` and `subtitle` operations). The tabs of the list are All, Ready, To pick,
   Not found and, when there are some, Left (`statusOf()` gives `left` for a
   row with `copies_left`); the title counts the rows still to sort. A better
   or unsure copy shows Replace and "Keep the old one" side by side; a left
@@ -1373,6 +1374,9 @@ poster opens its item in the scene (`components/library/ItemScene`): the
 quality, the size, the paths, the seasons with the missing episodes in their
 place (its files are asked when it opens), the points about it, "Fix this
 series" and "Leave this series", and the same for the points of a season.
+"Add subtitles" of a movie, or a click on an episode, opens
+`components/library/SubtitleAdd` in its place (see
+[Added by hand](#added-by-hand)); without a key of OpenSubtitles, neither does.
 
 "To look at" shows the last report, by media type, with the words of each
 action (To the trash, Rename, Move, Delete, To pick, To identify, For info,

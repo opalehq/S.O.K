@@ -129,6 +129,32 @@ describe("demo server", () => {
     expect(chats).toEqual({ chats: [], error: null });
   });
 
+  it("adds a subtitle to a movie of the library, then removes it", async () => {
+    type Found = import("../lib/addSubtitles").FoundSubtitles;
+    type Items = { items: import("../lib/contents.svelte").Item[] };
+    const { items } = await call<Items>("/api/library/items?media_type=movies");
+    const { id } = items.find((one) => one.title === "Amélie")!;
+    const { held } = await call<import("../lib/contents.svelte").ItemDetails>(
+      `/api/library/items/${id}`,
+    );
+    const query = new URLSearchParams({ path: held[0].path, language: "fr" });
+    const found = await call<Found>(`/api/library/items/${id}/subtitles?${query}`);
+    expect(found.subtitles.map((one) => one.sure)).toEqual([true, false, false, false]);
+
+    const added = await call<{ operation: string; place: string }>(
+      `/api/library/items/${id}/subtitles`,
+      "POST",
+      { path: held[0].path, language: "fr", file_id: 1 },
+    );
+
+    expect(added.place).toBe("beside");
+    type History = { operations: import("../lib/history").Operation[] };
+    const last = async () => (await call<History>("/api/history")).operations[0];
+    expect(await last()).toMatchObject({ id: added.operation, kind: "subtitle", undone: false });
+    await call(`/api/history/${added.operation}/undo`, "POST", {});
+    expect((await last()).undone).toBe(true);
+  });
+
   it("finds by hand the album of a point to identify", async () => {
     type Summary = import("../lib/library.svelte").LibrarySummary;
     const findings = async () => (await call<Summary>("/api/library")).report!.findings;
