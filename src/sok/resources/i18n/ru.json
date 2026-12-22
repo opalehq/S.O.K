@@ -1803,6 +1803,7 @@
     "notify_title_test": "S.O.K Server",
     "notify_title_blocked": "Автосортировка остановлена",
     "notify_body_blocked": "Недостаточно места на {folder}.",
+    "notify_line": "{label}: {value}",
     "notify_field_tab": "Вкладка",
     "notify_field_needed": "Нужно",
     "notify_field_free": "Свободно",

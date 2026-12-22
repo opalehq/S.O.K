@@ -1626,6 +1626,7 @@
     "notify_title_test": "S.O.K Server",
     "notify_title_blocked": "Ordinamento automatico bloccato",
     "notify_body_blocked": "Spazio insufficiente su {folder}.",
+    "notify_line": "{label}: {value}",
     "notify_field_tab": "Scheda",
     "notify_field_needed": "Servono",
     "notify_field_free": "Liberi",

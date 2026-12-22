@@ -1803,6 +1803,7 @@
     "notify_title_test": "S.O.K Server",
     "notify_title_blocked": "Automatyczne sortowanie wstrzymane",
     "notify_body_blocked": "Za mało miejsca na {folder}.",
+    "notify_line": "{label}: {value}",
     "notify_field_tab": "Karta",
     "notify_field_needed": "Potrzeba",
     "notify_field_free": "Wolne",

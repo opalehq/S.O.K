@@ -75,6 +75,9 @@ PROBLEMS = ("not_enough_space", "seedbox_problem", "seedbox_no_room", "low_disk"
 Translate = Callable[..., str]
 
 
+LINE_FORMAT = "{label}: {value}"
+
+
 @dataclass
 class Message:
     """What a notification says, before a service shows it."""
@@ -89,6 +92,9 @@ class Message:
     link_label: str = ""
     problem: bool = False
     lines: List[str] = field(default_factory=list)
+    # A field, or a link, on one line of text: French puts a space before
+    # the colon.
+    line_format: str = LINE_FORMAT
 
     @property
     def color(self) -> int:
@@ -99,12 +105,16 @@ class Message:
         """The message in one line ("short")."""
         return f"{self.title} · {self.text}" if self.text else self.title
 
+    def labelled(self, label: str, value: str) -> str:
+        """A label and its value on one line, in the language."""
+        return self.line_format.replace("{label}", label).replace("{value}", value)
+
     def plain(self) -> List[str]:
         """The message as lines of text: the sentence, the fields, the
         names and the link (without the title)."""
         lines = [self.text] if self.text else []
         lines += self.lines
-        lines += [f"{label}: {value}" for label, value in self.fields]
+        lines += [self.labelled(label, value) for label, value in self.fields]
         lines += [f"• {name}" for name in self.names]
         if self.more:
             lines.append(self.more)
@@ -122,6 +132,12 @@ def _posters(event: Dict[str, Any]) -> List[str]:
 
 def message(event: Dict[str, Any], t: Translate) -> Message:
     """The Message of an event; t(key, English, **values) translates."""
+    msg = _message(event, t)
+    msg.line_format = t("notify_line", LINE_FORMAT, label="{label}", value="{value}")
+    return msg
+
+
+def _message(event: Dict[str, Any], t: Translate) -> Message:
     code = event["event"]
     media_type = event.get("media_type")
     tab = ""
@@ -435,7 +451,7 @@ def email(msg: Message, short: bool) -> Tuple[str, str, str]:
     subject = msg.title + (f" · {msg.text}" if msg.text and short else "")
     text_lines = [msg.text] if short else msg.plain()
     if msg.link:
-        text_lines.append(f"{msg.link_label}: {msg.link}")
+        text_lines.append(msg.labelled(msg.link_label, msg.link))
     e = html.escape
     color = f"#{msg.color:06X}"
     parts = [
