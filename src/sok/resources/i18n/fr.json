@@ -1648,6 +1648,8 @@
     "notify_body_better_replaced": "Les anciennes copies sont dans la corbeille de S.O.K.",
     "notify_body_better_waits": "Elles attendent « Remplacer » dans {tab}.",
     "notify_link_tab": "Ouvrir {tab}",
+    "notify_gigabytes": "{n} Go",
+    "notify_decimal": ",",
     "notify_title_low_disk": "Disque presque plein",
     "notify_body_low_disk": "{free} libres sur {path}, sous ton seuil de {threshold}.",
     "notify_field_folders": "Dossiers",

@@ -1648,6 +1648,8 @@
     "notify_body_better_replaced": "Las copias antiguas están en la papelera de S.O.K.",
     "notify_body_better_waits": "Esperan «Reemplazar» en {tab}.",
     "notify_link_tab": "Abrir {tab}",
+    "notify_gigabytes": "{n} GB",
+    "notify_decimal": ",",
     "notify_title_low_disk": "Disco casi lleno",
     "notify_body_low_disk": "{free} libres en {path}, por debajo de tu umbral de {threshold}.",
     "notify_field_folders": "Carpetas",

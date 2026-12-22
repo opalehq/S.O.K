@@ -198,9 +198,9 @@ def test_the_automatic_sorting_tells_the_lack_of_room(client, free):
     )
     assert [(f["name"], f["value"]) for f in embed["fields"]] == [
         ("Tab", "Movies"),
-        ("Needed", "0.0 GB"),
+        ("Needed", "0 GB"),
         ("Free", "0.5 GB"),
-        ("Kept free", "1.0 GB"),
+        ("Kept free", "1 GB"),
     ]
     event = by_host["hooks.example"]
     assert (event["event"], event["media_type"], event["auto"]) == (

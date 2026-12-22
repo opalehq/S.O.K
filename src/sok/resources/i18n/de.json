@@ -1648,6 +1648,8 @@
     "notify_body_better_replaced": "Die alten Kopien liegen im S.O.K-Papierkorb.",
     "notify_body_better_waits": "Sie warten auf „Ersetzen“ in {tab}.",
     "notify_link_tab": "{tab} öffnen",
+    "notify_gigabytes": "{n} GB",
+    "notify_decimal": ",",
     "notify_title_low_disk": "Laufwerk fast voll",
     "notify_body_low_disk": "{free} frei auf {path}, unter deiner Schwelle von {threshold}.",
     "notify_field_folders": "Ordner",

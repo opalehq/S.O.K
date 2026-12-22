@@ -1648,6 +1648,8 @@
     "notify_body_better_replaced": "Le vecchie copie sono nel cestino di S.O.K.",
     "notify_body_better_waits": "Aspettano «Sostituisci» in {tab}.",
     "notify_link_tab": "Apri {tab}",
+    "notify_gigabytes": "{n} GB",
+    "notify_decimal": ",",
     "notify_title_low_disk": "Disco quasi pieno",
     "notify_body_low_disk": "{free} liberi su {path}, sotto la tua soglia di {threshold}.",
     "notify_field_folders": "Cartelle",
