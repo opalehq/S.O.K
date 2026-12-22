@@ -1627,6 +1627,7 @@
     "notify_title_test": "S.O.K Server",
     "notify_title_blocked": "Tri automatique bloqué",
     "notify_body_blocked": "Pas assez de place sur {folder}.",
+    "notify_line": "{label} : {value}",
     "notify_field_tab": "Onglet",
     "notify_field_needed": "Il faut",
     "notify_field_free": "Libre",

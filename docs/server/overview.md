@@ -1508,7 +1508,8 @@ settings (`NOTIFY_EVENTS`):
   into a `Message` in the language of the settings (`notify_*` keys): a
   title, a sentence, fields, names, the posters (`posters` of the event:
   those of the rows renamed, or of the better versions) and the link
-  (`url`). Each service then shows it (`discord()`, `ntfy()`, `gotify()`,
+  (`url`). A field on one line of text follows `notify_line` ("label : value"
+  in French). Each service then shows it (`discord()`, `ntfy()`, `gotify()`,
   `telegram()`, `email()`, `apprise_body()`). A target on `short` gets one
   line: the title and the sentence. The links only open S.O.K: no button
   acts on the server from outside. The webhook and the script get the

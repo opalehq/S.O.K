@@ -226,6 +226,34 @@ def test_an_email_is_a_page_and_its_text(client):
     assert "Open Movies: https://sok.example/movies" in mail.text
 
 
+@pytest.mark.parametrize(("language", "colon"), [("fr", " : "), ("en", ": ")])
+def test_the_colon_of_a_line_follows_the_language(client, calls, language, colon):
+    """French puts a space before the colon, in the text and in the e-mail."""
+    client.patch("/api/settings", json={"settings": {"language": language}})
+    mails = []
+    client.app.state.notifier._mail = mails.append
+    # Telegram refuses the message with its button: the text alone follows.
+    calls.refuse = ("sendMessage",)
+    notify(
+        client,
+        ntfy_topic="t",
+        telegram_token="1:a",
+        telegram_chat="42",
+        smtp_host="smtp.example",
+        smtp_to="me@example.org",
+    )
+    msg = client.app.state.notifier.message(NO_ROOM)
+    label, value = msg.fields[0]
+    line = f"{label}{colon}{value}"
+
+    send(client, NO_ROOM)
+
+    texts = [str(c["body"].get("message") or c["body"].get("text")) for c in calls]
+    assert len(texts) == 3 and all(line in text for text in texts)
+    assert line in mails[0].text
+    assert f"{msg.link_label}{colon}https://sok.example" in mails[0].text
+
+
 def test_apprise_gets_markdown_and_the_poster(client):
     sent = []
 
