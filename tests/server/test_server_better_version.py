@@ -12,12 +12,15 @@
 
 import time
 from contextlib import contextmanager
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
+from sok.library.flac_check import check_files
 from sok.server import search
 from sok.server.app import create_app
+from sok.server.flac import FlacReader
 
 
 @pytest.fixture(autouse=True)
@@ -503,6 +506,121 @@ def test_a_suspect_flac_never_replaces_the_mp3_on_its_own(tmp_path):
         assert row["copies_pending"] is True
         assert rename(client, "music").status_code == 409
         assert sorted(p.suffix for p in there.iterdir()) == [".mp3", ".mp3"]
+
+
+def sorted_flac(client):
+    """What the History says of the tracks of the last sort, once read."""
+    for _ in range(600):
+        operation = client.get("/api/history").json()["operations"][0]
+        found = {Path(file["source"]).name: file["flac"] for file in operation["files"]}
+        if all((flac or {}).get("status") != "pending" for flac in found.values()):
+            return found
+        time.sleep(0.05)
+    raise AssertionError("the sorted tracks were not read")
+
+
+def sort_music(client):
+    assert rename(client, "music").status_code == 202
+    assert wait(client, "/api/renames/current", "rename")["status"] == "done"
+
+
+def test_the_history_keeps_which_sorted_flac_are_suspect(tmp_path):
+    with music(tmp_path, suspect_flac=True, cutoff_hz=16000) as (client, there):
+        row = read_sound(client)
+        client.patch(f"/api/rows/{row['id']}", json={"replace": True})
+        sort_music(client)
+
+        found = sorted_flac(client)
+
+        for name in ("01 - One More Time", "02 - Aerodynamic", "03 - Digital Love"):
+            flac = found[f"{name}.flac"]
+            assert (flac["status"], flac["clue"]) == ("suspect", "cut")
+            assert 15000 < flac["cutoff_hz"] < 17000
+        # The MP3 sent to the trash are not tracks of the sort.
+        assert found["01 - One More Time.mp3"] is None
+
+
+def test_a_flac_sorted_before_it_is_read_is_read_at_its_new_place(
+    tmp_path, monkeypatch
+):
+    # The reading of the new files never starts before the sort.
+    start = FlacReader.start
+    monkeypatch.setattr(FlacReader, "start", lambda self: None)
+    with music(tmp_path, better_version=False, suspect_flac=True, cutoff_hz=16000) as (
+        client,
+        _there,
+    ):
+        sort_music(client)
+        operation = client.get("/api/history").json()["operations"][0]
+        assert {f["flac"]["status"] for f in operation["files"]} == {"pending"}
+
+        # As after a restart.
+        monkeypatch.setattr(FlacReader, "start", start)
+        client.app.state.flac.start()
+
+        assert {f["status"] for f in sorted_flac(client).values()} == {"suspect"}
+
+
+def test_a_sort_starts_the_reading_of_its_tracks(tmp_path):
+    with music(tmp_path, better_version=False, suspect_flac=True) as (client, _there):
+        sort_music(client)
+
+        assert {f["status"] for f in sorted_flac(client).values()} == {"ok"}
+
+
+def test_a_sort_that_fails_midway_keeps_what_the_sound_said(tmp_path, monkeypatch):
+    with music(tmp_path, better_version=False, suspect_flac=True, cutoff_hz=16000) as (
+        client,
+        _there,
+    ):
+        read_sound(client)
+
+        def refuse(*_args, **_kwargs):
+            raise RuntimeError("no poster")
+
+        client.patch("/api/settings", json={"settings": {"download_posters": True}})
+        monkeypatch.setattr("sok.server.renames.save_artwork", refuse)
+        assert rename(client, "music").status_code == 202
+        assert wait(client, "/api/renames/current", "rename")["status"] == "failed"
+
+        assert {f["status"] for f in sorted_flac(client).values()} == {"suspect"}
+
+
+def test_the_page_hears_of_tracks_the_library_check_read(tmp_path, monkeypatch):
+    start = FlacReader.start
+    monkeypatch.setattr(FlacReader, "start", lambda self: None)
+    with music(tmp_path, better_version=False, suspect_flac=True) as (client, _there):
+        sort_music(client)
+        app = client.app.state
+        check_files(map(Path, app.history.flac_to_read()), app.searcher.flac_checks())
+        told = []
+        monkeypatch.setattr(app.events, "publish", told.append)
+
+        monkeypatch.setattr(FlacReader, "start", start)
+        app.flac.start()
+
+        assert {f["status"] for f in sorted_flac(client).values()} == {"ok"}
+        client.portal.call(app.flac.wait)
+        assert told == [{"type": "flac", "running": False}]
+
+
+def test_an_undone_track_is_no_longer_read_for_the_history(tmp_path, monkeypatch):
+    monkeypatch.setattr(FlacReader, "start", lambda self: None)
+    with music(tmp_path, better_version=False, suspect_flac=True) as (client, _there):
+        sort_music(client)
+        history = client.app.state.history
+        assert len(history.flac_to_read()) == 3
+        operation = history.operations()[0]
+        client.post(f"/api/history/{operation.id}/undo", json={"index": 0})
+
+        assert len(history.flac_to_read()) == 2
+
+
+def test_without_the_check_the_history_says_nothing(tmp_path):
+    with music(tmp_path, better_version=False) as (client, _there):
+        sort_music(client)
+
+        assert set(sorted_flac(client).values()) == {None}
 
 
 def test_without_the_check_the_flac_is_not_read(tmp_path):

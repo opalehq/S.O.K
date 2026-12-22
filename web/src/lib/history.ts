@@ -1,6 +1,7 @@
 // The history of the renames, its undo, and the files already processed.
 
 import { api } from "./api";
+import type { FlacClue } from "./flac";
 
 export interface HistoryFile {
   index: number;
@@ -18,6 +19,9 @@ export interface HistoryFile {
   /** The tags written into a music track (its fields), and why not, if so. */
   tags?: string[] | null;
   tags_error?: string | null;
+  /** What the fake FLAC check says of a lossless track; pending while its
+   * sound is not read. */
+  flac?: ({ status: "ok" | "suspect" | "unreadable" | "pending" } & Partial<FlacClue>) | null;
   undone: boolean;
   /** The day the S.O.K trash was emptied of it: it cannot be put back. */
   purged?: string | null;
@@ -55,6 +59,11 @@ export interface ProcessedFile {
   size: number;
   date: string;
   operation: string;
+}
+
+/** The sorted tracks that are suspect FLAC, but those put back. */
+export function suspectFiles(operation: Operation): HistoryFile[] {
+  return operation.files.filter((file) => file.flac?.status === "suspect" && !file.undone);
 }
 
 export async function loadHistory(): Promise<Operation[]> {

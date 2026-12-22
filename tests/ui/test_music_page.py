@@ -167,6 +167,74 @@ def test_a_flac_waits_to_be_read_then_is_better(qtbot, tmp_path, monkeypatch):
     assert (tmp_path / "data" / "flac-checks.json").exists()
 
 
+def test_the_tracks_sorted_before_they_are_read_are_read_for_the_history(
+    qtbot, tmp_path, monkeypatch, rename_history
+):
+    from sok.core.history import Move, Operation
+
+    page, entry = _album_page(qtbot, tmp_path, monkeypatch, sound=16000)
+    _read(qtbot, page, entry)
+    qtbot.waitUntil(lambda: not page._flac_runner.is_running(), timeout=30000)
+    target = tmp_path / "Music" / "04 - Harder.flac"
+    target.write_bytes(entry.files[0].read_bytes())
+    move = Move("/dl/04.flac", str(target), flac={"status": "pending"})
+    rename_history.add(Operation("a", "2026-12-21T10:00:00", "album", [move]))
+
+    page._phase = "end"
+    page._read_flac()
+
+    qtbot.waitUntil(lambda: move.flac["status"] == "suspect", timeout=30000)
+    assert move.flac["cutoff_hz"] == 16000
+    assert not rename_history.flac_to_read()
+
+
+def test_a_sort_keeps_what_the_sound_said(qtbot, tmp_path, monkeypatch, rename_history):
+    from sok.core.history import current_journal
+    from sok.ui.workers.batch_worker import BatchOrganizeWorker
+
+    page, entry = _album_page(qtbot, tmp_path, monkeypatch, sound=16000)
+    _read(qtbot, page, entry)
+    unread = tmp_path / "dl" / "new.flac"
+    unread.write_bytes(entry.files[0].read_bytes())
+    album = page._media_item(entry.candidate, entry.files)
+
+    def organize(mappings, dest_path, **_options):
+        for file, _item in mappings:
+            current_journal().moved(str(file), f"{dest_path}/{file.name}", None)
+        return {"moved": []}
+
+    BatchOrganizeWorker(
+        [(entry.files[0], album), (unread, album)],
+        str(tmp_path / "out"),
+        organize,
+        flac=page.flac_checks(),
+    ).execute()
+
+    first, second = rename_history.operations()[0].moves
+    assert (first.flac["status"], first.flac["clue"]) == ("suspect", "cut")
+    assert second.flac == {"status": "pending"}
+
+
+def test_an_album_matched_at_the_end_of_a_sort_is_read_back_in_the_list(
+    qtbot, tmp_path, monkeypatch
+):
+    gate = threading.Event()
+    page, entry = _album_page(qtbot, tmp_path, monkeypatch, sound="genuine", gate=gate)
+    # The album is matched at the end of a sort: only the sorted tracks are
+    # read there.
+    page._flac_runner.stop(cancel=True)
+    page._set_phase("end")
+    gate.set()
+    qtbot.wait(100)
+    page._refresh_previews_and_action()
+    assert not page._flac_runner.is_running()
+
+    page._back_to_idle()
+
+    _read(qtbot, page, entry)
+    assert [v and v.verdict for v in entry.copies] == ["better", "better", None]
+
+
 def test_a_suspect_flac_waits_for_the_user(qtbot, tmp_path, monkeypatch):
     page, entry = _album_page(qtbot, tmp_path, monkeypatch, sound=16000)
     _read(qtbot, page, entry)

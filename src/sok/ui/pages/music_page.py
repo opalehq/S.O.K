@@ -37,7 +37,7 @@ from sok.core.batch import (
 )
 from sok.config import get_config_manager
 from sok.config.config_manager import data_dir
-from sok.core.history import LINK, MOVE
+from sok.core.history import LINK, MOVE, get_history
 from sok.core.interfaces import ContentType, MediaType
 from sok.file_operations import MusicFileOperations
 from sok.file_operations.album_tags import preview_tags
@@ -107,6 +107,8 @@ class MusicPage(BatchPage):
         self._flac_runner = WorkerRunner(self)
         # Asked while a reading runs: read again once it ends.
         self._flac_again = False
+        # Whether the last reading had tracks of the list.
+        self._flac_items = False
         # Set by stop_workers (the app closes): no reading starts again.
         self._flac_stopped = False
         # The tracks the library has, with the setting music_better_version.
@@ -133,6 +135,9 @@ class MusicPage(BatchPage):
             if current is not None and self._list.entry(current) is not None:
                 self._show_scene(current)
         super().showEvent(event)
+        if get_history().flac_to_read():
+            # Left by a sort when the app closed.
+            self._read_flac()
 
     def stop_workers(self) -> None:
         super().stop_workers()
@@ -167,7 +172,8 @@ class MusicPage(BatchPage):
 
     def _read_flac(self) -> None:
         """Read the sound of the tracks of the Ready items not read yet,
-        in the background; the items are compared again after."""
+        in the background; the items are compared again after. And that of
+        the tracks sorted before it was read, for the History."""
         if self._flac_runner.is_running():
             self._flac_again = True
             return
@@ -176,26 +182,36 @@ class MusicPage(BatchPage):
         checks = self.flac_checks()
         if checks is None:
             return
-        from sok.library.flac_check import is_checked
+        from sok.library.flac_check import is_checked, learn
 
         paths = [
             file
             for entry in self._list.entries()
-            if entry.status == STATUS_OK and entry.candidate
+            # At the end of a sort, the items left are read once back in
+            # the list.
+            if self._phase == "idle" and entry.status == STATUS_OK and entry.candidate
             for file in entry.files
             if is_checked(file) and checks.get(file) is None
         ]
+        paths += learn(get_history(), checks)
         if paths:
             self._flac_runner.run(
                 FlacWorker(paths, checks), self._on_flac, self._on_flac_error
             )
 
     def _on_flac(self, paths: List[Path]) -> None:
+        checks = self.flac_checks()
+        if checks is not None:
+            from sok.library.flac_check import learn
+
+            learn(get_history(), checks)
         read = set(paths)
+        self._flac_items = False
         for entry in self._list.entries():
             if read.intersection(entry.files):
                 # Compared again with what the sound said.
                 entry.copies_for = ()
+                self._flac_items = True
         # The runner ends once this returns.
         QTimer.singleShot(0, self._after_flac)
 
@@ -211,13 +227,26 @@ class MusicPage(BatchPage):
             return
         if self._phase == "running":
             return
-        self._refresh_previews_and_action()
+        if self._flac_items:
+            self._refresh_previews_and_action()
         if self._flac_again:
             self._flac_again = False
             self._read_flac()
+        if not self._flac_items:
+            # Only tracks of the History.
+            return
         current = self._list.current()
         if current is not None and self._list.entry(current) is not None:
             self._show_scene(current)
+
+    def _back_to_idle(self) -> None:
+        super()._back_to_idle()
+        # The items left may wait for their sound, not read since the sort.
+        self._refresh_previews_and_action()
+
+    def _on_organize_done(self, report: Dict[str, Any]) -> None:
+        super()._on_organize_done(report)
+        self._read_flac()
 
     # ------------------------------------------------------------ Tags
 

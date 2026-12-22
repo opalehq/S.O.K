@@ -475,6 +475,11 @@ can look the same, so a suspect track is only flagged.
   (see [S.O.K Server](../server/overview.md#a-copy-the-library-has)),
   `FlacWorker` on the Music page of the app (`_read_flac()`, after each
   comparison, for the Ready items with tracks not read).
+- **Sorted tracks.** The history keeps the verdict of each track sorted
+  (`Move.flac`): `hear()` takes it before the file moves and gets its tags. A
+  track sorted before it was read is `pending`; the same readers read it at
+  its new place, then `learn()` tells the history. The History page (app and
+  server) points out the suspect ones.
 
 ## In the desktop app
 

@@ -11,7 +11,7 @@
 """Utility to run PySide6 workers in a QThread safely."""
 
 import logging
-from PySide6.QtCore import QObject, QThread
+from PySide6.QtCore import QObject, QThread, QTimer
 from PySide6.QtWidgets import QWidget
 from sok.ui.i18n import tr
 from sok.ui import message_box
@@ -154,11 +154,21 @@ class WorkerRunner:
                 self._thread = None
             if self._current_worker is worker_ref:
                 self._current_worker = None
-            self._callbacks.pop(thread_ref, None)
+            try:
+                # Its last signal comes just before its end.
+                thread_ref.wait()
+                thread_ref.deleteLater()
+            except RuntimeError:
+                pass  # deleted with its parent
+            # This call goes through one of them: dropped once it is over.
+            done = self._callbacks.pop(thread_ref, [])
+            QTimer.singleShot(0, done.clear)
 
         self._thread.finished.connect(worker.deleteLater)
-        self._thread.finished.connect(self._thread.deleteLater)
-        self._thread.finished.connect(_clear_if_current)
+        # In the GUI thread, and the thread is deleted only then: deleted by
+        # its own signal, it could go before this call, and the runner stayed
+        # busy for ever.
+        self._thread.finished.connect(in_gui(_clear_if_current))
 
         self._thread.start()
         return worker

@@ -45,7 +45,7 @@ import tempfile
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from sok.config.config_manager import ConfigManager
 from sok.core.batch import STATUS_READY
@@ -168,6 +168,8 @@ class Renamer:
         self._notifier = notifier
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._progress: Optional[Dict[str, int]] = None
+        # Called after a sort left tracks whose sound is not read yet.
+        self.on_unread: Optional[Callable[[], None]] = None
         with db.transaction() as conn:
             # The server stopped during a rename.
             conn.execute(
@@ -460,6 +462,8 @@ class Renamer:
             if media_type == "tv":
                 self._remember_folders(plans, result)
             self._apply(plans, result)
+            if media_type == "music" and self.on_unread is not None:
+                self.on_unread()
             if media_type in self._searcher.copy_types():
                 # The library changed: the copies of the rows still there.
                 await asyncio.to_thread(self._searcher.refresh_copies)
@@ -580,6 +584,12 @@ class Renamer:
         row_of = {str(f): row for row, _, _, files in plans for f in files}
         # Read before the files move: a choice holds for an unchanged file.
         picked = {path: choices_for(row, path) for path, row in row_of.items()}
+        # What the fake FLAC check says of the tracks, for the history.
+        heard: Dict[str, Any] = {}
+        if media_type == "music":
+            from sok.library.flac_check import hear
+
+            heard = hear(map(Path, row_of), self._searcher.flac_checks())
         warnings: List[Dict[str, str]] = []
         # The information of the movies and episodes, with their posters
         # downloaded once into a folder that goes at the end.
@@ -613,6 +623,7 @@ class Renamer:
             sheets.prepare(m for found in mappings_by_dest.values() for m in found)
         try:
             with record(content_kind(first), store=self._history) as journal:
+                journal.flac = heard
                 for destination, mappings in mappings_by_dest.items():
                     start = len(reports)
                     if media_type == "movies":

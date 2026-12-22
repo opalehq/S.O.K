@@ -85,6 +85,10 @@ class Move:
     tags: Optional[List[str]] = None
     tags_before: Optional[Dict[str, Optional[str]]] = None
     tags_error: Optional[str] = None
+    # What the fake FLAC check says of a lossless track (flac_check.kept):
+    # {"status": "ok"}, "suspect" with its clue, "unreadable", or "pending"
+    # while its sound is not read. None: not checked.
+    flac: Optional[Dict[str, Any]] = None
     # The date the S.O.K trash was emptied of the target (library check): it
     # can no longer be put back.
     purged: Optional[str] = None
@@ -159,6 +163,9 @@ class Journal:
         self.folders: List[str] = []
         self.artwork: List[Artwork] = []
         self.removed_folders: List[str] = []
+        # What the fake FLAC check says of the tracks, by source
+        # (flac_check.hear): kept on their moves at the end of record().
+        self.flac: Dict[str, Any] = {}
         # Id of the Operation saved at the end of record(), if any.
         self.operation_id: Optional[str] = None
 
@@ -223,6 +230,8 @@ def record(kind: str, store: Optional["HistoryStore"] = None) -> Iterator[Journa
         yield journal
     finally:
         _journal.reset(token)
+        for move in journal.moves:
+            move.flac = journal.flac.get(move.source)
         if journal.moves or journal.removed_folders:
             operation = Operation(
                 id=uuid.uuid4().hex,
@@ -282,6 +291,29 @@ class HistoryStore:
             self._operations.insert(0, operation)
             del self._operations[MAX_OPERATIONS:]
             self._save()
+
+    def flac_to_read(self) -> List[str]:
+        """The sorted tracks whose sound was not read before the sort, at
+        their new place."""
+        with self._lock:
+            return [
+                move.target
+                for operation in self._operations
+                for move in operation.moves
+                if _to_read(move) and os.path.exists(move.target)
+            ]
+
+    def set_flac(self, found: Dict[str, Dict[str, Any]]) -> None:
+        """Keep what the fake FLAC check says of tracks of flac_to_read()."""
+        with self._lock:
+            changed = False
+            for operation in self._operations:
+                for move in operation.moves:
+                    if _to_read(move) and move.target in found:
+                        move.flac = found[move.target]
+                        changed = True
+            if changed:
+                self._save()
 
     def mark_purged(self, folder: str, date: str) -> None:
         """Note that the files moved into a folder (of the S.O.K trash) were
@@ -351,6 +383,10 @@ class HistoryStore:
             _remove_folders(operation)
             self._save()
         return report
+
+
+def _to_read(move: Move) -> bool:
+    return not move.undone and (move.flac or {}).get("status") == "pending"
 
 
 def _is_original(move: Move) -> bool:

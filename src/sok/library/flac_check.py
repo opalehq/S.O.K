@@ -40,6 +40,8 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Set
 import trueflac
 from trueflac import Cancelled, Clue, Status, Verdict
 
+from sok.core.history import HistoryStore
+
 logger = logging.getLogger(__name__)
 
 CHECKS_FILE = "flac-checks.json"
@@ -58,6 +60,10 @@ _FIELDS = ("clue", "codec", "cutoff_hz", "grid_contrast", "error")
 def is_checked(path: Path) -> bool:
     """Whether the fake FLAC check reads this file, by its extension."""
     return path.suffix.lower() in CHECKED_EXTENSIONS
+
+
+# The status of a sorted track whose sound is not read yet (kept()).
+PENDING = "pending"
 
 
 def _detector() -> str:
@@ -208,6 +214,43 @@ def clue(verdict: Verdict) -> Dict[str, Any]:
     if verdict.cutoff_hz:
         found["cutoff_hz"] = int(round(verdict.cutoff_hz))
     return found
+
+
+def kept(path: Path, checks: FlacChecks) -> Optional[Dict[str, Any]]:
+    """What the history keeps of a track (Move.flac): {"status"}, with the
+    clue of a suspect one; "pending" when it was not read yet, None for a
+    file that is not checked."""
+    if not is_checked(path):
+        return None
+    verdict = checks.get(path)
+    if verdict is None:
+        return {"status": PENDING}
+    found: Dict[str, Any] = {"status": verdict.status.value}
+    if verdict.status == Status.SUSPECT:
+        found.update(clue(verdict))
+    return found
+
+
+def hear(files: Iterable[Path], checks: Optional[FlacChecks]) -> Dict[str, Any]:
+    """What the history will keep of the tracks of a sort, by path: asked
+    before they move and get their tags. Nothing without checks (the setting
+    find_suspect_flac off)."""
+    return {str(f): kept(f, checks) for f in files} if checks is not None else {}
+
+
+def learn(history: HistoryStore, checks: FlacChecks) -> List[Path]:
+    """Tell the history what is known of the tracks sorted before their
+    sound was read; return those still not read, at their new place."""
+    known: Dict[str, Dict[str, Any]] = {}
+    unread: List[Path] = []
+    for target in history.flac_to_read():
+        found = kept(Path(target), checks)
+        if found is not None and found["status"] != PENDING:
+            known[target] = found
+        else:
+            unread.append(Path(target))
+    history.set_flac(known)
+    return unread
 
 
 def summary(paths: Iterable[Path], checks: FlacChecks) -> Optional[Dict[str, Any]]:
