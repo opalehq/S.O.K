@@ -58,6 +58,7 @@ sidebar:
   - label: S.O.K Server
     items:
       - server/overview
+      - server/converting-videos
   - label: Reference
     items:
       - reference/settings
