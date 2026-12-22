@@ -328,8 +328,8 @@ def test_an_item_without_room_is_told_once(client, sent):
     assert lines(sent[0][1]) == [
         "Seedbox: not enough room",
         "Dune waits for room on the server.",
-        "Needed: 10.0 GB",
-        "Free: 2.0 GB",
+        "Needed: 10 GB",
+        "Free: 2 GB",
     ]
 
 

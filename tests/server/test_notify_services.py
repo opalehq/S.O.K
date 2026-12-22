@@ -337,3 +337,21 @@ def test_testing_a_new_target(client, calls):
     assert calls[0]["body"]["message"] == "S.O.K Server: the notifications work."
     unset = client.post("/api/settings/test-notification", json={"target": "gotify"})
     assert unset.json() == {"ok": False, "error": "not_set"}
+
+
+@pytest.mark.parametrize(
+    ("language", "sizes"),
+    [
+        ("en", ["16 GB", "12.4 GB", "0 GB"]),
+        ("fr", ["16 Go", "12,4 Go", "0 Go"]),
+        ("de", ["16 GB", "12,4 GB", "0 GB"]),
+        ("ru", ["16 ГБ", "12,4 ГБ", "0 ГБ"]),
+    ],
+)
+def test_the_sizes_follow_the_language(client, language, sizes):
+    client.patch("/api/settings", json={"settings": {"language": language}})
+    event = {**NO_ROOM, "free": 12_400_000_000, "margin": 0}
+
+    msg = client.app.state.notifier.message(event)
+
+    assert [value for _, value in msg.fields[1:]] == sizes

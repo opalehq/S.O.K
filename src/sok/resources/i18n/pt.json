@@ -1651,6 +1651,8 @@
     "notify_body_better_replaced": "As cópias antigas estão no lixo do S.O.K.",
     "notify_body_better_waits": "Aguardam «Substituir» em {tab}.",
     "notify_link_tab": "Abrir {tab}",
+    "notify_gigabytes": "{n} GB",
+    "notify_decimal": ",",
     "notify_title_low_disk": "Disco quase cheio",
     "notify_body_low_disk": "{free} livres em {path}, abaixo do teu limite de {threshold}.",
     "notify_field_folders": "Pastas",

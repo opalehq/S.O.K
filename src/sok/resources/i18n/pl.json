@@ -1828,6 +1828,8 @@
     "notify_body_better_replaced": "Stare kopie trafiły do kosza S.O.K.",
     "notify_body_better_waits": "Czekają na „Zastąp” w karcie {tab}.",
     "notify_link_tab": "Otwórz {tab}",
+    "notify_gigabytes": "{n} GB",
+    "notify_decimal": ",",
     "notify_title_low_disk": "Dysk prawie pełny",
     "notify_body_low_disk": "{free} wolne na {path}, poniżej twojego progu {threshold}.",
     "notify_field_folders": "Foldery",

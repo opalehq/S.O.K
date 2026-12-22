@@ -1828,6 +1828,8 @@
     "notify_body_better_replaced": "Старые копии отправлены в корзину S.O.K.",
     "notify_body_better_waits": "Они ждут «Заменить» во вкладке {tab}.",
     "notify_link_tab": "Открыть {tab}",
+    "notify_gigabytes": "{n} ГБ",
+    "notify_decimal": ",",
     "notify_title_low_disk": "Диск почти заполнен",
     "notify_body_low_disk": "{free} свободно на {path}, ниже твоего порога {threshold}.",
     "notify_field_folders": "Папки",

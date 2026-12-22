@@ -122,9 +122,12 @@ class Message:
         return lines
 
 
-def gigabytes(size: Any) -> str:
-    """ "42.5 GB": a size for a message (bytes, as a number or a text)."""
-    return f"{int(size) / 1000**3:.1f} GB"
+def gigabytes(size: Any, t: Translate) -> str:
+    """ "42.5 GB", "42,5 Go" in French: a size for a message, in the language
+    (bytes, as a number or a text)."""
+    number = f"{int(size) / 1000**3:.1f}".removesuffix(".0")
+    number = number.replace(".", t("notify_decimal", "."))
+    return t("notify_gigabytes", "{n} GB", n=number)
 
 
 def _posters(event: Dict[str, Any]) -> List[str]:
@@ -170,9 +173,9 @@ def _message(event: Dict[str, Any], t: Translate) -> Message:
             ),
             [
                 (t("notify_field_tab", "Tab"), tab),
-                (t("notify_field_needed", "Needed"), gigabytes(event["needed"])),
-                (t("notify_field_free", "Free"), gigabytes(event["free"])),
-                (t("notify_field_margin", "Kept free"), gigabytes(event["margin"])),
+                (t("notify_field_needed", "Needed"), gigabytes(event["needed"], t)),
+                (t("notify_field_free", "Free"), gigabytes(event["free"], t)),
+                (t("notify_field_margin", "Kept free"), gigabytes(event["margin"], t)),
             ],
             link=url,
             link_label=t("notify_link_disks", "See your disks"),
@@ -215,8 +218,8 @@ def _message(event: Dict[str, Any], t: Translate) -> Message:
                 name=event["name"],
             ),
             [
-                (t("notify_field_needed", "Needed"), gigabytes(event["left"])),
-                (t("notify_field_free", "Free"), gigabytes(event["free"])),
+                (t("notify_field_needed", "Needed"), gigabytes(event["left"], t)),
+                (t("notify_field_free", "Free"), gigabytes(event["free"], t)),
             ],
             link=url,
             link_label=t("notify_link_disks", "See your disks"),
@@ -266,14 +269,14 @@ def _message(event: Dict[str, Any], t: Translate) -> Message:
             t(
                 "notify_body_low_disk",
                 "{free} free on {path}, under your threshold of {threshold}.",
-                free=gigabytes(event["free"]),
+                free=gigabytes(event["free"], t),
                 path=event["path"],
-                threshold=gigabytes(event["threshold"]),
+                threshold=gigabytes(event["threshold"], t),
             ),
             [
                 (
                     t("notify_field_free", "Free"),
-                    f"{gigabytes(event['free'])} / {gigabytes(event['total'])}",
+                    f"{gigabytes(event['free'], t)} / {gigabytes(event['total'], t)}",
                 ),
                 (t("notify_field_folders", "Folders"), ", ".join(event["folders"])),
             ],

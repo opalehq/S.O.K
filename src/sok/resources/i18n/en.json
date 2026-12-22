@@ -1651,6 +1651,8 @@
     "notify_body_better_replaced": "The old copies went to the S.O.K trash.",
     "notify_body_better_waits": "They wait for Replace in {tab}.",
     "notify_link_tab": "Open {tab}",
+    "notify_gigabytes": "{n} GB",
+    "notify_decimal": ".",
     "notify_title_low_disk": "Disk almost full",
     "notify_body_low_disk": "{free} free on {path}, under your threshold of {threshold}.",
     "notify_field_folders": "Folders",
