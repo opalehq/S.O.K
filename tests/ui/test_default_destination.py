@@ -8,8 +8,14 @@
 # See LICENSE for license information
 #
 # ===----------------------------------------------------------------------=== #
+from pathlib import Path
+
 import pytest
 
+from sok.core.batch import STATUS_READY, BatchMatch
+from sok.file_operations import book_operations
+from sok.media.books.book import Book
+from sok.ui.pages import batch_page, books_page
 from sok.ui.pages.books_page import BooksPage
 from sok.ui.pages.games_page import GamesPage
 from sok.ui.pages.movies_page import MoviesPage
@@ -72,6 +78,89 @@ class TestDefaultDestination:
         page.show()
 
         assert page._dest_drop.get_path() == chosen
+
+
+class TestComicsFolder:
+    """The comics folder of the settings, and another folder picked."""
+
+    @pytest.fixture
+    def page(self, qtbot, tmp_path, config, monkeypatch):
+        for name in ("Books", "Comics", "Picked", "dl"):
+            (tmp_path / name).mkdir()
+        config._values["default_books_path"] = str(tmp_path / "Books")
+        config._values["default_comics_path"] = str(tmp_path / "Comics")
+        for module in (books_page, book_operations):
+            monkeypatch.setattr(module, "get_config_manager", lambda: config)
+        page = BooksPage()
+        qtbot.addWidget(page)
+        page._search_runner.run = lambda *args, **kwargs: None
+        file = tmp_path / "dl" / "Saga - T01.cbz"
+        file.write_bytes(b"comic")
+        page._list.add_files([file])
+        found = {
+            "id": f"file:{file.name}",
+            "from_file": True,
+            "title": "Saga",
+            "authors": [],
+            "series": "Saga",
+            "series_number": 1,
+            "series_source": "name",
+        }
+        page._on_batch_search_done(
+            [BatchMatch([file], "Saga", None, [found], 0, STATUS_READY)]
+        )
+        return page
+
+    def _pick(self, page, folder, monkeypatch):
+        monkeypatch.setattr(
+            batch_page.QFileDialog, "getExistingDirectory", lambda *a: str(folder)
+        )
+        page._choose_destination()
+
+    def _sorted_to(self, page, tmp_path):
+        """Where the scene says the comic goes, and where a sort puts it."""
+        (entry,) = page._list.entries()
+        item = Book("Saga", "fr", None, "")
+        report = page.organize_method()(
+            mappings=[(entry.files[0], item)],
+            dest_path=str(page._dest_drop.get_path()),
+            dry_run=True,
+            progress_callback=None,
+        )
+        assert report["errors"] == []
+        shown = Path(page.scene_destination(entry))
+        return [
+            path.relative_to(tmp_path).parts[0]
+            for path in (shown, Path(report["moved"][0]["to"]))
+        ]
+
+    def test_comics_go_to_their_folder(self, page, tmp_path):
+        assert page.comics_destination() == tmp_path / "Comics"
+        assert self._sorted_to(page, tmp_path) == ["Comics", "Comics"]
+
+    def test_a_picked_folder_takes_the_comics_too(self, page, tmp_path, monkeypatch):
+        self._pick(page, tmp_path / "Picked", monkeypatch)
+
+        assert page.comics_destination() is None
+        assert self._sorted_to(page, tmp_path) == ["Picked", "Picked"]
+
+    def test_the_usual_folder_picked_again_brings_it_back(
+        self, page, tmp_path, monkeypatch
+    ):
+        self._pick(page, tmp_path / "Picked", monkeypatch)
+        self._pick(page, tmp_path / "Books", monkeypatch)
+
+        assert self._sorted_to(page, tmp_path) == ["Comics", "Comics"]
+
+    def test_without_a_books_folder_the_comics_keep_theirs(
+        self, page, tmp_path, config, monkeypatch
+    ):
+        """A folder must be picked to sort at all: it is the one of the books."""
+        config._values["default_books_path"] = ""
+        self._pick(page, tmp_path / "Picked", monkeypatch)
+
+        assert page.comics_destination() == tmp_path / "Comics"
+        assert self._sorted_to(page, tmp_path) == ["Comics", "Comics"]
 
 
 class TestSeriesFolder:

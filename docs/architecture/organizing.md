@@ -550,7 +550,9 @@ gives. A comic without
 a series is its own series (`Watchmen/Watchmen.cbz`), and without a number
 `T{volume}` is left out whole. The number has two digits (`volume_text`: `01`,
 `103`, `01.5`). `organize_items_batch` moves the comics to `comics_path`, by
-default the `default_comics_path` setting; empty, they go with the books.
+default the `default_comics_path` setting; empty, they go with the books. On
+the desktop, a folder picked on the Books page instead of the books folder of
+the settings takes the comics too (`BooksPage._comics_folder`).
 
 **The series in the files.** With `book_write_series` on (off by default;
 never in `link` mode, the file is the one of the torrent), a sort writes the

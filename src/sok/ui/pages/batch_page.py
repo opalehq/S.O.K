@@ -461,6 +461,9 @@ class BatchPage(QWidget):
         self._search_queue: List[Tuple[SearchSpec, List[List[Path]]]] = []
         self._sizes: Dict[Path, int] = {}
         self._dest_drop = _Destination()
+        # Whether the user picked another folder than the one of the settings
+        # (never without one there: the pick is then the usual folder).
+        self._dest_picked = False
         self._images: Dict[str, QPixmap] = {}
         # Key of the item shown in the pick panel, or None for the scene.
         self._picking: Optional[Path] = None
@@ -1308,6 +1311,8 @@ class BatchPage(QWidget):
         )
         if folder:
             self._dest_drop.set_path(Path(folder))
+            usual = default_destination(self.default_path_type)
+            self._dest_picked = usual is not None and Path(folder) != usual
             self._update_destination()
             self._refresh_previews_and_action()
 
