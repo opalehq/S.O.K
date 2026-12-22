@@ -153,6 +153,7 @@ def create_app(folder: Optional[Path] = None) -> FastAPI:
         finally:
             await app.state.flac.stop()
             await app.state.seedbox.stop()
+            await app.state.library.close()
             for task in tasks:
                 task.cancel()
             for task in tasks:

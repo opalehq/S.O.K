@@ -192,6 +192,28 @@ MIGRATIONS: List[str] = [
         json_extract(value, '$.enabled') OR EXISTS (SELECT 1 FROM seedbox_files)
     );
     """,
+    """
+    CREATE TABLE library_items (
+        id TEXT PRIMARY KEY,
+        media_type TEXT NOT NULL,
+        folder TEXT,
+        data TEXT NOT NULL
+    );
+    CREATE TABLE library_files (
+        path TEXT PRIMARY KEY,
+        item TEXT NOT NULL,
+        place INTEGER NOT NULL,
+        size INTEGER NOT NULL,
+        data TEXT NOT NULL
+    );
+    CREATE INDEX library_files_item ON library_files (item);
+    CREATE TABLE library_quality (
+        path TEXT PRIMARY KEY,
+        size INTEGER NOT NULL,
+        mtime REAL NOT NULL,
+        quality TEXT NOT NULL
+    );
+    """,
 ]
 
 

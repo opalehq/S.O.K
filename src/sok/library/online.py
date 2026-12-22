@@ -47,7 +47,7 @@ import tempfile
 import time
 from datetime import date
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Protocol, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Protocol, Sequence, Set, Tuple
 
 from sok.core.batch import normalize_title
 from sok.core.exceptions import (
@@ -61,6 +61,7 @@ from sok.core.exceptions import (
 from sok.library.choices import CHOICES_FILE, LibraryChoices
 from sok.library.episodes import Placed, place
 from sok.library.names import propose_name
+from sok.library.contents import Content
 from sok.library.report import (
     BOOKS,
     MISSING_EPISODES,
@@ -519,6 +520,8 @@ class _Run:
         self.gate = asyncio.Semaphore(PARALLEL)
         # The poster of each series or album looked up, by its folder.
         self.posters: Dict[str, Optional[str]] = {}
+        # Whether every season of a series could be compared, by its folder.
+        self.known: Dict[str, bool] = {}
 
     @property
     def stopped(self) -> bool:
@@ -803,6 +806,8 @@ async def _missing_episodes(
             }
             for episode in lacking
         ]
+    if not run.stopped:
+        run.known[item.folder or item.name] = not not_compared
     details: Dict[str, Any] = {
         "tmdb_id": tmdb_id,
         "seasons": seasons,
@@ -1024,20 +1029,28 @@ async def _add_posters(
     cache: LookupCache,
     posters: Dict[str, Optional[str]],
     progress: Optional[Callable[[str, int, int], None]],
+    contents: Sequence[Content] = (),
+    known: Optional[Dict[str, bool]] = None,
 ) -> None:
     """Give each finding the poster or cover of what it is about
-    (details["poster"]): the series and albums looked up already have
-    theirs; the movies and books are looked up here. Optional: a service
-    that refuses only leaves the rest without one."""
-    movies: Dict[Tuple[str, int], Optional[str]] = {}
+    (details["poster"]), and each content of the library its own: the series
+    and albums looked up already have theirs; the movies and books are
+    looked up here. Optional: a service that refuses only leaves the rest
+    without one."""
+    movies: Dict[Tuple[str, Optional[int]], Optional[str]] = {}
     books: Dict[Tuple[str, str], Optional[str]] = {}
     for finding in report.findings:
         if finding.media_type == MOVIES and (movie := _movie_of(finding)):
             movies[movie] = None
         elif finding.media_type == BOOKS and (book := _book_of(finding)):
             books[book] = None
+    for content in contents:
+        if content.media_type == MOVIES:
+            movies[(content.name, content.year)] = None
+        elif content.media_type == BOOKS:
+            books[(content.by, content.title)] = None
 
-    async def look_movie(subject: Tuple[str, int]) -> None:
+    async def look_movie(subject: Tuple[str, Optional[int]]) -> None:
         title, year = subject
         movies[subject] = await _cached(
             cache,
@@ -1078,6 +1091,29 @@ async def _add_posters(
         if poster:
             finding.details["poster"] = poster
 
+    for content in contents:
+        if content.media_type == MOVIES:
+            content.poster = movies.get((content.name, content.year))
+        elif content.media_type == BOOKS:
+            content.poster = books.get((content.by, content.title))
+        else:
+            place = content.folder or content.name
+            content.poster = posters.get(place)
+            content.known = (known or {}).get(place)
+
+
+async def add_posters(
+    contents: Sequence[Content],
+    services: Services,
+    cache: LookupCache,
+) -> None:
+    """Look up the posters of movies and books sorted since the last check.
+    Those of the series and albums come with the next one."""
+    try:
+        await _add_posters(LibraryReport(), services, cache, {}, None, contents)
+    finally:
+        cache.save()
+
 
 async def check_online(
     report: LibraryReport,
@@ -1086,6 +1122,7 @@ async def check_online(
     choices: Optional[LibraryChoices] = None,
     today: Optional[date] = None,
     progress: Optional[Callable[[str, int, int], None]] = None,
+    contents: Sequence[Content] = (),
 ) -> LibraryReport:
     """Add to a report of check_library() what the series and albums lack.
 
@@ -1099,6 +1136,7 @@ async def check_online(
         today: The day episodes must have aired by; today by default.
         progress: Called with the media type, the items looked up and their
             total, after each item.
+        contents: What the library holds (contents.py), given their posters.
 
     Returns:
         The same report.
@@ -1123,6 +1161,7 @@ async def check_online(
         (MUSIC, [item for item in report.albums if item.titles], tracks),
     )
     posters: Dict[str, Optional[str]] = {}
+    known: Dict[str, bool] = {}
     try:
         for media_type, items, look in jobs:
             if not items:
@@ -1136,7 +1175,8 @@ async def check_online(
             )
             report.online[media_type] = run.state or ONLINE_DONE
             posters.update(run.posters)
-        await _add_posters(report, services, cache, posters, progress)
+            known.update(run.known)
+        await _add_posters(report, services, cache, posters, progress, contents, known)
     finally:
         cache.save()
     report.sort()
@@ -1307,6 +1347,7 @@ __all__ = [
     "LookupCache",
     "ServiceLookup",
     "Services",
+    "add_posters",
     "candidate_of",
     "check_item",
     "check_online",
