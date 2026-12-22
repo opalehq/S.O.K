@@ -14,11 +14,14 @@ The schema grows by steps (MIGRATIONS); PRAGMA user_version says how many
 are applied, so an older database is brought up to date when it opens.
 """
 
+import logging
 import sqlite3
 import threading
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator, List
+
+logger = logging.getLogger(__name__)
 
 # One entry per version of the schema, applied in order and never changed
 # once released: a change of the schema is a new entry.
@@ -251,6 +254,21 @@ class Database:
         with self._lock:
             with self._connection:
                 yield self._connection
+
+    def compact(self) -> bool:
+        """Write the file again without what was deleted or replaced: SQLite
+        leaves it there until the room is used.
+
+        Returns:
+            Whether it was done; a disk too full for it stops nothing.
+        """
+        with self._lock:
+            try:
+                self._connection.execute("VACUUM")
+            except sqlite3.OperationalError as exc:
+                logger.warning("The database could not be compacted: %s", exc)
+                return False
+        return True
 
     def close(self) -> None:
         with self._lock:
