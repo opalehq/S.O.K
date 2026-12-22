@@ -1353,7 +1353,8 @@ disks read it like the others, and the summary of an analysis marks it
   seedboxes.
 - `SftpClient` uses asyncssh (the `server` extra). `FtpClient` uses `ftplib` in a
   thread; FTPS (`FTP_TLS`) checks the certificate like a browser and protects
-  the data channel (`PROT P`).
+  the data channel (`PROT P`). A greeting in `SSH-` gives `sftp_port` at once:
+  `ftplib` would wait for the rest of the line until the timeout.
 - `Fetcher.run_pass()` lists the remote folder with its subfolders. A file is
   stable when its size and date are the same as at the pass before: a file
   seen for the first time, or still growing, waits for the next pass. Hidden
@@ -1411,8 +1412,8 @@ disks read it like the others, and the summary of an analysis marks it
   beside the Seedbox block while the server asks, over the page under 1000px,
   and with "Choose among the rest" later. `SeedboxAsk.svelte` reminds of it on
   the Analysis page, in the list, since a phone never shows that scene.
-- Errors carry a `code` for the screens: `unreachable`, `refused`,
-  `host_key_changed`, `no_folder`, `certificate`, `arrival`, `cut`.
+- Errors carry a `code` for the screens: `unreachable`, `sftp_port`,
+  `refused`, `host_key_changed`, `no_folder`, `certificate`, `arrival`, `cut`.
   `check_connection()` (the Test key) connects and counts the files without
   fetching; those to fetch follow the rule of a pass (`already_fetched()`).
 
