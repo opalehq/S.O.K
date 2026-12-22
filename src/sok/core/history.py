@@ -92,6 +92,21 @@ class Move:
     # The date the S.O.K trash was emptied of the target (library check): it
     # can no longer be put back.
     purged: Optional[str] = None
+    # The subtitles a video lacked, by language (server/subtitles.py):
+    # "waiting", "downloaded" or "not_found". None: not looked for.
+    subtitles: Optional[Dict[str, str]] = None
+    # A subtitle downloaded after the rename: it never was at its source.
+    downloaded: bool = False
+    # Subtitles put into their MKV after the rename (embed_subtitles.py). On
+    # the subtitle: it is a track of its video, no longer a file at target.
+    # On the video: it was written again, with tracks it did not have.
+    embedded: bool = False
+    # A copy of the file of an embedded subtitle that came with its video,
+    # which undoing puts back at its source.
+    kept: Optional[str] = None
+    # And the SHA-256 of that file: sorted again after an undo, the same file
+    # is known to be in the video already.
+    digest: Optional[str] = None
 
 
 @dataclass
@@ -292,6 +307,55 @@ class HistoryStore:
             del self._operations[MAX_OPERATIONS:]
             self._save()
 
+    def video(self, operation_id: str, target: str) -> Optional[Move]:
+        """The video an operation put at target, None once it was undone."""
+        with self._lock:
+            operation = self.get(operation_id)
+            return next(
+                (
+                    move
+                    for move in (operation.moves if operation else [])
+                    if move.target == target and not move.follows and not move.undone
+                ),
+                None,
+            )
+
+    def set_subtitles(
+        self, operation_id: str, target: str, found: Optional[Dict[str, str]]
+    ) -> None:
+        """Keep what became of the subtitles a video lacked."""
+        with self._lock:
+            move = self.video(operation_id, target)
+            if move is not None and move.subtitles != found:
+                move.subtitles = found
+                self._save()
+
+    def add_subtitle(self, operation_id: str, video: str, path: str) -> bool:
+        """Add a downloaded subtitle to the operation of its video, which it
+        then follows: undoing puts it next to the video, or deletes it with
+        a video that was linked or copied.
+
+        Returns:
+            False when the video was undone meanwhile: nothing is added.
+        """
+        with self._lock:
+            move = self.video(operation_id, video)
+            operation = self.get(operation_id)
+            if move is None or operation is None:
+                return False
+            ending = os.path.basename(path)[len(Path(video).stem) :]
+            operation.moves.append(
+                Move(
+                    os.path.splitext(back_path(move))[0] + ending,
+                    path,
+                    follows=video,
+                    mode=move.mode,
+                    downloaded=True,
+                )
+            )
+            self._save()
+            return True
+
     def flac_to_read(self) -> List[str]:
         """The sorted tracks whose sound was not read before the sort, at
         their new place."""
@@ -366,7 +430,10 @@ class HistoryStore:
             for move in reversed(moves):
                 if move.undone:
                     continue
-                reason = _put_back(move)
+                if move.follows and move.embedded:
+                    reason = _give_back(move, _video_undone(operation, move))
+                else:
+                    reason = _put_back(move)
                 if reason:
                     report.skipped.append((move, reason))
                 else:
@@ -419,11 +486,17 @@ def _put_back(move: Move) -> Optional[str]:
         return MISSING
     remove = False
     back = back_path(move)
-    if move.converted or (
-        move.mode == COPY and (move.languages or move.metadata or move.tags)
+    if move.downloaded:
+        # Its video stays in the downloads: the subtitle never was there.
+        remove = move.mode != MOVE
+        if not remove and os.path.exists(back):
+            return OCCUPIED
+    elif move.converted or (
+        move.mode == COPY
+        and (move.languages or move.metadata or move.tags or move.embedded)
     ):
-        # A copy whose languages, information or tags were written is no
-        # longer the same size.
+        # A copy whose languages, information, tags or subtitles were written
+        # is no longer the same size.
         if os.path.exists(move.source):
             remove = True
         elif os.path.exists(back):
@@ -447,6 +520,49 @@ def _put_back(move: Move) -> Optional[str]:
             os.replace(move.backup, move.target)
     except OSError as exc:
         logger.warning("Undo failed for %s: %s", move.target, exc)
+        return FAILED
+    return None
+
+
+def _video_undone(operation: Operation, subtitle: Move) -> bool:
+    return any(
+        move.undone and not move.follows and move.target == subtitle.follows
+        for move in operation.moves
+    )
+
+
+def _give_back(move: Move, video_undone: bool) -> Optional[str]:
+    """Undo a subtitle put into its video: the video goes back with it inside,
+    and the file it came as is made again; return why not, if so.
+
+    Args:
+        video_undone: The video went back before, when the place of this file
+            was taken: only the file is left to make.
+    """
+    if not video_undone and not os.path.exists(move.follows or ""):
+        return MISSING
+    try:
+        if move.downloaded:
+            pass
+        elif os.path.exists(move.source):
+            if move.mode == MOVE:
+                return OCCUPIED
+            if move.kept and os.path.exists(move.kept):
+                os.remove(move.kept)
+        elif move.kept and os.path.exists(move.kept):
+            os.makedirs(os.path.dirname(move.source) or ".", exist_ok=True)
+            shutil.move(move.kept, move.source)
+        else:
+            return MISSING
+        # The place is free since then: another file may be there now.
+        if (
+            move.backup
+            and os.path.exists(move.backup)
+            and not os.path.lexists(move.target)
+        ):
+            os.replace(move.backup, move.target)
+    except OSError as exc:
+        logger.warning("Undo failed for %s: %s", move.source, exc)
         return FAILED
     return None
 

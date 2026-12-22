@@ -217,6 +217,15 @@ MIGRATIONS: List[str] = [
         quality TEXT NOT NULL
     );
     """,
+    # The sorted videos whose missing subtitles are still to look for.
+    """
+    CREATE TABLE subtitle_queue (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        operation_id TEXT NOT NULL,
+        target TEXT NOT NULL,
+        what TEXT NOT NULL
+    );
+    """,
 ]
 
 

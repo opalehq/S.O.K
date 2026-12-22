@@ -18,6 +18,7 @@ import type {
   SeedboxSettings,
   SeedboxStatus,
 } from "../lib/seedbox.svelte";
+import type { SubtitlesAnswer, SubtitlesFields, SubtitlesSettings } from "../lib/subtitles.svelte";
 import data from "./data.json";
 import { createLibrary, LIBRARY_SETTINGS } from "./library";
 import VERSION_FILE from "../../../src/sok/__version__.py?raw";
@@ -132,6 +133,42 @@ const seedboxSettings: SeedboxSettings = {
   rate_mb: null,
   minutes: 5,
 };
+
+// The missing subtitles of the demo: off, as on a new server; any account
+// is accepted, and nothing is downloaded.
+const SUBTITLE_LANGUAGES =
+  "ar bg ca cs da de el en es et fa fi fr he hr hu id is it ja ko lt lv ms nl no pl pt pt-BR ro ru sk sl sr sv th tr uk vi zh".split(
+    " ",
+  );
+const subtitlesSettings: SubtitlesSettings = {
+  enabled: false,
+  place: "beside",
+  languages: [],
+  username: "",
+  password_set: false,
+};
+
+function subtitlesAnswer(): SubtitlesAnswer {
+  return {
+    settings: clone(subtitlesSettings),
+    languages: SUBTITLE_LANGUAGES,
+    status: {
+      available: true,
+      working: false,
+      waiting: 0,
+      error: null,
+      remaining: subtitlesSettings.password_set ? 19 : null,
+      allowed: subtitlesSettings.password_set ? 20 : null,
+      reset: null,
+    },
+  };
+}
+
+function changeSubtitles({ password, ...rest }: SubtitlesFields): SubtitlesAnswer {
+  Object.assign(subtitlesSettings, rest);
+  if (password !== undefined) subtitlesSettings.password_set = Boolean(password);
+  return subtitlesAnswer();
+}
 
 function seedboxStatus(): SeedboxStatus {
   return {
@@ -437,6 +474,7 @@ function subtitlesOf(path: string): string[] {
 /** Rename rows: an operation of the history, the files processed. */
 async function runRename(mediaType: string, chosen: Row[], auto: boolean): Promise<void> {
   const mode = settings.settings.file_mode as Operation["files"][number]["mode"];
+  const inMkv = subtitlesSettings.place === "mkv" && mode !== "link";
   const moves: { source: string; target: string; follows: string | null }[] = [];
   for (const row of chosen) {
     const root = destinationOf(row);
@@ -482,7 +520,13 @@ async function runRename(mediaType: string, chosen: Row[], auto: boolean): Promi
       .map((row) => (row.selected === null ? null : row.candidates[row.selected]?.poster))
       .filter((poster): poster is string => Boolean(poster))
       .slice(0, 3),
-    files: moves.map((move, index) => ({ index, ...move, mode, undone: false })),
+    files: moves.map((move, index) => ({
+      index,
+      ...move,
+      mode,
+      undone: false,
+      embedded: Boolean(move.follows?.endsWith(".mkv")) && inMkv,
+    })),
   };
   history.unshift(operation);
   for (const move of moves) {
@@ -879,6 +923,20 @@ async function answer(method: string, path: string, query: URLSearchParams, body
       return { created: null };
     case "GET /api/watch":
       return clone(watch);
+    case "GET /api/subtitles":
+      return subtitlesAnswer();
+    case "PATCH /api/subtitles":
+      return changeSubtitles((body as { fields: SubtitlesFields }).fields);
+    case "POST /api/subtitles/test": {
+      await wait(600);
+      const { username, password } = (body as { fields: SubtitlesFields }).fields;
+      const ok =
+        Boolean(username ?? subtitlesSettings.username) &&
+        Boolean(password ?? subtitlesSettings.password_set);
+      return ok
+        ? { ok, error: null, allowed: 20, remaining: 19 }
+        : { ok, error: "account_needed", allowed: null, remaining: null };
+    }
     case "GET /api/seedbox":
       return { settings: clone(seedboxSettings), status: seedboxStatus() };
     case "PATCH /api/seedbox":

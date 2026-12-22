@@ -4,8 +4,10 @@
 #   docker run -p 8080:8080 -v ./config:/config -v /mnt/storage:/data sok-server
 #
 # Only the "server" extra is installed: no Qt. The image holds no API key of
-# the project (see .dockerignore): the users give their own. Node only builds
-# the interface (web/dist); the image does not keep it.
+# the project (see .dockerignore): the users give their own. One exception, the
+# key of OpenSubtitles, which wants one per application: the release gives it
+# as a build secret (packaging/docker/embed_key.py). Node only builds the
+# interface (web/dist); the image does not keep it.
 
 FROM ghcr.io/astral-sh/uv:0.9.21 AS uv
 
@@ -42,6 +44,14 @@ RUN uv sync --frozen --no-install-project --no-dev --extra server \
 # The code runs from src/, without the desktop interface.
 COPY src/ ./src/
 COPY --from=web /web/dist ./web/dist
+COPY packaging/docker/embed_key.py /tmp/embed_key.py
+# A secret is no part of the cache: a new value here runs the step again, so a
+# new key is never missed.
+ARG KEY_BUILD=
+RUN --mount=type=secret,id=opensubtitles_key \
+    .venv/bin/python /tmp/embed_key.py \
+        /run/secrets/opensubtitles_key src/sok/core/constants.py \
+    && rm /tmp/embed_key.py
 COPY packaging/docker/entrypoint.sh /usr/local/bin/sok-entrypoint
 
 ENV PATH="/app/.venv/bin:$PATH" \

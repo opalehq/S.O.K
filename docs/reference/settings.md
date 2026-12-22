@@ -128,6 +128,7 @@ Code and PyCharm, are not native debuggers and are not detected.
 | `COMICVINE_API_KEY`                                            | Key of Comic Vine (comics; AniList, for the manga, needs none)                                                                |
 | `IGDB_CLIENT_ID`, `IGDB_CLIENT_SECRET`, `API_KEY_RAWG`         | Keys of the game services                                                                                                     |
 | `API_KEY_FANART`                                               | Key of Fanart.tv                                                                                                              |
+| `OPENSUBTITLES_API_KEY`                                        | Key of S.O.K for OpenSubtitles (S.O.K Server), never one of the user                                                          |
 | `CLIENT_ID_DISCORD`                                            | Application of the Discord activity                                                                                           |
 | `SOK_LOG_LEVEL`                                                | Level of the log: `DEBUG`, `INFO` (default), `WARNING`…                                                                       |
 | `SOK_ENV_KEYS_WIN`                                             | `1`: the keys of the environment win over those of the settings ([Where an API key comes from](#where-an-api-key-comes-from)) |

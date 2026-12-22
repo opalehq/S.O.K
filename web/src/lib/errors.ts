@@ -216,6 +216,38 @@ export function watchProblemText(problem: WatchProblem): string {
   return t("web_watch_problem", "{tab}: {text}", { tab, text });
 }
 
+/** Why the missing subtitles wait, or why Test failed (server/subtitles.py). */
+export function subtitlesProblemText(code: string, reset: string | null = null): string {
+  switch (code) {
+    case "quota":
+      return reset
+        ? t("web_subtitles_quota_until", "The downloads of the day are used up. More at {time}.", {
+            time: new Date(reset).toLocaleTimeString(i18n.language, {
+              hour: "2-digit",
+              minute: "2-digit",
+            }),
+          })
+        : t("web_subtitles_quota", "The downloads of the day are used up.");
+    case "wrong_account":
+      return t(
+        "web_subtitles_wrong_account",
+        "OpenSubtitles refused this account. Check the user and the password.",
+      );
+    case "account_needed":
+      return t("web_subtitles_account_needed", "Give the user and the password of your account.");
+    case "refused":
+      return t(
+        "web_subtitles_refused",
+        "OpenSubtitles refused the request. S.O.K tries again by itself.",
+      );
+    default:
+      return t(
+        "web_subtitles_unreachable",
+        "OpenSubtitles does not answer. S.O.K tries again by itself.",
+      );
+  }
+}
+
 /** Why the seedbox could not be used: a code of SeedboxError. */
 export function seedboxProblemText(code: string, detail = ""): string {
   switch (code) {

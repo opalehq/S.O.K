@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { lastRename, suspectFiles, type Operation } from "./history";
+import { lastRename, subtitleLanguages, suspectFiles, type Operation } from "./history";
 
 function op(id: string, extra: Partial<Operation> = {}): Operation {
   return {
@@ -42,5 +42,23 @@ describe("suspectFiles", () => {
       { index: 4, flac: null, undone: false },
     ] as Operation["files"];
     expect(suspectFiles(op("a", { files })).map((file) => file.index)).toEqual([0]);
+  });
+});
+
+describe("subtitleLanguages", () => {
+  it("gathers the languages, but for the videos put back", () => {
+    const operation = {
+      files: [
+        { index: 0, subtitles: { fr: "downloaded", en: "waiting" }, undone: false },
+        { index: 1, subtitles: { fr: "downloaded", de: "not_found" }, undone: false },
+        { index: 2, subtitles: { es: "downloaded" }, undone: true },
+        { index: 3, undone: false },
+      ],
+    } as unknown as Operation;
+    expect(subtitleLanguages(operation)).toEqual({
+      downloaded: ["fr"],
+      waiting: ["en"],
+      not_found: ["de"],
+    });
   });
 });

@@ -848,7 +848,8 @@ def test_what_arrives_is_sorted_at_once(
     _pass(api)
 
     end = time.monotonic() + (10 if auto_sort else 1)
-    while time.monotonic() < end and not list(movies.iterdir()):
+    # Not the temporary name the file has first ("….mkv.sok-1a2b3c4d").
+    while time.monotonic() < end and not list(movies.glob("*.mkv")):
         time.sleep(0.05)
     found = [path.name for path in movies.iterdir()]
     assert found == (["Dune (2021).mkv"] if auto_sort else [])

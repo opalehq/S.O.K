@@ -70,6 +70,7 @@ from sok.server.jobs import RENAME, Busy, Jobs
 from sok.server.metadata import poster_path, video_info
 from sok.server.notify import Notifier
 from sok.server.search import Searcher, poster_of
+from sok.server.subtitles import SubtitleFetcher
 from sok.server.settings import (
     DIFFERENT_DRIVES,
     MEDIA_TYPES,
@@ -170,6 +171,8 @@ class Renamer:
         self._progress: Optional[Dict[str, int]] = None
         # Called after a sort left tracks whose sound is not read yet.
         self.on_unread: Optional[Callable[[], None]] = None
+        # Looks for the subtitles the sorted videos lack.
+        self.subtitles: Optional[SubtitleFetcher] = None
         with db.transaction() as conn:
             # The server stopped during a rename.
             conn.execute(
@@ -455,6 +458,15 @@ class Renamer:
             replaced = self._replaced_on_their_own(media_type, plans)
             details = await self._movie_details(media_type, plans)
             albums = await self._album_details(media_type, plans)
+            # Their hash and release name, before the files move.
+            prepared: Dict[str, Dict[str, Any]] = {}
+            if self.subtitles is not None:
+                try:
+                    prepared = await asyncio.to_thread(
+                        self.subtitles.prepare, media_type, plans
+                    )
+                except Exception as exc:  # noqa: BLE001 - the sort goes on
+                    logger.exception("Subtitles not prepared", exc_info=exc)
             result = await asyncio.to_thread(
                 self._rename, media_type, plans, details, albums
             )
@@ -474,6 +486,11 @@ class Renamer:
             )
             return
         self._finish(rename_id, DONE, None, result)
+        if self.subtitles is not None:
+            try:
+                self.subtitles.sorted(result, prepared)
+            except Exception as exc:  # noqa: BLE001 - the sort is done
+                logger.exception("Subtitles not queued", exc_info=exc)
         if self._notifier is not None and result["moved"]:
             with self._db.transaction() as conn:
                 auto = conn.execute(

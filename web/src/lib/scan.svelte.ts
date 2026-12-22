@@ -5,6 +5,7 @@ import { api, openEvents, type Events } from "./api";
 import { setRename, setRenameProgress, type Rename } from "./renames.svelte";
 import { setLibraryStatus, type LibraryStatus } from "./library.svelte";
 import { setSeedboxStatus, type SeedboxStatus } from "./seedbox.svelte";
+import { setSubtitlesStatus, type SubtitlesStatus } from "./subtitles.svelte";
 import { setWatch, type WatchStatus } from "./watch.svelte";
 
 /** The statuses of a row; "left" is a row left in the downloads (the
@@ -70,6 +71,8 @@ export interface Summary {
 
 // The files the seedbox fetched today, at its last event.
 let seedboxFetched: number | null = null;
+// The subtitles at their last event: what waits and whether it works.
+let subtitlesSeen: string | null = null;
 
 const state = $state<{ summary: Summary | null; changes: number }>({
   summary: null,
@@ -162,6 +165,15 @@ function handle(source: Events): void {
         .then(() => (state.changes += 1))
         .catch(() => {});
     }
+  });
+  source.addEventListener("subtitles", (event) => {
+    const { type: _type, ...status } = JSON.parse((event as MessageEvent).data);
+    setSubtitlesStatus(status as SubtitlesStatus);
+    const { waiting, working } = status as SubtitlesStatus;
+    const seen = `${waiting} ${working}`;
+    // The History says what became of each video: it is read again.
+    if (subtitlesSeen !== null && seen !== subtitlesSeen) state.changes += 1;
+    subtitlesSeen = seen;
   });
   source.addEventListener("progress", (event) => {
     const { type: _type, ...progress } = JSON.parse((event as MessageEvent).data);

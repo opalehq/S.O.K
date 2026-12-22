@@ -22,7 +22,7 @@ import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from cryptography.fernet import InvalidToken
 
@@ -31,6 +31,7 @@ from sok.config.config_manager import ConfigManager
 from sok.core.history import FILE_MODES, LINK, MOVE
 from sok.core.utils import natural_key
 from sok.file_operations.base_operations import can_hard_link
+from sok.file_operations.subtitle_language import WORD_LANGUAGES
 from sok.server.db import Database
 
 # The settings the server shows and changes, with their type.
@@ -141,6 +142,23 @@ SEEDBOX_DEFAULTS: Dict[str, Any] = {
     "minutes": 5,
 }
 SEEDBOX_RATE_MB = (0, 10_000)
+
+# The missing subtitles (server/subtitles.py), one JSON object in the options
+# table; the password of the OpenSubtitles account is encrypted like the one
+# of the seedbox and never sent back.
+SUBTITLES_OPTION = "subtitles"
+# Where the subtitles of the sorted videos go: next to them, or into the MKV.
+BESIDE = "beside"
+IN_MKV = "mkv"
+SUBTITLES_DEFAULTS: Dict[str, Any] = {
+    "enabled": False,
+    # Also for those that came with the videos, downloads on or off.
+    "place": BESIDE,
+    # The languages wanted, codes of subtitle_language ("fr", "pt-BR").
+    "languages": [],
+    "username": "",
+    "password": "",
+}
 AUTO_SORT_MINUTES = (1, 1440)
 FREE_SPACE_MARGIN_GB = (0, 10_000)
 LIBRARY_TRASH_DAYS = (1, 365)
@@ -845,6 +863,90 @@ class Settings:
                     )
                 else:
                     db.execute("DELETE FROM options WHERE key = ?", (f"notify_{key}",))
+
+    # ---------------------------------------------------------- Subtitles
+
+    def _subtitles_raw(self) -> Dict[str, Any]:
+        with self._db.transaction() as db:
+            row = db.execute(
+                "SELECT value FROM options WHERE key = ?", (SUBTITLES_OPTION,)
+            ).fetchone()
+        return {**SUBTITLES_DEFAULTS, **(json.loads(row["value"]) if row else {})}
+
+    def subtitles(self) -> Dict[str, Any]:
+        """What the settings show of the missing subtitles: no password, only
+        whether it is set."""
+        raw = self._subtitles_raw()
+        shown = {k: v for k, v in raw.items() if k != "password"}
+        shown["password_set"] = bool(raw["password"])
+        return shown
+
+    def embeds_subtitles(self) -> bool:
+        """Whether the subtitles go into the MKV of their video: the setting
+        says so and the file mode is not a hard link (the file of the
+        torrent)."""
+        return self._subtitles_raw()["place"] == IN_MKV and (
+            self._config.get("file_mode", MOVE) != LINK
+        )
+
+    def subtitles_account(
+        self, fields: Optional[Dict[str, Any]] = None
+    ) -> Tuple[str, str]:
+        """The name and password of the OpenSubtitles account, with unsaved
+        fields over the saved ones; ("", "") without an account.
+
+        Raises:
+            InvalidSetting: A field that cannot be saved.
+        """
+        merged = self._check_subtitles(fields or {})
+        password = self._decrypt(merged["password"])
+        if not merged["username"] or not password:
+            return "", ""
+        return merged["username"], password
+
+    def _check_subtitles(self, fields: Dict[str, Any]) -> Dict[str, Any]:
+        """The stored values with these fields over them, checked; a password
+        given is encrypted, one given empty removed."""
+        merged = self._subtitles_raw()
+        for key, value in fields.items():
+            if key not in SUBTITLES_DEFAULTS:
+                raise InvalidSetting("unknown_setting", key)
+            if key == "languages":
+                if not isinstance(value, list) or not all(
+                    isinstance(code, str) and code in WORD_LANGUAGES.values()
+                    for code in value
+                ):
+                    raise InvalidSetting("invalid_value", key)
+                value = list(dict.fromkeys(value))
+            elif key == "enabled":
+                if not isinstance(value, bool):
+                    raise InvalidSetting("invalid_value", key)
+            elif not isinstance(value, str):
+                raise InvalidSetting("invalid_value", key)
+            elif key == "place":
+                if value not in (BESIDE, IN_MKV):
+                    raise InvalidSetting("invalid_value", key)
+            elif key == "password":
+                value = self._encrypt(value)
+            else:
+                value = value.strip()
+            merged[key] = value
+        if merged["enabled"] and not merged["languages"]:
+            raise InvalidSetting("invalid_value", "languages")
+        return merged
+
+    def update_subtitles(self, fields: Dict[str, Any]) -> None:
+        """Change the missing subtitles; a password left out is kept.
+
+        Raises:
+            InvalidSetting: A field that cannot be saved; nothing is saved.
+        """
+        merged = self._check_subtitles(fields)
+        with self._db.transaction() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO options (key, value) VALUES (?, ?)",
+                (SUBTITLES_OPTION, json.dumps(merged)),
+            )
 
     # ------------------------------------------------------------ Seedbox
 

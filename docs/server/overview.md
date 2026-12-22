@@ -54,7 +54,15 @@ docker run -p 8080:8080 -v ./config:/config -v /mnt/storage:/data sok-server
   and `main.py`, run from there (`PYTHONPATH=/app/src`,
   `python -m sok.server.app`). `.dockerignore` lets in only `pyproject.toml`,
   `uv.lock`, `README.md`, `src/` and `packaging/docker/`: never `.env`, so the
-  image has no key of the project.
+  image has no key of the project, but one.
+- **The key of OpenSubtitles.** That service wants one key per application and
+  none asked of the users. A build given the secret `opensubtitles_key` puts it,
+  encrypted, into `Constants` (`packaging/docker/embed_key.py`); the release
+  takes it from the `OPENSUBTITLES_API_KEY` repository secret. Without it the
+  image is built all the same, and [Missing subtitles](#missing-subtitles)
+  stay off. To try it: `docker build --secret
+  id=opensubtitles_key,env=OPENSUBTITLES_API_KEY .`, or give the variable to the
+  server.
 - **Variables set by the image.** `SOK_CONFIG_DIR=/config`,
   `SOK_ENV_KEYS_WIN=1` (the keys given to the container win),
   `SOK_HOST=0.0.0.0`, `SOK_PORT=8080`, `PUID=1000`, `PGID=1000`. `TZ` works
@@ -112,6 +120,7 @@ pull it without logging in.
 | `server/shelves.py`                           | `Shelves`: what the library holds (`library_items`, `library_files`) and the quality read in the files (`library_quality`) |
 | `server/seedbox.py`                           | `Fetcher`: one pass that fetches the finished files of a seedbox, and the choice of what to fetch; `SeedboxRunner`; `check_connection()` |
 | `server/flac.py`                              | `FlacReader`: the fake FLAC check of the new tracks, in the background                      |
+| `server/subtitles.py`, `server/api/subtitles.py` | `SubtitleFetcher`: downloads the subtitles the sorted videos lack, puts them into the MKV; its routes |
 | `server/tracks.py`                            | `TrackCache`: the audio and subtitle tracks of the videos read by an analysis; what a row says of them |
 
 `create_app()` opens the database when the application starts (its lifespan),
@@ -177,6 +186,9 @@ JSON under `/api`. FastAPI's own `/docs` page is turned off.
 | `POST /api/seedbox/choice`             | Yes   | `{fetch, leave}`: names of items to fetch and to leave there, then a pass; `409` with `seedbox_off`                              |
 | `POST /api/seedbox/pass`               | Yes   | A pass now (`202`); `409` with `seedbox_off` or `already_running`                                                                |
 | `POST /api/seedbox/trust-key`          | Yes   | Trusts the next key of the seedbox, after `host_key_changed`                                                                     |
+| `GET /api/subtitles`                   | Yes   | The missing subtitles: `settings` (no password), `languages` that can be chosen and `status` (see [Missing subtitles](#missing-subtitles)) |
+| `PATCH /api/subtitles`                 | Yes   | `{fields}`: changes `enabled`, `place`, `languages`, `username`, `password`; a password given empty is removed, one left out is kept      |
+| `POST /api/subtitles/test`             | Yes   | `{fields}`: opens a session of the account with them, not saved; answers `{ok, error, allowed, remaining}`                       |
 
 The interface starts with `GET /api/session`: no account → the first launch
 assistant; an account and no session → the login page; a session on a server
@@ -462,6 +474,19 @@ interface at each change and sends the `/api` requests to the server.
   each problem shows with the others (`watchProblemText` in `errors.ts`: the
   stop of the analysis, or the tab and why its rename was refused). An
   automatic analysis says so after its date.
+- **Subtitles.** A block of the settings after Behavior (`SubtitlesForm`): a
+  switch, the languages as words to turn on (saved at once; **More languages**
+  shows them all), then the account with **Test the account** and **Save**. The
+  switch is dimmed, and says why, when the server has no key. Last, with the
+  switch on or off, **Where to put them**: next to the video, or in the MKV.
+  Without mkvmerge or with hard links (`mkvImpossible()`), the line only says
+  "Next to the video", and why. The scene
+  (`components/scene/SubtitlesPreview.svelte`) names the files a video gets, or
+  the tracks of its MKV,
+  then the downloads left today or the problem (`subtitlesProblemText`). The
+  store is `lib/subtitles.svelte.ts`. The sheet of the History says the languages
+  downloaded, to come and not found, and lists a downloaded subtitle under its
+  video; a subtitle in the MKV of its video says so.
 - **Seedbox.** A block of the settings, above the automatic sorting
   (`SeedboxForm`): a switch, then its fields on an open panel (protocol, with
   a warning in FTP; address and port; user; password, or SSH key in SFTP;
@@ -909,7 +934,8 @@ season folders the series already has (`Season 05` next to `Season 01`).
 `GET /api/events` is a stream of
 [server-sent events](https://developer.mozilla.org/docs/Web/API/Server-sent_events)
 (`EventSource` in the browser, with the session cookie). It starts with a
-`scan` event holding the summary and a `seedbox` event with its status, so a
+`scan` event holding the summary, a `seedbox` and a `subtitles` event with their
+status, so a
 page that reconnects after a cut (a tab put to sleep) is up to date again,
 then sends each event of the `EventBus` as
 it happens, and a comment every 15 seconds so that proxies keep it open. Every
@@ -919,7 +945,9 @@ check of the automatic sorting a `watch` event with `GET /api/watch`, and every
 change of a library check a `library` event (its status: `GET /api/library`
 without `report` and `contents`), and the reading of new FLAC `flac` events (see
 [A copy the library has](#a-copy-the-library-has)), and each change of the
-seedbox a `seedbox` event with its status (see [Seedbox](#seedbox)). A listener
+seedbox a `seedbox` event with its status (see [Seedbox](#seedbox)), and each
+video looked at a `subtitles` event (see
+[Missing subtitles](#missing-subtitles)). A listener
 that reads too slowly loses its oldest events (100 are kept).
 
 ## Renames
@@ -1468,6 +1496,72 @@ asyncssh SFTP server with a password and an ed25519 key, and pyftpdlib for FTP
 and FTPS (with a self-signed certificate made by `cryptography`). pyftpdlib is a
 development dependency only.
 
+## Missing subtitles
+
+`SubtitleFetcher` (`server/subtitles.py`) is a task beside the jobs: it never
+holds their slot, and none of its errors reaches a sort. What a video lacks and
+which subtitle fits it are decided in `sok.file_operations.missing_subtitles`
+(see [Subtitles](/architecture/organizing/#subtitles)).
+
+1. **Before the sort**, `prepare()` notes the hash, the release name, the TMDB
+   id and the episode of each video: the first two are lost once the files move
+   or are written into. With another service than TMDB, only the hash is
+   searched. A file with two episodes is left out: no subtitle has both.
+2. **After it**, `sorted()` puts the videos moved in the table
+   `subtitle_queue`, by operation and new path.
+3. **The task** takes them one at a time: the languages lacking, the search
+   (which needs no account), then a login and a download for each choice. The
+   file must look like an SRT, and its text not be in another language. It never
+   replaces a file.
+4. **The history** keeps on the video what became of each language
+   (`Move.subtitles`: `waiting`, `downloaded`, `not_found`), and gets the
+   subtitle as a move that `follows` the video (`Move.downloaded`), so undoing
+   takes it along. A sort undone meanwhile keeps nothing.
+
+`run_once()` returns when to look again. A download counts for the account, or
+for the address of the server without one. Once the day is used up (`remaining`
+at 0, or the answer `406`), the queue waits for the `reset_time_utc` of the
+service (error `quota`); the videos after it only note what they lack. A service
+that does not answer is tried again after 15 minutes (`unreachable`, `refused`);
+when it fails on one video (5xx), that one goes last in the queue and is given
+up after 20 tries, and an error that will not change (4xx) counts as not found;
+a wrong account (`wrong_account`), or none where one is needed
+(`account_needed`), waits for the settings. The queue is in the database, so a
+restart resumes it. Turning the switch off empties it, but for the subtitles
+still to put into their video (see below).
+
+A session is kept 23 hours of its 24. The password is encrypted like those of
+the seedbox and never sent back. `status()` gives `available` (the server has a
+key), `working`, `waiting` (videos), `error`, `remaining`, `allowed` and `reset`.
+
+### Subtitles in the MKV
+
+With `place` on `"mkv"` (`"beside"` by default), the subtitles of a sorted MKV
+end up inside it, those downloaded and those that came with the video, downloads
+on or off. Never with hard links (`Settings.embeds_subtitles()`): the MKV is a
+new file.
+
+They first go next to the video, as with `"beside"`. Then the same task puts
+them in at once (`SubtitleFetcher._embed()`), after the downloads of that video,
+or without waiting for them when the queue has to. `sorted()` also queues a
+video that only has subtitles to put in, with `what` `null`: it is no video that
+waits in `status()`. `embed_subtitles()` writes and checks the new MKV (see
+[Subtitles](/architecture/organizing/#subtitles)); a subtitle that cannot go in
+stays next to the video, with a warning in the log.
+
+`History.embedding()` wraps the moment the new MKV takes the place of the old
+one, under the lock of the history: an undo comes before or after, never in
+between. It marks the video and its subtitles (`Move.embedded`), deletes the
+files next to the video, and keeps a copy of those that came with it in
+`kept_subtitles/<operation>/`, next to `sok.db` (`Move.kept`). Undoing puts that
+copy back in the downloads. A moved video goes back with the subtitles inside;
+sorted again, the same files (`Move.digest`, `History.put_in_before()`) are not
+added twice, but one corrected since goes in as a new track. The
+copies are deleted once the operation is undone or leaves the history.
+
+`tests/server/test_server_subtitles.py` answers in the place of OpenSubtitles
+and of mkvmerge.
+
 ## Notifications
 
 The `Notifier` (`server/notify.py`) sends the events of the server to every
@@ -1605,6 +1699,8 @@ to 3 posters of the rows it renamed, kept in the result of its rename by
 (see [Information in the files](#information-in-the-files)), `undone`,
 `flac` (what the fake FLAC check says of a lossless track, see below, `null`
 when it is not checked), `follows` (the new path of the video of a subtitle),
+`subtitles` and `downloaded` (see [Missing subtitles](#missing-subtitles)),
+`embedded` (see [Subtitles in the MKV](#subtitles-in-the-mkv)),
 `purged` (the day the
 S.O.K trash was emptied of it: it can no longer be put back). An operation of
 the library check (kind `library`, no `media_type`) also gives
@@ -1679,6 +1775,7 @@ new entry.
 | `history`        | The rename history: `id`, `position`, `date`, `kind`, `media_type`, and the `operation` as JSON                                                                                                                                                                    |
 | `tracks`         | The tracks read of the videos: `path`, `size`, `mtime_ns`, `tracks` (JSON, `null` when `mkvmerge` cannot read the file)                                                                                                                                            |
 | `seedbox_files`  | The files seen on a seedbox: `seedbox`, `path`, `size`, `mtime`, `fetched` (0 to fetch, 1 fetched, 2 left there, 3 just left), `date`, `gone` (since when it is no longer there)                                                                                   |
+| `subtitle_queue` | The sorted videos whose missing subtitles are still to look for: `operation_id`, `target`, `what` (JSON: hash, names, TMDB id, episode; `null`: only subtitles to put into the MKV) |
 | `notify_queue`   | The events waiting for a target (quiet hours, hourly, daily summary): `target`, `event` (JSON), `date`                                                                                                                                                             |
 | `library_items` | What the library holds, a row per movie, series, album or book: `id`, `media_type`, `folder`, `data` (JSON) |
 | `library_files` | Their files: `path`, `item`, `place`, `size`, `data` (JSON) |
