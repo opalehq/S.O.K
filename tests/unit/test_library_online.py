@@ -11,6 +11,7 @@
 """The online part of the check, and the volumes missing from book series."""
 
 import asyncio
+import json
 from datetime import date
 from pathlib import Path
 
@@ -35,6 +36,7 @@ from sok.library.report import (
     MISSING_VOLUMES,
     MOVIES,
     MUSIC,
+    NAME_FORMAT,
     NOT_COMPARED,
     ONLINE_DONE,
     ONLINE_NO_KEY,
@@ -77,6 +79,8 @@ def episodes(count, aired=None):
 
 class Fake:
     """Services that answer from dicts, and count what they were asked."""
+
+    language = "en"
 
     def __init__(self, series=None, info=None, seasons=None, albums=None, tracks=None):
         self.series = series or {}
@@ -914,3 +918,88 @@ def test_a_stop_ends_the_other_lookups_before_it_goes_up():
 
     assert asyncio.run(run()) == []
     assert stopped == ["slow"]
+
+
+def unnumbered_fake():
+    fake = severance_fake()
+    fake.seasons[("95396", 2)] = [
+        {"episode": n, "title": f"Title {word}", "air_date": "2022-01-01"}
+        for n, word in enumerate(("Red", "Green", "Blue"), 1)
+    ]
+    fake.info["95396"]["seasons"] = {"1": 9, "2": 3}
+    return fake
+
+
+def test_episodes_without_a_code_get_their_name_from_the_service(tmp_path):
+    folder = "Severance/Season 2"
+    report = check(tmp_path, f"{folder}/01.mkv", f"{folder}/02 - Title Green.mkv")
+    assert all(f.target is None for f in found(report, NAME_FORMAT))
+    fake = unnumbered_fake()
+    run(report, fake)
+    names = {Path(f.target).name for f in found(report, NAME_FORMAT)}
+    assert names == {
+        "Severance S02E01 Title Red.mkv",
+        "Severance S02E02 Title Green.mkv",
+    }
+    assert all(f.details["named_by"] == "tmdb" for f in found(report, NAME_FORMAT))
+    # They count as held, and the season is asked once.
+    (missing,) = found(report, MISSING_EPISODES)
+    assert [m["episode"] for m in missing.details["missing"]] == [3]
+    assert fake.calls.count("season") == 1
+
+
+def test_an_unsure_series_or_a_refusal_names_nothing(tmp_path):
+    report = check(tmp_path, "Severance/Season 2/01.mkv")
+    fake = unnumbered_fake()
+    fake.fail["season"] = APIConnectionError("offline")
+    run(report, fake)
+    assert found(report, NAME_FORMAT)[0].target is None
+    report = check(tmp_path, "Severance/Season 2/01.mkv")
+    fake = unnumbered_fake()
+    fake.series["Severance"] *= 2
+    run(report, fake)
+    assert found(report, NAME_FORMAT)[0].target is None
+
+
+def test_a_name_already_taken_is_not_proposed(tmp_path):
+    folder = "Severance/Season 2"
+    taken = f"{folder}/Severance S02E01 Title Red.mkv"
+    report = check(tmp_path, f"{folder}/01.mkv", taken)
+    run(report, unnumbered_fake())
+    assert all(f.target is None for f in found(report, NAME_FORMAT))
+
+
+def test_the_unnumbered_files_survive_a_saved_report(tmp_path):
+    report = check(tmp_path, "Severance/Season 2/01.mkv")
+    data = json.loads(json.dumps(report.to_dict(items=True)))
+    (item,) = LibraryReport.from_dict(data).series
+    assert item.unnumbered == {str(tmp_path / "Severance/Season 2/01.mkv"): 2}
+    assert item.shown == "Severance"
+
+
+def test_the_titles_follow_the_language(tmp_path):
+    cache = LookupCache(None)
+    path = "Severance/Season 2/01.mkv"
+    run(check(tmp_path, path), unnumbered_fake(), cache)
+    fake = unnumbered_fake()
+    fake.language = "fr"
+    fake.seasons[("95396", 2)][0]["title"] = "Titre rouge"
+    report = check(tmp_path, path)
+    run(report, fake, cache)
+    (finding,) = found(report, NAME_FORMAT)
+    assert Path(finding.target).name == "Severance S02E01 Titre rouge.mkv"
+
+
+@pytest.mark.parametrize("folder", ["Season 2 Part 2", "Season 2 - Extras"])
+def test_a_part_or_the_extras_of_a_season_are_left(tmp_path, folder):
+    report = check(tmp_path, f"Severance/{folder}/01.mkv")
+    run(report, unnumbered_fake())
+    assert found(report, NAME_FORMAT)[0].target is None
+
+
+def test_an_unknown_file_is_not_a_missing_episode(tmp_path):
+    folder = "Severance/Season 2"
+    report = check(tmp_path, f"{folder}/01.mkv", f"{folder}/The Last One.mkv")
+    run(report, unnumbered_fake())
+    assert found(report, MISSING_EPISODES) == []
+    assert sum(f.target is not None for f in found(report, NAME_FORMAT)) == 1

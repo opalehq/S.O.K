@@ -59,12 +59,15 @@ from sok.core.exceptions import (
     APITimeoutError,
 )
 from sok.library.choices import CHOICES_FILE, LibraryChoices
+from sok.library.episodes import Placed, place
+from sok.library.names import propose_name
 from sok.library.report import (
     BOOKS,
     MISSING_EPISODES,
     MOVIES,
     MISSING_TRACKS,
     MUSIC,
+    NAME_FORMAT,
     NOT_COMPARED,
     ONLINE_DONE,
     ONLINE_ERROR,
@@ -167,6 +170,9 @@ class Services(Protocol):
     """What check_online() asks the services. ServiceLookup asks the real
     ones; the tests give their own answers.
     """
+
+    language: str
+    """The language of the titles, kept apart in the cache."""
 
     def has(self, media_type: str) -> bool:
         """Whether a service of this media type is set up (TMDB needs a key)."""
@@ -620,7 +626,7 @@ async def _season(
     """
     episodes = await _cached(
         cache,
-        f"tmdb:season:{tmdb_id}:{number}",
+        f"tmdb:season:{tmdb_id}:{number}:{services.language}",
         lambda: services.season_episodes(tmdb_id, number),
         lambda _: keep,
     )
@@ -641,6 +647,88 @@ async def _season(
     return None
 
 
+async def _name_episodes(
+    item: SeriesItem,
+    services: Services,
+    cache: LookupCache,
+    info: Dict[str, Any],
+    tmdb_id: str,
+    keep: int,
+    report: LibraryReport,
+) -> Dict[int, Set[int]]:
+    """Give a name to the files without "S02E05" of the season folders of a
+    series: which episode each is comes from its number and TMDB
+    (sok.library.episodes). Their NAME_FORMAT findings get their target.
+
+    Returns:
+        The episodes the library holds, those files included.
+    """
+    held = {season: set(episodes) for season, episodes in item.episodes.items()}
+    taken = {season: set(episodes) for season, episodes in item.episodes.items()}
+    folders: Dict[Tuple[str, int], Dict[str, str]] = {}
+    for path, season in item.unnumbered.items():
+        folder = folders.setdefault((os.path.dirname(path), season), {})
+        folder[path] = Path(path).stem
+    findings = {
+        finding.files[0].path: finding
+        for finding in report.findings
+        if finding.kind == NAME_FORMAT and finding.media_type == TV and finding.files
+    }
+    counts = {int(n): count for n, count in info.get("seasons", {}).items()}
+    names = [name for name in {item.title, item.shown} if name]
+    for (_, season), files in folders.items():
+        if not counts.get(season):
+            continue
+        episodes = await _cached(
+            cache,
+            f"tmdb:season:{tmdb_id}:{season}:{services.language}",
+            lambda n=season: services.season_episodes(tmdb_id, n),
+            lambda _: keep,
+        )
+        placed = place(
+            files,
+            names,
+            season,
+            {e["episode"]: e.get("title") or "" for e in episodes if e["episode"]},
+            sum(count for number, count in counts.items() if 0 < number < season),
+            taken.get(season, set()),
+        )
+        for path in files:
+            finding = findings.get(path)
+            if finding is not None and finding.details.pop("named_by", None):
+                finding.target = None  # an earlier check was surer
+            if finding is not None and path in placed:
+                _propose(finding, item, placed[path])
+        numbers = {found.episode for found in placed.values()}
+        taken.setdefault(season, set()).update(numbers)
+        # An unknown file may be the episode that seems to be missing.
+        if len(placed) == len(files) or season in item.episodes:
+            held.setdefault(season, set()).update(numbers)
+    return held
+
+
+def _propose(finding: Finding, item: SeriesItem, found: Placed) -> None:
+    """The name of an episode found on TMDB, unless a file has it."""
+    path = Path(finding.files[0].path)
+    name = propose_name(
+        TV,
+        finding.details.get("format") or "",
+        {
+            "title": item.shown or item.title,
+            "season": found.season,
+            "episode": found.episode,
+            "season_num": found.season,
+            "episode_num": found.episode,
+            "episode_title": found.title,
+            "year": item.year,
+        },
+        path.suffix,
+    )
+    if name and name != path.name and not path.with_name(name).exists():
+        finding.target = str(path.with_name(name))
+        finding.details["named_by"] = "tmdb"
+
+
 async def _missing_episodes(
     item: SeriesItem,
     services: Services,
@@ -648,6 +736,7 @@ async def _missing_episodes(
     choices: LibraryChoices,
     today: date,
     run: _Run,
+    report: LibraryReport,
 ) -> Optional[Finding]:
     tmdb_id, unidentified = await _series_id(item, services, cache, choices)
     if tmdb_id is None or run.stopped:
@@ -660,11 +749,14 @@ async def _missing_episodes(
     )
     run.posters[item.folder or item.name] = info.get("poster")
     keep = _keep_series(info.get("status") or "")
+    held = item.episodes
+    if item.unnumbered:
+        held = await _name_episodes(item, services, cache, info, tmdb_id, keep, report)
     seasons = []
     missing = []
     not_compared = []
-    for number in sorted(item.episodes):
-        owned = item.episodes[number]
+    for number in sorted(held):
+        owned = held[number]
         count = info.get("seasons", {}).get(str(number), 0)
         # Specials are left out.
         if number == 0 or run.stopped:
@@ -679,7 +771,7 @@ async def _missing_episodes(
             number,
             owned,
             keep,
-            len([n for n in item.episodes if n]) == 1,
+            len([n for n in held if n]) == 1,
         )
         if found is None:
             # "S01E150" in a season of 24: another numbering, not compared.
@@ -1021,13 +1113,13 @@ async def check_online(
     today = today or date.today()
 
     def episodes(item: SeriesItem, run: _Run):
-        return _missing_episodes(item, services, cache, choices, today, run)
+        return _missing_episodes(item, services, cache, choices, today, run, report)
 
     def tracks(item: AlbumItem, run: _Run):
         return _missing_tracks(item, services, cache, choices, run)
 
     jobs = (
-        (TV, [item for item in report.series if item.episodes], episodes),
+        (TV, [i for i in report.series if i.episodes or i.unnumbered], episodes),
         (MUSIC, [item for item in report.albums if item.titles], tracks),
     )
     posters: Dict[str, Optional[str]] = {}
@@ -1110,7 +1202,7 @@ async def check_item(
     def look(one: Any) -> Any:
         if finding.media_type == TV:
             return _missing_episodes(
-                one, services, cache, choices, today or date.today(), run
+                one, services, cache, choices, today or date.today(), run, report
             )
         return _missing_tracks(one, services, cache, choices, run)
 
