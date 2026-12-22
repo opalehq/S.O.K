@@ -5,14 +5,12 @@ description:
   renamed as is, and moves it into the library.
 ---
 
-Renaming happens on two kinds of pages:
+Renaming happens on **batch pages**, where every file (or group of files) gets
+its own online item: Movies, TV shows (a row per series), Music (a row per
+album or loose track), Books and Games.
 
-All of them are **batch pages**, where every file (or group of files) gets its
-own online item: Movies, TV shows (a row per series), Music (a row per album or
-loose track), Books and Games.
-
-The batch engine, `sok.core.batch`, has no Qt dependency: S.O.K Server will use
-it as it is.
+The batch engine, `sok.core.batch`, has no Qt dependency: S.O.K Server uses it
+too.
 
 ## Batch pages
 

@@ -57,6 +57,8 @@ folder meant for the code generated from them. Neither is used by the app.
 | `scripts/bump_version.py`      | Writes the version everywhere; `--check` fails if a file is out of sync                          |
 | `scripts/build_docs.py`        | Builds or previews this documentation (see [Writing this documentation](/guides/documentation/)) |
 | `scripts/make_macos_assets.py` | Draws the macOS icon and disk image background                                                   |
+| `scripts/make_theme_tokens.py` | Generates the color tokens of the desktop app (`src/sok/ui/tokens.py`)                           |
+| `scripts/record_demo.py`       | Records the data of the demo of S.O.K Server (`web/src/demo/data.json`)                          |
 | `scripts/check.py`             | Runs ruff, mypy, ty and pytest in a row                                                          |
 | `tools/verify_i18n.py`         | Compares the `tr()` keys of the code and the `t()` keys of `web/src` with the translation files  |
 

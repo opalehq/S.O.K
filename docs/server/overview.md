@@ -88,6 +88,8 @@ pull it without logging in.
 | `server/db.py`                                | `Database`: `sok.db` and its migrations                                                     |
 | `server/auth.py`                              | `Accounts`: the account, the password check, the sessions; `auth_disabled()`                |
 | `server/api/auth.py`                          | The routes of the account and the session, and `require_login`                              |
+| `server/disks.py`                             | The disks of the folders and the room left                                                  |
+| `server/api/seedbox.py`                       | The routes of the seedbox                                                                   |
 | `server/api/health.py`                        | `GET /api/health`                                                                           |
 | `server/settings.py`                          | `Settings`: the settings, the keys, the folders, the notifications; `check_link()`          |
 | `server/api/settings.py`                      | The routes of the settings                                                                  |
@@ -108,7 +110,7 @@ pull it without logging in.
 | `server/notify_render.py`                     | What a notification says (`message()`), and how each service shows it                       |
 | `server/library.py`, `server/api/library.py`  | `Library`: the check of the library, its last report, its fixes, the night work; its routes |
 | `server/shelves.py`                           | `Shelves`: what the library holds (`library_items`, `library_files`) and the quality read in the files (`library_quality`) |
-| `server/seedbox.py`                           | `Fetcher`: one pass that fetches the finished files of a seedbox; `check_connection()`      |
+| `server/seedbox.py`                           | `Fetcher`: one pass that fetches the finished files of a seedbox, and the choice of what to fetch; `SeedboxRunner`; `check_connection()` |
 | `server/flac.py`                              | `FlacReader`: the fake FLAC check of the new tracks, in the background                      |
 | `server/tracks.py`                            | `TrackCache`: the audio and subtitle tracks of the videos read by an analysis; what a row says of them |
 
@@ -139,7 +141,7 @@ JSON under `/api`. FastAPI's own `/docs` page is turned off.
 | `POST /api/settings/test-key`          | Yes   | `{service, key?, secret?}`: whether a key works (see [Testing a key](#testing-a-key))                                            |
 | `POST /api/settings/telegram-chats`    | Yes   | `{token}`: the chats that wrote to the Telegram bot (see [Notifications](#notifications)); answers `{"chats", "error"}` |
 | `POST /api/settings/test-notification` | Yes   | `{target}`: sends a test (see [Notifications](#notifications)); answers `{"ok", "error"}`                                        |
-| `POST /api/scans`                      | Yes   | Starts an analysis (`202`, `{"id"}`); `409` with `already_running`, `rename_running` or `no_sources`                             |
+| `POST /api/scans`                      | Yes   | Starts an analysis (`202`, `{"id"}`); `409` with `already_running`, `rename_running`, `library_running` or `no_sources`                             |
 | `GET /api/scans/current`               | Yes   | The last analysis, the counts of the rows and the files to check (see [Analyses](#analyses))                                     |
 | `POST /api/to-check`                   | Yes   | `{path, kind}`: gives a file to check its type and searches its row; answers the summary                                         |
 | `GET /api/events`                      | Yes   | Server-sent events (see [Live events](#live-events))                                                                             |
@@ -148,7 +150,7 @@ JSON under `/api`. FastAPI's own `/docs` page is turned off.
 | `/api/sort-key`                        | Yes   | `GET` when the key was made, `POST` a new one (given this once), `DELETE` (see [Automatic sorting](#automatic-sorting))          |
 | `GET /api/rows?type=movies`            | Yes   | The rows of a tab (see [Rows](#rows))                                                                                            |
 | `GET /api/rows/{id}`                   | Yes   | One row                                                                                                                          |
-| `PATCH /api/rows/{id}`                 | Yes   | `{selected?, destination?, folder?}`: picks a candidate (the row is then Ready), a destination folder, or the folder of a series |
+| `PATCH /api/rows/{id}`                 | Yes   | `{selected?, destination?, folder?, track_language?, languages_forced?, pdf_kind?, replace?}`: picks a candidate (the row is then Ready), a destination folder or the folder of a series, or answers what the row waits for (see [Rows](#rows)) |
 | `POST /api/rows/{id}/discard`          | Yes   | Sends the files of a left row to the trash of their source, as one operation of the history (`{"operation"}`); `404` unknown row, `409` `not_left`, `missing_files`, `discard_failed` or a job running |
 | `POST /api/rows/{id}/search`           | Yes   | `{query?}`: searches the row again, with the text typed; `409` when a key stops it                                               |
 | `GET /api/rows/{id}/tags`              | Yes   | What a rename writes into the tracks of a music row (`{tags: {rows, completed, total}}`), `{tags: null}` when it writes nothing |
@@ -160,7 +162,7 @@ JSON under `/api`. FastAPI's own `/docs` page is turned off.
 | `GET /api/processed`                   | Yes   | The files already processed (see [Files already processed](#files-already-processed))                                            |
 | `POST /api/processed/forget`           | Yes   | `{paths}`: the next analysis takes these files again; answers `{"forgotten"}`                                                    |
 | `GET /api/library`                     | Yes   | The library check: running, last report, next weekly check (see [Library check](#library-check))                                 |
-| `GET /api/library/items`               | Yes   | `?media_type=` `movies`, `tv`, `music` or `books`: every item the library holds, without its files                               |
+| `GET /api/library/items`               | Yes   | `?media_type=` `movies`, `tv`, `music` or `books`: every item the library holds, without its files (see [Library check](#library-check))                               |
 | `GET /api/library/items/{id}`          | Yes   | One item with its files (`held`) and, for a movie, its `languages`; `404` `unknown_item`                                         |
 | `POST /api/library/check`              | Yes   | Starts a check (`202`); `409` with `already_running`, `scan_running`, `rename_running` or `no_destination`                       |
 | `POST /api/library/stop`               | Yes   | Stops the running check; the report before it stays (`409` `not_running`)                                                        |
@@ -170,7 +172,7 @@ JSON under `/api`. FastAPI's own `/docs` page is turned off.
 | `POST /api/library/search`             | Yes   | `{id, title?, artist?, album?}`: searches by hand the series or album of an `unidentified` finding (`details.searched`)          |
 | `GET /api/seedbox`                     | Yes   | The seedbox: `settings` (no password, no key) and `status` (see [Seedbox](#seedbox))                                             |
 | `PATCH /api/seedbox`                   | Yes   | `{fields}`: changes its settings; a secret given empty is removed, one left out is kept; answers like `GET`                      |
-| `POST /api/seedbox/test`               | Yes   | `{fields}`: connects with them over the saved ones, without saving; answers `{ok, error, remote_count, to_fetch, free}`          |
+| `POST /api/seedbox/test`               | Yes   | `{fields}`: connects with them over the saved ones, without saving; answers `{ok, error, detail, remote_count, to_fetch, to_fetch_bytes, free}`          |
 | `GET /api/seedbox/items`               | Yes   | What can be chosen: `{items: [{name, files, size}]}`, the most recent first (see [Seedbox](#seedbox))                            |
 | `POST /api/seedbox/choice`             | Yes   | `{fetch, leave}`: names of items to fetch and to leave there, then a pass; `409` with `seedbox_off`                              |
 | `POST /api/seedbox/pass`               | Yes   | A pass now (`202`); `409` with `seedbox_off` or `already_running`                                                                |
@@ -314,8 +316,9 @@ interface at each change and sends the `/api` requests to the server.
   `FolderRole`), **Behavior** (the file mode, the hard link problems, the
   switches, then "Convert videos to MKV" and "Fill in track languages", each
   with its hint, greyed in link mode or without `mkvmerge` / `mkvpropedit`),
-  **Automatic sorting**, **Notifications**, **File names**,
-  **Sources** (per media type: "Searched first", then each service and the
+  **Music**, **Books**, **Seedbox**, **Automatic sorting**, **Library**,
+  **Notifications**, **File names**, **Sources**
+  (per media type: "Searched first", then each service and the
   state of its key: free, set, to set up, set by an environment variable),
   **Appearance** (theme of the browser, language), **Account** and
   **About** (version, data folder, documentation). Each block has its
@@ -554,7 +557,7 @@ interface at each change and sends the `/api` requests to the server.
 
 | Field             | Contents                                                                                                                                                                                                                                                                                                                                                                       |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `settings`        | `language`, `file_mode`, the behavior switches, the five name formats, the service of each media type (`preferred_api_video`, `_music`, `_books`, `_games`), `auto_sort`, `auto_sort_minutes`, `free_space_margin_gb`, `public_url`, `low_disk_gb`, `convert_to_mkv`, `fill_track_languages`, `unsure_languages`, `write_metadata`, `library_weekly`, `library_trash_days`, `find_suspect_flac`, `auto_replace`, `music_better_version`, `music_write_tags`, `music_replace_tags`, `book_write_series` and `book_replace_series` (`SETTINGS` in `settings.py`) |
+| `settings`        | `language`, `file_mode`, the behavior switches, the six name formats, the service of each media type (`preferred_api_video`, `_music`, `_books`, `_games`), `auto_sort`, `auto_sort_minutes`, `free_space_margin_gb`, `public_url`, `low_disk_gb`, `convert_to_mkv`, `fill_track_languages`, `unsure_languages`, `write_metadata`, `library_weekly`, `library_trash_days`, `find_suspect_flac`, `auto_replace`, `music_better_version`, `music_write_tags`, `music_replace_tags`, `book_write_series` and `book_replace_series` (`SETTINGS` in `settings.py`) |
 | `languages`       | The languages of the interface                                                                                                                                                                                                                                                                                                                                                 |
 | `services`        | The services each `preferred_api_*` can pick, per media type (`video`, `music`, `books`, `games`): `{"id", "name"}`; and `comics`, the comic services (AniList)                                                                                                                                                                                                                |
 | `keys`            | Each service (`service`, `name`, `media_type`, `url` to get a key) and its keys: `{"key", "set", "locked"}`, never the value                                                                                                                                                                                                                                                   |
@@ -671,7 +674,7 @@ are deleted. A new row is `pending` until it is searched.
 | Field      | Contents                                                                                                                                                                |
 | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `scan`     | The last analysis: `id`, `status` (`running`, `done`, `failed`, `interrupted`), `started`, `finished`, `error`, `missing_sources`, `processed`; `null` before the first |
-| `counts`   | For each media type (`movies`, `tv`, `music`, `books`, `games`): the rows per status, and `total`                                                                       |
+| `counts`   | For each media type (`movies`, `tv`, `music`, `books`, `games`): the rows per status (`pending`, `ok`, `ambiguous`, `missing`), their `total`, and `left`, the rows left in the downloads, which `total` does not count                                                                       |
 | `to_check` | The files whose type is a guess: `path`, `kind` suggested, its `media_type`, `title`, `reason`                                                                          |
 | `covers`   | For each media type, up to 3 posters of the results picked (`poster_path` or `image_url`)                                                                               |
 | `sources`  | Each source folder: `path`, the `files` of it waiting (rows and files to check), and whether it is `missing`                                                            |
@@ -752,7 +755,7 @@ analysis only searches the new rows.
 | `series_folder`, `folder_pending`     | For a series: the folders it already has (see below), or `null`, and whether the row waits for a choice among them                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `language_pending`, `track_languages` | Whether it waits for the languages of its tracks (`unsure_languages`), and its tracks without a language, or `null` (see [Track languages](#track-languages))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `series`                              | For a book: the series it is a volume of, read from the file at the scan and kept in `rows.series` (`book_series`): `{"key", "name", "number", "source"}`, or `null`; the web interface gathers the rows of one `key`, two or more, under one series row. Matched with a comic service: `name` as the service writes it when it is the same name, and `volume_title`, the title of the volume read from its file                                                                                                                                                                                                                                          |
-| `copies`, `copies_pending`, `copies_left` | For a Ready movie or episode the library already has (see [A copy the library has](#a-copy-the-library-has)): `{"state", "replace", "answer", "files", "pack"}`, else `null`; whether it is held back from the rename; and whether it is left (no question waits)                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `copies`, `copies_pending`, `copies_left` | For a Ready movie, episode or music track the library already has (see [A copy the library has](#a-copy-the-library-has)): `{"state", "replace", "answer", "files", "pack"}`, else `null`; whether it is held back from the rename; and whether it is left (no question waits)                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `flac`                                | For a music row with lossless tracks and `find_suspect_flac` on: what the fake FLAC check says of them, `{"tracks", "pending", "suspect"}` (`flac_check.summary()`: how many, how many not read yet, the suspect ones with their clue), else `null` |
 | `pdf`, `kind_pending`                 | For a book row of one PDF: `{"images_only", "choice"}` (`"comic"`, `"book"` or `null`), else `null`; and whether it waits for "comic or book" (a PDF of images with no answer, set at the scan): it is then to pick. Each file also gives `comic`, whether it is a comic (an archive, or a PDF said to be one)                                                                                                                                                                                                                                                                                                                                            |
 
@@ -808,11 +811,13 @@ While a row is `checking`, `replace: true` is refused (`invalid_replace`) and
 no `better_version` event is sent: it goes once the sound is read.
 `FlacReader` (`server/flac.py`) reads the sound: each `refresh_copies()` calls
 `on_copies`, and it reads, beside the jobs and never in their slot, the
-lossless tracks of the Ready music rows not read yet (4 at once), saves the
-cache, then compares those rows again (`release=True`, so the automatic
-sorting can take them). It publishes `flac` events: `{"running": true,
-"done", "total"}` while it reads, `{"running": false}` at the end, when the web
-interface reads the rows again.
+lossless tracks not read yet (4 at once): those of the Ready music rows, the
+copies of the library they are compared with, and those sorted before their
+sound was read, whose verdict goes to the History. It saves the cache, then
+compares those rows again (`release=True`, so the automatic sorting can take
+them). It also starts with the server. It publishes `flac` events:
+`{"running": true, "done", "total"}` while it reads, `{"running": false}` at
+the end, when the web interface reads the rows again.
 
 - `rows.copies` keeps what the row was compared for (`for`: its destination
   and targets) and a verdict per file (`null` for a file the library lacks);
@@ -846,7 +851,8 @@ interface reads the rows again.
 In the API, `copies.files[]` gives `verdict` (`better`, `not_better`,
 `unsure`), `reason`, `new` and `old` (`resolution`, `hdr`, `codec`, `source`
 ranks and `read_from`: `name`, `history`, `file`; for a track also `format`,
-`lossless`, `bitrate`, `bits` and `sample_rate`), `old_path`, `trash` (where
+`lossless`, `bitrate`, `bits`, `sample_rate`, `real_bits` and `real_rate`),
+`flac` and `old_flac` (what the fake FLAC check says of each), `old_path`, `trash` (where
 Replace sends it today), `new_size`, `old_size` and `kept_subtitles`. The web
 interface shows them like the desktop app (`src/lib/copies.ts`,
 `components/scene/CompareTable.svelte`): the row line ("Better version ·
@@ -911,7 +917,7 @@ change of an analysis publishes a `scan` event with the new summary, every
 change of a rename a `rename` event with `GET /api/renames/current`, and every
 check of the automatic sorting a `watch` event with `GET /api/watch`, and every
 change of a library check a `library` event (its status: `GET /api/library`
-without the report), and the reading of new FLAC `flac` events (see
+without `report` and `contents`), and the reading of new FLAC `flac` events (see
 [A copy the library has](#a-copy-the-library-has)), and each change of the
 seedbox a `seedbox` event with its status (see [Seedbox](#seedbox)). A listener
 that reads too slowly loses its oldest events (100 are kept).
@@ -1181,8 +1187,8 @@ greyed with hard links) and counts the files written in its history.
 Every 30 seconds (`TICK`) it looks at the clock; when `auto_sort` is on and
 `auto_sort_minutes` have passed since its last check, `check()`:
 
-1. does nothing while an analysis or a rename runs (the next tick tries
-   again);
+1. does nothing while an analysis, a rename or a library check runs (the next
+   tick tries again);
 2. lists the files of the source folders with their size and `mtime_ns`
    (`snapshot()`), without hidden files and downloads in progress
    (`PARTIAL_SUFFIXES`: `.part`, `.partial`, `.!qb`, `.!ut`, `.crdownload`,
@@ -1198,9 +1204,13 @@ Every 30 seconds (`TICK`) it looks at the clock; when `auto_sort` is on and
    out;
 5. else, renames the rows **released** since: those the user made Ready by
    hand (a match picked or searched, a series folder, a track language,
-   "Put away without these languages", or `unsure_languages` set back to
-   `sort`), whose files are all finished (`rows.released`, set by
-   `Searcher._release` and `refresh_languages(release=True)`), with no
+   "Put away without these languages", Replace, "comic or book", or a setting
+   that ends the wait: `unsure_languages` set back to `sort`, `auto_replace`
+   turned on) and those that no longer wait once
+   the sound of their FLAC is read, whose files are all finished
+   (`rows.released`, set by
+   `Searcher._release`, `refresh_languages(release=True)` and
+   `refresh_copies(release=True)`), with no
    analysis: nothing new came. Each row is tried once: its mark goes before
    the rename, and a failure leaves it on its row with why. A Ready row that
    nobody released (found again by an analysis after an undo, say) is never
@@ -1270,8 +1280,18 @@ media type and their size, or `null` before the first check that lists them)
 and `report` (`roots`, `counts`, `findings`,
 `online`, `complete`). Each finding adds `ready` (`is_ready()`: "Fix" takes it
 as it is), `left` (left as it is) and `item` (the id of the item it is
-about, or `null`). The events send the same without the
-report, at most every 0.25 s.
+about, or `null`). The events send the same without `report` and
+`contents`, at most every 0.25 s.
+
+`GET /api/library/items` answers `{"items"}`, each with `id`, `media_type`,
+`folder`, `title`, `year`, `by` (the artist or the author), `poster`, `known`
+(for a series, whether a service told its episodes), `size`, `files` (how
+many), `quality`, `folders` (two when a series is on two disks) and `seasons`
+(how many episodes, tracks or volumes, by season or disc).
+`GET /api/library/items/{id}` adds `held`, its files in order (`path`, `size`,
+`mtime`, `title`, `season`, `numbers`, `quality`), and `languages`: for a
+movie, the languages of the best copy, read at once; `null` for the others or
+when it cannot be read.
 
 The Analysis page shows "Your library" between the sources and the disks,
 one line per media type that has a destination folder (comics count with
@@ -1430,9 +1450,10 @@ with a passphrase is refused (`invalid_key`). Saving creates the arrival
 folder. A new protocol, host or port forgets the kept host key.
 
 `SeedboxRunner` is a task of the server beside the jobs: every `minutes` it
-runs a pass, never holding the slot of the analyses and renames. What it
-fetches waits in the arrival until the automatic sorting finds it, or the next
-analysis by hand. Its `status()` (`GET /api/seedbox` and the events `seedbox`,
+runs a pass, never holding the slot of the analyses and renames. With
+`auto_sort` on, the automatic sorting takes each item as soon as it is whole
+(`Watcher.arrived`); otherwise it waits in the arrival for the next analysis
+by hand. Its `status()` (`GET /api/seedbox` and the events `seedbox`,
 once a second during a transfer) gives the transfer running with its speed,
 `fetching` (the top folder of the item being fetched, also between two of its
 files, when no transfer runs), the last pass (`fetched`, `waiting`,
@@ -1584,7 +1605,8 @@ when it is not checked), `follows` (the new path of the video of a subtitle),
 S.O.K trash was emptied of it: it can no longer be put back). An operation of
 the library check (kind `library`, no `media_type`) also gives
 `removed_folders` (the empty folders it removed) and `folders_back` (undoing
-made them again). The scene says "moved,
+made them again). An operation of kind `discard` (a left row sent to the trash
+of its source) has no `media_type` either. The scene says "moved,
 converted to MKV", the track languages written and the videos whose
 languages were not, and the videos whose information was written or not.
 
@@ -1603,8 +1625,9 @@ other files with their clue; it reads the history again at the event `flac`.
 `POST /api/history/{id}/undo` undoes the whole operation, or with `{"index"}`
 one file and its subtitles. It answers `restored` (the paths put back),
 `skipped` (`source`, `target` and `reason`: `missing`, `occupied`, `failed`)
-and the `operation`. It waits while a rename or a library check runs (`409`
-`rename_running`, `library_running`); an unknown id or index answers `404` `unknown_operation`.
+and the `operation`. It answers `409` while an analysis, another rename or a
+library check runs (`scan_running`, `already_running`, `library_running`); an
+unknown id or index answers `404` `unknown_operation`.
 An undone file is not a row again until the next analysis finds it.
 
 ### Files already processed
@@ -1647,12 +1670,15 @@ new entry.
 | `to_check`       | The files to check of the last analysis                                                                                                                                                                                                                            |
 | `type_choices`   | The types the user gave to files to check                                                                                                                                                                                                                          |
 | `renames`        | The renames: `media_type`, `started`, `finished`, `status`, `error`, `result`, `auto`                                                                                                                                                                              |
-| `options`        | The settings of the server only, the notification fields and how each target is told, what the notifier told, and the last automatic sorting: `key`, `value` (JSON)                                                                                                |
+| `options`        | The settings of the server only, the notification fields and how each target is told, what the notifier told, the last automatic sorting, the sort key (its hash), the seedbox, and the last report and count of the library: `key`, `value` (JSON)                                                                                                |
 | `processed`      | The files already processed: `path`, `size`, `mtime_ns`, `target`, `operation_id`, `date`                                                                                                                                                                          |
 | `history`        | The rename history: `id`, `position`, `date`, `kind`, `media_type`, and the `operation` as JSON                                                                                                                                                                    |
 | `tracks`         | The tracks read of the videos: `path`, `size`, `mtime_ns`, `tracks` (JSON, `null` when `mkvmerge` cannot read the file)                                                                                                                                            |
 | `seedbox_files`  | The files seen on a seedbox: `seedbox`, `path`, `size`, `mtime`, `fetched` (0 to fetch, 1 fetched, 2 left there, 3 just left), `date`, `gone` (since when it is no longer there)                                                                                   |
 | `notify_queue`   | The events waiting for a target (quiet hours, hourly, daily summary): `target`, `event` (JSON), `date`                                                                                                                                                             |
+| `library_items` | What the library holds, a row per movie, series, album or book: `id`, `media_type`, `folder`, `data` (JSON) |
+| `library_files` | Their files: `path`, `item`, `place`, `size`, `data` (JSON) |
+| `library_quality` | The quality read in the files, once per file: `path`, `size`, `mtime`, `quality` (JSON) |
 
 `Database.transaction()` runs a block of statements together, under a lock: the
 requests of the server share one connection.
