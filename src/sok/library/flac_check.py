@@ -15,7 +15,7 @@ ok, suspect or unreadable. S.O.K never says "fake": an old recording or a
 filtered master can look the same, so a suspect track is only flagged, and
 the user decides.
 
-An analysis takes about a second and a half for a genuine track, so the
+An analysis takes about a second for a genuine track, so the
 verdicts are kept in `flac-checks.json` in the data folder, by path, with
 the size and the modification time of the file: a file that did not change
 is not read again. A verdict of another trueflac version (major.minor) is
@@ -35,7 +35,7 @@ import tempfile
 import threading
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Set
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 import trueflac
 from trueflac import Cancelled, Clue, Status, Verdict
@@ -54,7 +54,17 @@ CHECKED_EXTENSIONS = frozenset({".flac", ".wav", ".aiff", ".aif"})
 MAX_WORKERS = 4
 
 # The verdict fields kept in the cache, besides the status.
-_FIELDS = ("clue", "codec", "cutoff_hz", "grid_contrast", "error")
+_FIELDS = (
+    "clue",
+    "codec",
+    "cutoff_hz",
+    "grid_contrast",
+    "error",
+    "sample_rate",
+    "bit_depth",
+    "source_sample_rate",
+    "source_bit_depth",
+)
 
 
 def is_checked(path: Path) -> bool:
@@ -95,6 +105,10 @@ def _from_entry(path: Path, entry: Dict[str, Any]) -> Optional[Verdict]:
             cutoff_hz=entry.get("cutoff_hz"),
             grid_contrast=entry.get("grid_contrast"),
             error=entry.get("error"),
+            sample_rate=entry.get("sample_rate"),
+            bit_depth=entry.get("bit_depth"),
+            source_sample_rate=entry.get("source_sample_rate"),
+            source_bit_depth=entry.get("source_bit_depth"),
         )
     except (KeyError, ValueError, TypeError):
         return None
@@ -214,6 +228,20 @@ def clue(verdict: Verdict) -> Dict[str, Any]:
     if verdict.cutoff_hz:
         found["cutoff_hz"] = int(round(verdict.cutoff_hz))
     return found
+
+
+def real_resolution(verdict: Verdict) -> Tuple[int, int]:
+    """(bits, sample rate in Hz) the sound of a track really has; 0 for what
+    is not known.
+
+    A CD blown up to 96 kHz can still say 24 bits: once its rate is proven
+    lower, its bits are trusted only when they are proven lower too.
+    """
+    rate, bits = verdict.source_sample_rate or 0, verdict.source_bit_depth or 0
+    blown_up = rate < (verdict.sample_rate or 0)
+    if blown_up and bits > 16 and bits == verdict.bit_depth:
+        bits = 0
+    return bits, rate
 
 
 def kept(path: Path, checks: FlacChecks) -> Optional[Dict[str, Any]]:

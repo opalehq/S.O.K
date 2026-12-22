@@ -105,6 +105,7 @@ from sok.ui.responsive import (
     side_width,
 )
 from sok.ui.theme import Theme, ui_font
+from sok.library import copies as copies_rules
 from sok.ui.components.organize import copies as copies_ui
 from sok.ui.workers import BatchOrganizeWorker, BatchSearchWorker
 from sok.ui.workers.batch_worker import CopiesWorker
@@ -629,7 +630,12 @@ class BatchPage(QWidget):
             checked_for = (str(dest), tuple(str(target) for _, target in pairs))
             if entry.copies_for == checked_for:
                 continue
-            entry.replace, entry.kept, entry.copies_for = False, False, checked_for
+            # Compared again once the sound is read (Music): the answer stays.
+            again = bool(entry.copies) and not entry.copies_for
+            before = copies_ui.state(entry)
+            if not again:
+                entry.replace, entry.kept = False, False
+            entry.copies_for = checked_for
             # From the names and the History at once; the files are read
             # in the background when a name does not tell the resolution.
             try:
@@ -639,6 +645,10 @@ class BatchPage(QWidget):
             except OSError as exc:
                 logger.warning("Copies of %s not checked: %s", entry.key, exc)
                 entry.copies = [None] * len(entry.files)
+            if entry.replace and copies_rules.outdated(
+                before, copies_ui.state(entry), entry.copies
+            ):
+                entry.replace = False
             if copies_ui.needs_file(entry.copies) and mkvmerge_path():
                 jobs.append((entry.key, checked_for, pairs))
         for job in jobs:
@@ -711,7 +721,9 @@ class BatchPage(QWidget):
         # Left (as good, or kept): Replace anyway.
         waiting = shown and entry is not None and copies_ui.waits(entry)
         replaced = shown and entry is not None and entry.replace
-        self._replace_btn.setVisible(shown and not replaced)
+        # Not before the sound of its tracks is read (Music).
+        reading = entry is not None and copies_rules.checking(entry.copies)
+        self._replace_btn.setVisible(shown and not replaced and not reading)
         self._keep_btn.setVisible(waiting or replaced)
         self._replace_btn.set_primary(waiting)
         if shown and not replaced:
@@ -812,6 +824,9 @@ class BatchPage(QWidget):
                     "copies_note_kept",
                     "You <b>keep the old one</b>. This file stays where it is.",
                 )
+            elif copies_ui.is_track(verdict) and self.scene_note(entry):
+                # Said already, with the reason of the fake FLAC check.
+                note = ""
             elif now == copies_ui.UNSURE:
                 note = tr(
                     "copies_note_unsure",

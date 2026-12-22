@@ -11,6 +11,7 @@
 """A track the library already has: lossless over lossy, found by its name
 or its number, replaced when the album is sorted."""
 
+import dataclasses
 import wave
 from pathlib import Path
 
@@ -21,13 +22,20 @@ from sok.file_operations.music_operations import MusicFileOperations
 from sok.library import copies
 from sok.library.better_version import (
     BETTER,
+    CHECKING,
     FORMAT,
+    MIXED,
     NOT_BETTER,
+    OLD_SUSPECT,
+    REAL,
     SAME,
+    SUSPECT,
+    UNSURE,
     find_existing,
     judge,
     quality_of_audio,
 )
+from sok.library.flac_check import FlacChecks
 from sok.media.music.album import Album
 
 
@@ -188,3 +196,117 @@ def test_a_better_track_takes_the_place_of_the_old_one(tmp_path, rename_history)
 
     assert new.read_text() == "new"
     assert old.read_text() == "old"
+
+
+# ------------------------------------------------- a FLAC over another FLAC
+
+CD = (16, 44100)
+HIRES = (24, 96000)
+
+
+@pytest.fixture
+def compared(tmp_path):
+    """Compare two FLAC, each given as (header, real) resolutions, None for
+    a sound not read, or a status."""
+    from trueflac import Clue, Status
+    from trueflac import Verdict as Sound
+
+    checks = FlacChecks(None)
+
+    def read(path, sound):
+        touch(path)
+        if sound is None:
+            return
+        if isinstance(sound, str):
+            clue = Clue.CUT if sound == "suspect" else None
+            header = real = CD
+            found = Sound(str(path), Status(sound), clue=clue)
+        else:
+            header, real = sound
+            found = Sound(str(path), Status.OK)
+        found = dataclasses.replace(
+            found,
+            bit_depth=header[0],
+            sample_rate=header[1],
+            source_bit_depth=real[0],
+            source_sample_rate=real[1],
+        )
+        checks.put(path, found)
+
+    def compare(new, old, name="01 - Intro.flac"):
+        source, target = tmp_path / "dl" / name, tmp_path / "lib" / "01 - Intro.flac"
+        read(source, new)
+        read(target, old)
+        verdict = copies.compare_pairs([(source, target)], None, False, checks)[0]
+        return verdict, copies.to_read([source], [verdict], checks)
+
+    return compare
+
+
+@pytest.mark.parametrize(
+    "new, old, verdict, reason",
+    [
+        ((HIRES, HIRES), (CD, CD), BETTER, REAL),
+        (((24, 44100), (24, 44100)), (CD, CD), BETTER, REAL),
+        ((CD, CD), (HIRES, HIRES), NOT_BETTER, REAL),
+        ((CD, CD), (CD, CD), NOT_BETTER, SAME),
+        # The library holds a CD blown up: a genuine one is better.
+        ((HIRES, HIRES), (HIRES, CD), BETTER, REAL),
+        # A CD blown up never wins, its 24 bits proven false or not.
+        ((HIRES, CD), (CD, CD), NOT_BETTER, SAME),
+        ((HIRES, (24, 44100)), (CD, CD), NOT_BETTER, SAME),
+        ((HIRES, (24, 44100)), ((24, 44100), (24, 44100)), NOT_BETTER, REAL),
+        ((HIRES, (24, 44100)), (HIRES, (24, 44100)), NOT_BETTER, SAME),
+        # What trueflac cannot prove false is no gain: 48 over 44.1 kHz,
+        # 192 over 96 kHz.
+        (((16, 48000), (16, 48000)), (CD, CD), NOT_BETTER, SAME),
+        (((24, 192000), (24, 192000)), (HIRES, HIRES), NOT_BETTER, SAME),
+        # Higher on one side, lower on the other: the user picks.
+        (((16, 96000), (16, 96000)), ((24, 44100), (24, 44100)), UNSURE, MIXED),
+        # Suspect: never better, and no proof against the library either.
+        ("suspect", (CD, CD), NOT_BETTER, SUSPECT),
+        ((CD, CD), "suspect", UNSURE, OLD_SUSPECT),
+        ("suspect", "suspect", NOT_BETTER, SAME),
+        ("unreadable", (CD, CD), NOT_BETTER, SAME),
+        ((HIRES, HIRES), "unreadable", NOT_BETTER, SAME),
+    ],
+)
+def test_the_real_resolution_decides_between_two_flac(
+    compared, new, old, verdict, reason
+):
+    found, unread = compared(new, old)
+
+    assert (found.verdict, found.reason) == (verdict, reason)
+    assert unread == []
+
+
+def test_both_flac_are_read_before_they_are_compared(compared, tmp_path):
+    found, unread = compared((HIRES, HIRES), None)
+
+    assert (found.verdict, found.reason) == (UNSURE, CHECKING)
+    assert unread == [tmp_path / "lib" / "01 - Intro.flac"]
+
+
+def test_a_flac_over_an_alac_is_left(compared, tmp_path):
+    """trueflac does not read ALAC: nothing says which is better."""
+    touch(tmp_path / "lib" / "02 - Outro.alac")
+    found = copies.compare_pairs(
+        [(touch(tmp_path / "dl" / "02.flac"), tmp_path / "lib" / "02 - Outro.flac")],
+        None,
+        False,
+        FlacChecks(None),
+    )[0]
+
+    assert found is not None and (found.verdict, found.reason) == (NOT_BETTER, SAME)
+
+
+def test_what_the_sound_says_is_kept_whole(compared):
+    found, _ = compared((HIRES, CD), "suspect")
+
+    assert (found.new.real_bits, found.new.real_rate) == CD
+    assert found.old_flac["status"] == "suspect"
+    assert copies.verdict_from_dict(copies.verdict_to_dict(found)) == found
+
+
+def test_a_file_that_is_gone_is_not_asked_for(tmp_path):
+    assert copies.to_read([tmp_path / "gone.flac"], None, FlacChecks(None)) == []

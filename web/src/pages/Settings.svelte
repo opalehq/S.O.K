@@ -1254,16 +1254,16 @@
           t("web_music_short", "The albums: their format and their information."),
         )}
         <div>
-          <!-- A FLAC replaces the same track in MP3. -->
+          <!-- A FLAC replaces the same track in MP3, or in a lesser FLAC. -->
           <Switch
-            label={t("music_better_version", "Replace an MP3 with a FLAC")}
+            label={t("music_better_version", "Replace with a better version")}
             checked={Boolean(data.settings.music_better_version)}
             onchange={(checked) => save({ settings: { music_better_version: checked } })}
           />
           {@render hint(
             t(
               "web_music_better_version_hint",
-              "An album in FLAC replaces the same tracks in MP3 in your library; the old ones go to the S.O.K trash. Off: both stay.",
+              "An album in FLAC replaces the same tracks in MP3 in your library, or in FLAC of a lower real quality; the old ones go to the S.O.K trash. Off: both stay.",
             ),
           )}
           <!-- trueflac reads the sound of the FLAC at the library check. -->
@@ -1275,7 +1275,7 @@
           {@render hint(
             t(
               "find_suspect_flac_hint",
-              "S.O.K reads the sound of each FLAC, WAV and AIFF, at the analysis and at the library check. The first time takes a while, about a second and a half per track; then only new tracks are read. A suspect FLAC never replaces anything on its own.",
+              "S.O.K reads the sound of each FLAC, WAV and AIFF, at the analysis and at the library check. The first time takes a while, about a second per track; then only new tracks are read. A suspect FLAC never replaces anything on its own.",
             ),
           )}
           <!-- Written into the tracks: never with hard links. -->

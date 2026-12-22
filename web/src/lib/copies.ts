@@ -21,6 +21,10 @@ export interface Quality {
   bitrate?: number;
   bits?: number;
   sample_rate?: number;
+  /** What the sound of a lossless track really has, once read; 0 for what
+   * is not known. */
+  real_bits?: number;
+  real_rate?: number;
 }
 
 /** A new file against the copy the library has. */
@@ -28,7 +32,9 @@ export interface Verdict {
   verdict: "better" | "not_better" | "unsure";
   /** The criterion that decided (resolution, image, codec, source), same,
    * or why it is unsure (unknown_resolution, missing_info; for a lossless
-   * track: suspect, or checking while its sound is not read). */
+   * track: suspect, or checking while its sound is not read). Two lossless
+   * tracks: real (their real resolution decided), mixed (higher on one
+   * side only), old_suspect (the copy of the library is suspect). */
   reason: string;
   new: Quality;
   old: Quality;
@@ -41,6 +47,8 @@ export interface Verdict {
   kept_subtitles: string[];
   /** The fake FLAC check of a new lossless track; null when not read. */
   flac?: FlacVerdict | null;
+  /** The same of the old copy, read when both are lossless. */
+  old_flac?: FlacVerdict | null;
 }
 
 export interface Copies {
@@ -95,8 +103,29 @@ export function trackFormat(quality: Quality): string {
   return (quality.format ?? "").toUpperCase();
 }
 
-/** "1080p → 4K", "MP3 → FLAC": the criterion that decided, old then new. */
-export function changeText(verdict: Verdict): string {
+/** Whether the sound of a track has less than its header says: a CD blown
+ * up to 24 bits or 96 kHz. */
+export function blownUp(quality: Quality): boolean {
+  return Boolean(
+    (quality.real_rate && quality.real_rate < (quality.sample_rate ?? 0)) ||
+    (quality.real_bits && quality.real_bits < (quality.bits ?? 0)),
+  );
+}
+
+/** "24/96", "16/44.1": the resolution a lossless track really has. */
+export function shortResolution(quality: Quality, language = "en"): string {
+  const bits = quality.real_bits || (blownUp(quality) ? 0 : quality.bits);
+  const rate = quality.real_rate || quality.sample_rate;
+  if (!rate) return "";
+  const khz = new Intl.NumberFormat(language, { maximumFractionDigits: 1 }).format(rate / 1000);
+  return bits ? `${bits}/${khz}` : `${khz} kHz`;
+}
+
+/** "1080p → 4K", "MP3 → FLAC", "16/44.1 → 24/96": the criterion that decided, old then new. */
+export function changeText(verdict: Verdict, language = "en"): string {
+  if (verdict.reason === "real") {
+    return `${shortResolution(verdict.old, language)} → ${shortResolution(verdict.new, language)}`;
+  }
   if (isTrack(verdict)) return `${trackFormat(verdict.old)} → ${trackFormat(verdict.new)}`;
   const old = qualityParts(verdict.old);
   const now = qualityParts(verdict.new);
@@ -138,13 +167,15 @@ export function copiesStatus(row: Row): "replace" | "pick" | "left" | null {
 export type CopiesLine =
   | { kind: "better"; change: string }
   | { kind: "unknown" }
+  | { kind: "old_suspect" }
+  | { kind: "mixed" }
   | { kind: "same" }
   | { kind: "identical" }
   | { kind: "in"; quality: string }
   | { kind: "there_better" }
   | { kind: "pack" };
 
-export function copiesLine(row: Row): CopiesLine | null {
+export function copiesLine(row: Row, language = "en"): CopiesLine | null {
   const copies = row.copies;
   if (!copies) return null;
   if (row.files.length > 1) {
@@ -152,13 +183,17 @@ export function copiesLine(row: Row): CopiesLine | null {
     const found = copies.files.filter((v): v is Verdict => v !== null);
     const better = found.filter((v) => v.verdict === "better");
     if (better.length && better.length === found.length && isTrack(better[0])) {
-      return { kind: "better", change: changeText(better[0]) };
+      return { kind: "better", change: changeText(better[0], language) };
     }
     return { kind: "pack" };
   }
   const verdict = copies.files[0];
   if (!verdict) return null;
-  if (verdict.verdict === "better") return { kind: "better", change: changeText(verdict) };
+  if (verdict.verdict === "better")
+    return { kind: "better", change: changeText(verdict, language) };
+  if (verdict.reason === "old_suspect" || verdict.reason === "mixed") {
+    return { kind: verdict.reason };
+  }
   if (verdict.verdict === "unsure") return { kind: "unknown" };
   if (verdict.reason === "identical") return { kind: "identical" };
   if (verdict.reason === "same") return { kind: "same" };

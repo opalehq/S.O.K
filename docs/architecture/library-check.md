@@ -401,9 +401,43 @@ any audio format, else for the only track of the same number (`01 - …`,
 `1-01 …` with the disc). `quality_of_audio(path)` gives its `format`
 (`flac`), its family (`lossless`) and, from its header read by mutagen (quick,
 done whatever `read_file` says), its `bitrate` (kbit/s), `bits` and
-`sample_rate` for the screens. Only the family decides: lossless over lossy is
+`sample_rate` for the screens. The family decides first: lossless over lossy is
 `better` on `format`, the reverse `not_better` on `format`, the same family
 `not_better` and `same`. An album is judged per track, as a season pack.
+
+**A FLAC over a FLAC.** With the fake FLAC check on (`find_suspect_flac`), two
+lossless tracks it reads (FLAC, WAV, AIFF) are compared by the resolution
+their sound really has, never by the one their header says: a CD blown up to
+24 bits or 96 kHz is no better than the CD. `flac_rule()`
+(`sok/library/copies.py`) decides, from the verdicts of trueflac for both
+files. Until both are read, the track waits (`unsure`, `checking`);
+`to_read()` lists what is left to read, the copy of the library included.
+
+| The new track              | The copy of the library | Verdict, reason             |
+| -------------------------- | ----------------------- | --------------------------- |
+| higher real resolution     | lower                   | `better`, `real`            |
+| the same, or a CD blown up | the same                | `not_better`, `same`        |
+| lower real resolution      | higher                  | `not_better`, `real`        |
+| higher on one side only    | higher on the other     | `unsure`, `mixed`           |
+| suspect                    | nothing suspect         | `not_better`, `suspect`     |
+| nothing suspect            | suspect                 | `unsure`, `old_suspect`     |
+| suspect or not readable    | the same                | `not_better`, `same`        |
+
+`compare_real()` (`better_version.py`) compares the bits and the sample rate.
+What trueflac cannot prove never helps the new track:
+
+- 48 kHz is no gain over 44.1 kHz, nor 192 kHz over 96 kHz: trueflac cannot
+  tell that one was made from the other;
+- a file blown up to 96 kHz that still says 24 bits counts as 16
+  (`real_resolution()` gives 0, unknown).
+
+While a track is `checking`, "Replace" is not offered. An answer given before
+is dropped (`outdated()`) when the sound is still to be read, or when the
+copies turn out as good: it would mean "Replace anyway", which nobody asked.
+
+With the check off, or against a format trueflac does not read (ALAC, APE),
+the copy is left (`same`).
+
 `organize_items_batch(..., replacing=)` (`file_operations/organize.py`) sends
 the old track to the trash through `retire()` before the new one takes its
 place, even with `skip_duplicates`.
@@ -426,7 +460,7 @@ can look the same, so a suspect track is only flagged.
 
 - **What is read.** `is_checked()`: FLAC, WAV and AIFF (`CHECKED_EXTENSIONS`).
   ALAC, APE, WavPack and DSD stay unchecked: trueflac does not read them.
-- **The cache.** An analysis takes about 1.5 s for a genuine track, so
+- **The cache.** An analysis takes about a second for a genuine track, so
   `FlacChecks` keeps the verdicts in `flac-checks.json` in the data folder,
   by path, with the size and `st_mtime_ns` of the file: a file that did not
   change is not read again. The file holds the trueflac version

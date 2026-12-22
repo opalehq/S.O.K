@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  blownUp,
   changeText,
   copiesLine,
   copiesStatus,
   filesToSort,
   qualityParts,
   rowVerdict,
+  shortResolution,
   winner,
   type Copies,
   type Quality,
@@ -174,6 +176,30 @@ describe("a track", () => {
       old: quality({ format: "flac", lossless: true }),
     });
     expect(copiesLine(row([left], { state: "left" }))).toEqual({ kind: "in", quality: "FLAC" });
+  });
+
+  const lossless = (part: Partial<Quality>) => quality({ format: "flac", lossless: true, ...part });
+  const cd = lossless({ bits: 16, sample_rate: 44100, real_bits: 16, real_rate: 44100 });
+
+  it("tells the real resolution of two FLAC", () => {
+    const hires = lossless({ bits: 24, sample_rate: 96000, real_bits: 24, real_rate: 96000 });
+    const found = flac({ reason: "real", new: hires, old: cd });
+    expect(changeText(found)).toBe("16/44.1 → 24/96");
+    expect(changeText(found, "fr")).toBe("16/44,1 → 24/96");
+    expect(blownUp(hires)).toBe(false);
+  });
+
+  it("knows a CD blown up, whose bits are not proven", () => {
+    const fake = lossless({ bits: 24, sample_rate: 96000, real_bits: 0, real_rate: 44100 });
+    expect(blownUp(fake)).toBe(true);
+    expect(shortResolution(fake)).toBe("44.1 kHz");
+  });
+
+  it("says why two FLAC wait for the user", () => {
+    for (const reason of ["old_suspect", "mixed"]) {
+      const waiting = flac({ verdict: "unsure", reason, new: cd, old: cd });
+      expect(copiesLine(row([waiting], { state: "unsure" }))).toEqual({ kind: reason });
+    }
   });
 
   it("adds the sizes of an album for its before / after", () => {
