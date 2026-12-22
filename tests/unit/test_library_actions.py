@@ -19,6 +19,7 @@ import pytest
 from sok.core import name_patterns
 from sok.core.history import HistoryStore
 from sok.library import check_library
+from sok.library import actions
 from sok.library.actions import (
     LEFT_CHANGED,
     LEFT_NO_CHOICE,
@@ -199,6 +200,14 @@ def test_a_duplicate_with_no_copy_chosen_waits_for_the_user(tmp_path, store):
     assert result.fixed == [finding.id]
     assert (tmp_path / "Heat (1995).mkv").exists()
     assert (tmp_path / ".sok-trash/2026-12-02/Old/Heat (1995).mkv").exists()
+
+
+def test_a_new_file_being_written_is_not_moved(tmp_path):
+    write(tmp_path, "Heat (1995).mkv")
+    write(tmp_path, "Heat (1995).fr.srt")
+    write(tmp_path, "Heat (1995).mkv.sok-subs-1a2b3c4d")
+    found = actions._side_files(tmp_path / "Heat (1995).mkv")
+    assert [path.name for path in found] == ["Heat (1995).fr.srt"]
 
 
 def test_the_subtitles_of_the_kept_copy_stay(tmp_path, store):

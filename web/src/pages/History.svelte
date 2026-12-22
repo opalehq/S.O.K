@@ -89,9 +89,9 @@
 
   const sections = $derived(operations ? sectionsOf(operations, new Date()) : []);
   // The lead counts the renames only: not the fixes of the library check,
-  // nor the copies sent to the trash.
+  // nor the copies sent to the trash, nor the subtitles added by hand.
   const renamesDone = $derived(
-    (operations ?? []).filter((op) => op.kind !== "library" && op.kind !== "discard"),
+    (operations ?? []).filter((op) => !["library", "discard", "subtitle"].includes(op.kind)),
   );
   const oldest = $derived(
     renamesDone.reduce(
@@ -258,6 +258,7 @@
 
   /** "6 movies put away", from the media type and the videos. */
   function opTitle(op: Operation): string {
+    if (op.kind === "subtitle") return t("web_op_subtitle", "Subtitle added");
     const n = videoFiles(op).length;
     if (op.kind === "library") {
       return n || !op.removed_folders?.length
@@ -293,6 +294,9 @@
   }
 
   function rowText(op: Operation): string {
+    if (op.kind === "subtitle") {
+      return t("web_op_subtitle_to", "To {name}", { name: name(op.files[0].follows ?? "") });
+    }
     if (op.kind === "discard") {
       return t("web_op_discard_from", "From {folder}, a copy your library already has", {
         folder: fromOf(op),
@@ -380,37 +384,58 @@
     return list;
   }
 
+  /** A subtitle added by hand: its video, and where it is. */
+  function addedFacts(op: Operation): Fact[] {
+    const [file] = op.files;
+    const video = file.follows ?? "";
+    return [
+      { label: t("web_fact_video", "Video"), value: shortPath(video), title: video },
+      {
+        label: t("web_tracks_subtitles", "Subtitles"),
+        value: file.embedded
+          ? t("web_subtitles_place_mkv", "In the MKV")
+          : t("web_subtitles_place_beside", "Next to the video"),
+      },
+    ];
+  }
+
   const facts = $derived<Fact[]>(
-    open && open.kind === "library"
-      ? libraryFacts(open)
-      : open && open.kind === "discard"
-        ? [
-            // A copy the library already had, sent to the trash of its source.
-            { label: t("web_from", "From"), value: shortPath(fromOf(open)), title: fromOf(open) },
-            {
-              label: t("web_fact_trash", "Trash"),
-              value: shortPath(`${fromOf(open).replace(/\/$/, "")}/.sok-trash`),
-              title: `${fromOf(open).replace(/\/$/, "")}/.sok-trash`,
-            },
-          ]
-        : open
+    open && open.kind === "subtitle"
+      ? addedFacts(open)
+      : open && open.kind === "library"
+        ? libraryFacts(open)
+        : open && open.kind === "discard"
           ? [
-              {
-                label: t("web_put_away_by", "Put away by"),
-                value: open.auto
-                  ? t("web_by_auto", "the automatic sorting")
-                  : t("web_by_you", "you"),
-              },
+              // A copy the library already had, sent to the trash of its source.
               { label: t("web_from", "From"), value: shortPath(fromOf(open)), title: fromOf(open) },
-              { label: t("web_to", "To"), value: shortPath(toOf(open)), title: toOf(open) },
-              { label: t("web_transfer", "File mode"), value: transferOf(open) },
-              ...languageFacts(open),
-              ...metadataFacts(open),
-              ...tagsFacts(open),
-              ...flacFacts(open),
-              ...subtitleFacts(open),
+              {
+                label: t("web_fact_trash", "Trash"),
+                value: shortPath(`${fromOf(open).replace(/\/$/, "")}/.sok-trash`),
+                title: `${fromOf(open).replace(/\/$/, "")}/.sok-trash`,
+              },
             ]
-          : [],
+          : open
+            ? [
+                {
+                  label: t("web_put_away_by", "Put away by"),
+                  value: open.auto
+                    ? t("web_by_auto", "the automatic sorting")
+                    : t("web_by_you", "you"),
+                },
+                {
+                  label: t("web_from", "From"),
+                  value: shortPath(fromOf(open)),
+                  title: fromOf(open),
+                },
+                { label: t("web_to", "To"), value: shortPath(toOf(open)), title: toOf(open) },
+                { label: t("web_transfer", "File mode"), value: transferOf(open) },
+                ...languageFacts(open),
+                ...metadataFacts(open),
+                ...tagsFacts(open),
+                ...flacFacts(open),
+                ...subtitleFacts(open),
+              ]
+            : [],
   );
 
   /** The track languages a rename wrote, and the videos it could not. */
@@ -538,6 +563,7 @@
   const FILES_SHOWN = 4;
   const sceneFiles = $derived.by(() => {
     if (!open) return [];
+    if (open.kind === "subtitle") return open.files;
     const suspect = suspectFiles(open);
     // A subtitle downloaded later is the last file: under its video too.
     const later = open.files.filter((file) => file.downloaded);
@@ -584,8 +610,9 @@
 {#snippet fan(op: Operation, big: boolean)}
   {@const covers = op.covers?.length ? op.covers : [null]}
   {@const square = op.media_type === "music"}
-  {#if (op.kind === "library" || op.kind === "discard") && !op.covers?.length}
-    <!-- A fix of the library check: the drawing of the library. -->
+  {#if ["library", "discard", "subtitle"].includes(op.kind) && !op.covers?.length}
+    <!-- A fix of the library check: the drawing of the library; a subtitle
+         added by hand: lines under a picture. -->
     <span
       class={[
         "flex shrink-0 items-center justify-center rounded-xl bg-linear-180 from-key to-surface text-muted shadow-[inset_0_1px_0_var(--color-hi),0_0_0_1px_var(--color-line)]",
@@ -602,7 +629,11 @@
         stroke-width="1.5"
         stroke-linecap="round"
       >
-        <path d="m16 6 4 14M12 6v14M8 8v12M4 4v16" />
+        <path
+          d={op.kind === "subtitle"
+            ? "M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2ZM7 15h4M14 15h3M7 11.5h2M12 11.5h5"
+            : "m16 6 4 14M12 6v14M8 8v12M4 4v16"}
+        />
       </svg>
     </span>
   {:else if big}
@@ -1005,7 +1036,7 @@
           {/if}
         </div>
 
-        {#if report}
+        {#if report && open.kind !== "subtitle"}
           <p class="mt-[18px] self-stretch text-center text-[14px] leading-[1.45] text-muted">
             <b class="font-medium text-ink">
               {tn(
@@ -1032,27 +1063,70 @@
             class="mt-[22px] self-stretch rounded-xl bg-surface px-4 py-3.5 shadow-[inset_0_1px_0_var(--color-hi),0_0_0_1px_var(--color-line)]"
           >
             <p class="mb-3 text-[14px] leading-[1.45] text-muted">
-              {tn(
-                "web_undo_ask",
-                backCount(open, asking.index),
-                "Put this file back where it was?",
-                "Put these {n} files back where they were?",
-              )}
+              {#if open.kind === "subtitle"}
+                {open.files[0].embedded
+                  ? t(
+                      "web_undo_subtitle_ask_mkv",
+                      "Take this subtitle out of the MKV? S.O.K writes the video again, in about the time of a copy.",
+                    )
+                  : t("web_undo_subtitle_ask", "Delete this subtitle file?")}
+              {:else}
+                {tn(
+                  "web_undo_ask",
+                  backCount(open, asking.index),
+                  "Put this file back where it was?",
+                  "Put these {n} files back where they were?",
+                )}
+              {/if}
             </p>
             <div class="flex gap-2.5">
               <button type="button" class="key key-primary" disabled={busy} onclick={runUndo}>
-                {t("web_undo_yes", "Yes, undo")}
+                {open.kind === "subtitle"
+                  ? t("web_undo_subtitle_yes", "Yes, remove it")
+                  : t("web_undo_yes", "Yes, undo")}
               </button>
               <button type="button" class="key" onclick={() => (asking = null)}>
                 {t("web_keep", "Keep")}
               </button>
             </div>
           </div>
+        {:else if open.kind === "subtitle" && open.undone}
+          <p class="mt-[18px] text-center text-[14px] text-muted">
+            {t("web_op_subtitle_undone", "The subtitle was removed.")}
+          </p>
         {:else if open.undone && !report}
           <p class="mt-[18px] text-center text-[14px] text-muted">
             {t("web_op_undone", "Undone: the files are back where they were.")}
           </p>
+        {:else if open.files[0]?.removal === "waiting"}
+          <p class="mt-[18px] text-center text-[14px] text-muted">
+            {t("web_op_subtitle_removing", "S.O.K is taking the subtitle out of the MKV.")}
+          </p>
         {:else if !open.undone}
+          {@const stuck =
+            open.kind === "subtitle" && (open.files[0].removal ?? report?.skipped[0]?.reason)}
+          {#if stuck}
+            <p class="mt-[18px] text-center text-[14px] leading-[1.45] text-caution">
+              {!open.files[0].embedded
+                ? stuck === "occupied"
+                  ? t(
+                      "web_op_subtitle_other",
+                      "Another file took the place of this subtitle: it is left there.",
+                    )
+                  : stuck === "missing"
+                    ? t("web_op_subtitle_gone", "This subtitle file is no longer there.")
+                    : t("web_op_subtitle_kept", "This subtitle file could not be deleted.")
+                : stuck === "missing"
+                  ? t(
+                      "web_op_subtitle_missing",
+                      "The video was moved or deleted since: the subtitle could not be removed.",
+                    )
+                  : t(
+                      "web_op_subtitle_failed",
+                      "The subtitle could not be taken out of the MKV. The video is as it was.",
+                    )}
+            </p>
+          {/if}
           <div class="mt-4 flex justify-center">
             <button
               type="button"
@@ -1068,7 +1142,9 @@
                   ? t("web_undo_fix", "Undo this fix")
                   : open.kind === "discard"
                     ? t("web_undo_discard", "Put it back")
-                    : t("web_undo_this", "Undo this")}
+                    : open.kind === "subtitle"
+                      ? t("web_undo_subtitle", "Remove this subtitle")
+                      : t("web_undo_this", "Undo this")}
             </button>
           </div>
         {/if}

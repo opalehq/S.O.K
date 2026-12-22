@@ -45,6 +45,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from sok.file_operations.subtitle_language import language_from_name
 from sok.file_operations.subtitles import SUBTITLE_EXTENSIONS
 from sok.file_operations.track_languages import AUDIO, SUBTITLES, read_tracks
+from sok.file_operations.video_operations import VideoFileOperations
 from sok.library import check_library, check_online
 from sok.library.actions import (
     fix_findings,
@@ -52,6 +53,7 @@ from sok.library.actions import (
     purge_trash,
     remember_choice,
 )
+from sok.library.checks import ID_TAG
 from sok.library.choices import CHOICES_FILE, LibraryChoices
 from sok.library.contents import Content, HeldFile, list_contents, names_before
 from sok.library.counts import counts_of, history_mark
@@ -65,6 +67,7 @@ from sok.library.online import (
     candidate_of,
     check_item,
     search_candidates,
+    tmdb_id_of,
 )
 from sok.library.report import MOVIES, TV, UNIDENTIFIED, LibraryReport
 from sok.server.db import Database
@@ -143,6 +146,18 @@ def languages_of(
         "audio": list(dict.fromkeys(audio)),
         "subtitles": list(dict.fromkeys(subtitles)),
     }
+
+
+def _searched_name(item: Dict[str, Any], path: Path) -> str:
+    """The name of an item, to look it up: its folder for a series; for a
+    movie, its title and year, and the id its file or folder may say."""
+    if item["media_type"] != MOVIES:
+        return Path(item["folder"]).name if item["folder"] else item["title"]
+    info = VideoFileOperations().extract_info_from_filename(path.name)
+    title = info.get("title") or path.stem
+    year = f" ({info['year']})" if info.get("year") else ""
+    tags = [tag.group(0) for tag in ID_TAG.finditer(f"{path.parent.name} {path.stem}")]
+    return " ".join([f"{title}{year}", *dict.fromkeys(tags)])
 
 
 class _Stopped(Exception):
@@ -289,9 +304,8 @@ class Library:
         """What the library holds of a media type (server/shelves.py)."""
         return self._shelves.items(media_type)
 
-    def item(self, item_id: str) -> Dict[str, Any]:
-        """One of them with its files; for a movie, the languages of its
-        best copy too, read now. Blocks: run it in a thread.
+    def listed(self, item_id: str) -> Dict[str, Any]:
+        """One of them with its files, as the last count kept it.
 
         Raises:
             LibraryError: unknown_item.
@@ -299,6 +313,40 @@ class Library:
         item = self._shelves.item(item_id)
         if item is None:
             raise LibraryError("unknown_item")
+        return item
+
+    async def tmdb_id(self, item: Dict[str, Any], path: str) -> Optional[str]:
+        """The TMDB id of a movie or a series of listed(), None when it is not
+        sure or without a key.
+
+        Args:
+            path: The file of the movie it is for.
+
+        Raises:
+            APIError: The service refused or could not be reached.
+        """
+        cache = await asyncio.to_thread(self._cache)
+        found = await tmdb_id_of(
+            item["media_type"],
+            _searched_name(item, Path(path)),
+            item["folder"],
+            self._services(),
+            cache,
+            self._choices(),
+        )
+        if self._running is None:
+            # A check saves its own answers at its end.
+            await asyncio.to_thread(cache.save)
+        return found
+
+    def item(self, item_id: str) -> Dict[str, Any]:
+        """One of them with its files; for a movie, the languages of its
+        best copy too, read now. Blocks: run it in a thread.
+
+        Raises:
+            LibraryError: unknown_item.
+        """
+        item = self.listed(item_id)
         item["languages"] = (
             languages_of(item["held"], item["quality"])
             if item["media_type"] == MOVIES

@@ -209,6 +209,9 @@ class Services(Protocol):
         """The poster of a movie (a TMDB path), when one movie has that title
         and year."""
 
+    async def movie_id(self, title: str, year: Optional[int]) -> Optional[str]:
+        """The TMDB id of a movie, when one movie has that title and year."""
+
     async def book_cover(self, author: str, title: str) -> Optional[str]:
         """The cover of a book (a URL), when a book has that title."""
 
@@ -367,7 +370,8 @@ class ServiceLookup:
             for track in medium.get("tracks", [])
         ]
 
-    async def movie_poster(self, title: str, year: Optional[int]) -> Optional[str]:
+    async def _movie(self, title: str, year: Optional[int]) -> Dict[str, Any]:
+        """The only movie of that title and year, else {}."""
         raw = await self.apis["tmdb"].search_movie(title, self.language)
         wanted = normalize_title(title)
         same = [
@@ -380,7 +384,13 @@ class ServiceLookup:
             )
             and (year is None or _year(result.get("release_date")) == year)
         ]
-        return (same[0].get("poster_path") or None) if len(same) == 1 else None
+        return same[0] if len(same) == 1 else {}
+
+    async def movie_poster(self, title: str, year: Optional[int]) -> Optional[str]:
+        return (await self._movie(title, year)).get("poster_path") or None
+
+    async def movie_id(self, title: str, year: Optional[int]) -> Optional[str]:
+        return str((await self._movie(title, year)).get("id") or "") or None
 
     async def book_cover(self, author: str, title: str) -> Optional[str]:
         from sok.core.interfaces import ContentType
@@ -603,6 +613,37 @@ async def _series_id(
     reason = UNIDENTIFIED_SEVERAL if same else UNIDENTIFIED_UNKNOWN
     return None, _unidentified(
         item.name, TV, item.folder, reason, item.title, same or results
+    )
+
+
+async def tmdb_id_of(
+    media_type: str,
+    name: str,
+    folder: Optional[str],
+    services: Services,
+    cache: LookupCache,
+    choices: LibraryChoices,
+) -> Optional[str]:
+    """The TMDB id of a movie or a series of the library: the one its name
+    says ("Dune (2021) {tmdb-438631}"), the one the user chose, or the only
+    one of that title and year. None when there is a doubt.
+
+    Args:
+        name: Its name, with its year: that of its folder for a series.
+    """
+    from sok.library.checks import _split_name
+
+    title, year, tmdb_id = _split_name(name)
+    if tmdb_id or not services.has(media_type):
+        return tmdb_id
+    if media_type == TV:
+        item = SeriesItem(name=name, title=title, year=year, folder=folder)
+        return (await _series_id(item, services, cache, choices))[0]
+    return await _cached(
+        cache,
+        f"tmdb:movie:{normalize_title(title)}:{year}",
+        lambda: services.movie_id(title, year),
+        lambda found: KEEP_DONE if found else KEEP_NOT_FOUND,
     )
 
 

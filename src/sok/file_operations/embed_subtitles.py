@@ -23,6 +23,8 @@ and its file stays as it is:
 - a text in an unknown encoding: its letters would be wrong for good;
 - a last line after the end of the video: players would show a longer video.
 
+remove_track() takes such a track out again, the same way.
+
 Never on a file with a second hard link: the new MKV would be another file,
 and take the room twice.
 """
@@ -32,6 +34,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import uuid
 from collections import Counter
 from contextlib import nullcontext
@@ -52,13 +55,23 @@ from sok.file_operations.subtitle_language import read_text
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["EmbedError", "Subtitle", "already_in", "embed_subtitles", "embeddable"]
+__all__ = [
+    "EmbedError",
+    "Subtitle",
+    "already_in",
+    "embed_subtitles",
+    "embeddable",
+    "remove_track",
+]
 
 TEXT_EXTENSIONS = (".srt", ".ass", ".ssa", ".vtt")
 # mkvmerge: 0 done, 1 done with warnings, 2 failed.
 _WARNINGS = 1
 # The temporary name of a new MKV: "<video>.sok-subs-1a2b3c4d".
 _PARTIAL = ".sok-subs-"
+# One MKV written at a time: each needs the room of its video, and deletes
+# the files another left unfinished.
+_writing = threading.Lock()
 # The end of a line: "--> 01:02:03,456" (SRT), "--> 02:03.456" (VTT), and the
 # second time of "Dialogue: 0,0:00:01.00,0:00:03.00," (ASS).
 _ENDS = re.compile(
@@ -185,11 +198,13 @@ def _extras(info: Dict[str, Any]) -> tuple:
 def _check(
     video: Path, before: Dict[str, Any], partial: Path, after: Dict[str, Any], new: int
 ) -> None:
-    """Raises EmbedError when the new MKV is not the video plus its new
-    subtitle tracks."""
+    """Raises EmbedError when the new MKV is not the video with that many
+    subtitle tracks more (or fewer: -1)."""
     if (after.get("container") or {}).get("type") != "Matroska":
         raise EmbedError("The new file is not an MKV")
-    if _kinds(after) != _kinds(before) + Counter({("subtitles", None): new}):
+    wanted = _kinds(before)
+    wanted["subtitles", None] += new
+    if +_kinds(after) != +wanted:
         raise EmbedError("The new file does not have the right tracks")
     if _extras(after) != _extras(before):
         raise EmbedError("The new file lost chapters or attachments")
@@ -276,53 +291,71 @@ def embeddable(
     return good, refused
 
 
-def embed_subtitles(
-    video: Path,
-    subtitles: Sequence[Subtitle],
-    margin: int = 0,
-    guard: Optional[ContextManager[Any]] = None,
-) -> None:
-    """Put subtitle files into an MKV, all of them or none.
+def _uids(info: Dict[str, Any]) -> List[int]:
+    """The UIDs of the subtitle tracks: they stay the same when mkvmerge
+    writes the file again, unlike the numbers."""
+    return [
+        uid
+        for track in info.get("tracks") or []
+        if track.get("type") == "subtitles"
+        and isinstance(uid := (track.get("properties") or {}).get("uid"), int)
+    ]
 
-    The subtitle files are left where they are: the caller deletes them.
 
-    Args:
-        video: The MKV, in its final place.
-        subtitles: The files to put in.
-        margin: The bytes to leave free on the disk.
-        guard: Entered around the moment the new MKV takes the place of the
-            video, not while it is written; an error it raises stops it.
+def _open(video: Path) -> Tuple[str, Dict[str, Any]]:
+    """mkvmerge and what it reads of an MKV that can be written again.
 
     Raises:
-        EmbedError: The video is as it was, and no other file is left.
+        EmbedError: It cannot be.
     """
-    if not subtitles:
-        return
     if video.suffix.lower() != MKV:
         raise EmbedError(f"{video.name} is not an MKV")
     program = mkvmerge_path()
     if program is None:
         raise EmbedError("mkvmerge (MKVToolNix) is not installed")
+    if video.is_symlink() or video.stat().st_nlink > 1:
+        raise EmbedError(f"{video.name} is a link: it is not written again")
+    # Left by a server stopped in the middle.
+    for name in os.listdir(video.parent):
+        if name.startswith(video.name + _PARTIAL):
+            (video.parent / name).unlink(missing_ok=True)
+    before = _read(program, video)
+    if (before.get("container") or {}).get("type") != "Matroska":
+        raise EmbedError(f"{video.name} is not an MKV")
+    return program, before
+
+
+def _rewrite(
+    video: Path,
+    program: str,
+    before: Dict[str, Any],
+    identity: tuple,
+    arguments: List[str],
+    new: int,
+    needed: int,
+    guard: Optional[ContextManager[Any]],
+    uids: Optional[List[int]] = None,
+) -> None:
+    """Write an MKV again with these arguments of mkvmerge, check the new
+    file, then put it in the place of the video.
+
+    Args:
+        identity: The _identity() of the video when it was read.
+        arguments: The video and what goes with it.
+        new: The subtitle tracks it gets, -1 for one it loses.
+        needed: The bytes that must be free on the disk.
+        guard: See embed_subtitles().
+        uids: Filled with the UIDs of the new tracks, before the guard.
+
+    Raises:
+        EmbedError, OSError: The video is as it was.
+    """
     partial = video.with_name(f"{video.name}{_PARTIAL}{uuid.uuid4().hex[:8]}")
     try:
-        if video.is_symlink() or video.stat().st_nlink > 1:
-            raise EmbedError(f"{video.name} is a link: it is not written again")
-        # Left by a server stopped in the middle.
-        for name in os.listdir(video.parent):
-            if name.startswith(video.name + _PARTIAL):
-                (video.parent / name).unlink(missing_ok=True)
-        identity = _identity(video)
-        before = _read(program, video)
-        if (before.get("container") or {}).get("type") != "Matroska":
-            raise EmbedError(f"{video.name} is not an MKV")
-        options = [_options(program, subtitle) for subtitle in subtitles]
-        new = sum(o.count("--default-track-flag") for o in options)
-        needed = video.stat().st_size + sum(s.path.stat().st_size for s in subtitles)
-        if shutil.disk_usage(video.parent).free < needed + margin:
+        if shutil.disk_usage(video.parent).free < needed:
             raise EmbedError(f"Not enough room to write {video.name} again")
         result = subprocess.run(
-            [program, "--quiet", "--output", str(partial), str(video)]
-            + [argument for option in options for argument in option],
+            [program, "--quiet", "--output", str(partial), *arguments],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -336,7 +369,11 @@ def embed_subtitles(
             )
         if result.returncode == _WARNINGS:
             logger.warning("mkvmerge warnings for %s: %s", video, result.stdout.strip())
-        _check(video, before, partial, _read(program, partial), new)
+        after = _read(program, partial)
+        _check(video, before, partial, after, new)
+        if uids is not None:
+            old = set(_uids(before))
+            uids.extend(uid for uid in _uids(after) if uid not in old)
         shutil.copymode(video, partial)
         # On the disk before it replaces the only copy of the video.
         with open(partial, "rb+") as handle:
@@ -346,9 +383,102 @@ def embed_subtitles(
             if _identity(video) != identity:
                 raise EmbedError(f"{video.name} changed meanwhile")
             os.replace(partial, video)
+    finally:
+        partial.unlink(missing_ok=True)
+
+
+def embed_subtitles(
+    video: Path,
+    subtitles: Sequence[Subtitle],
+    margin: int = 0,
+    guard: Optional[ContextManager[Any]] = None,
+    uids: Optional[List[int]] = None,
+) -> None:
+    """Put subtitle files into an MKV, all of them or none.
+
+    The subtitle files are left where they are: the caller deletes them.
+
+    Args:
+        video: The MKV, in its final place.
+        subtitles: The files to put in.
+        margin: The bytes to leave free on the disk.
+        guard: Entered around the moment the new MKV takes the place of the
+            video, not while it is written; an error it raises stops it.
+        uids: Filled with the UIDs of the new tracks before the guard is
+            entered, for remove_track().
+
+    Raises:
+        EmbedError: The video is as it was, and no other file is left.
+    """
+    if not subtitles:
+        return
+    try:
+        with _writing:
+            identity = _identity(video)
+            program, before = _open(video)
+            options = [_options(program, subtitle) for subtitle in subtitles]
+            sizes = [s.path.stat().st_size for s in subtitles]
+            _rewrite(
+                video,
+                program,
+                before,
+                identity,
+                [str(video), *(argument for option in options for argument in option)],
+                new=sum(option.count("--default-track-flag") for option in options),
+                needed=video.stat().st_size + sum(sizes) + margin,
+                guard=guard,
+                uids=uids,
+            )
     except EmbedError:
         raise
     except OSError as exc:
         raise EmbedError(f"Cannot write {video.name} again: {exc}") from exc
-    finally:
-        partial.unlink(missing_ok=True)
+
+
+def remove_track(
+    video: Path,
+    uid: int,
+    margin: int = 0,
+    guard: Optional[ContextManager[Any]] = None,
+) -> None:
+    """Take a subtitle track out of an MKV. A video that no longer has it is
+    left as it is: the guard is entered all the same.
+
+    Args:
+        video: The MKV.
+        uid: The UID embed_subtitles() gave for the track.
+        margin, guard: As for embed_subtitles().
+
+    Raises:
+        EmbedError: The video is as it was, and no other file is left.
+    """
+    try:
+        with _writing:
+            identity = _identity(video)
+            program, before = _open(video)
+            number = next(
+                (
+                    track.get("id")
+                    for track in before.get("tracks") or []
+                    if track.get("type") == "subtitles"
+                    and (track.get("properties") or {}).get("uid") == uid
+                ),
+                None,
+            )
+            if number is None:
+                with guard or nullcontext():
+                    return
+            _rewrite(
+                video,
+                program,
+                before,
+                identity,
+                ["--subtitle-tracks", f"!{number}", str(video)],
+                new=-1,
+                needed=video.stat().st_size + margin,
+                guard=guard,
+            )
+    except EmbedError:
+        raise
+    except OSError as exc:
+        raise EmbedError(f"Cannot write {video.name} again: {exc}") from exc
