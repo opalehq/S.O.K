@@ -1,5 +1,9 @@
 <script lang="ts">
-  // The check of the library: what it found in the destination folders
+  // The library: every movie, series, album and book as posters ("All"), or
+  // what the check found to look at ("To look at"). A poster opens its item
+  // in the scene (components/library), with what the check found about it.
+  //
+  // The check: what it found in the destination folders
   // (duplicates, names, seasons, missing episodes and tracks, empty
   // folders), by media type, and what to do with it. Nothing moves before
   // "Fix"; a fix is one operation of the history, which undoes it. The
@@ -7,11 +11,22 @@
   // a series lacks, the series to identify.
   import { onMount } from "svelte";
 
+  import ItemScene from "../components/library/ItemScene.svelte";
+  import Posters from "../components/library/Posters.svelte";
   import Split from "../components/layout/Split.svelte";
   import Facts, { type Fact } from "../components/scene/Facts.svelte";
   import { ApiError } from "../lib/api";
   import { clueText } from "../lib/flac";
   import { posterColor } from "../lib/color";
+  import {
+    contents,
+    ITEM_TYPES,
+    loadItems,
+    sortItems,
+    type Item,
+    type ItemType,
+    type SortKey,
+  } from "../lib/contents.svelte";
   import { sizeText } from "../lib/disks";
   import { errorText } from "../lib/errors";
   import { i18n, t, tn } from "../lib/i18n.svelte";
@@ -20,7 +35,7 @@
     countFacts,
     chooseIdentity,
     fixFindings,
-    leaveFinding,
+    leaveFindings,
     library,
     loadLibrary,
     searchIdentity,
@@ -43,6 +58,15 @@
   type Status = "ready" | "pick" | "ident" | "info" | "left";
   type Filter = "all" | Status;
 
+  // The posters of a media type, or what to look at.
+  let view = $state<"items" | "look">("items");
+  let type = $state<ItemType>("movies");
+  let sort = $state<SortKey>("title");
+  let wanted = $state("");
+  let itemId = $state<string | null>(null);
+  // The finding opened from the scene of its item.
+  let pointId = $state<string | null>(null);
+
   let filter = $state<Filter>("all");
   let openId = $state<string | null>(null);
   let sceneOpen = $state(false);
@@ -61,7 +85,12 @@
 
   const summary = $derived(library.summary);
   const report = $derived(summary?.report ?? null);
-  const running = $derived(summary?.running ?? null);
+  // The last step of a check reads the quality in the files, for long the
+  // first time: the library shows meanwhile.
+  const quality = $derived(
+    summary?.running?.phase === "quality" && report ? summary.running : null,
+  );
+  const running = $derived(quality ? null : (summary?.running ?? null));
   const findings = $derived(report?.findings ?? []);
 
   onMount(() => {
@@ -77,6 +106,89 @@
   $effect(() => {
     if (running) done = null;
   });
+
+  // ------------------------------------------------------------- Items
+
+  // null: the last check did not list the library (an older S.O.K).
+  const totals = $derived(summary?.contents ?? null);
+  const types = $derived(ITEM_TYPES.filter((one) => totals?.[one].items));
+  const shownType = $derived(types.includes(type) ? type : (types[0] ?? type));
+  const browsing = $derived(view === "items" && !!types.length && !done);
+  const items = $derived(contents.of(shownType));
+  const sorted = $derived(items ? sortItems(items, sort, wanted) : []);
+  const item = $derived(browsing ? (items?.find((one) => one.id === itemId) ?? null) : null);
+  const point = $derived(findings.find((f) => f.id === pointId && f.item === item?.id) ?? null);
+  const byItem = $derived.by(() => {
+    const map = new Map<string, Finding[]>();
+    for (const finding of findings) {
+      if (!finding.item) continue;
+      map.set(finding.item, [...(map.get(finding.item) ?? []), finding]);
+    }
+    return map;
+  });
+
+  // The items are asked again each time the library was read again.
+  $effect(() => {
+    void library.version;
+    if (browsing) loadItems(shownType).catch((exc) => (error = errorText(exc)));
+  });
+
+  const SORTS = $derived<[SortKey, string][]>([
+    ["title", t("web_library_sort_title", "title")],
+    ...(shownType === "music" || shownType === "books"
+      ? ([
+          [
+            "by",
+            shownType === "music"
+              ? t("web_library_sort_artist", "artist")
+              : t("web_library_sort_author", "author"),
+          ],
+        ] as [SortKey, string][])
+      : []),
+    ["year", t("web_library_sort_year", "year")],
+    ["size", t("web_library_sort_size", "size")],
+    ...(shownType === "books"
+      ? []
+      : ([["quality", t("web_library_sort_quality", "quality")]] as [SortKey, string][])),
+  ]);
+
+  function showType(one: ItemType) {
+    view = "items";
+    type = one;
+    wanted = "";
+    itemId = null;
+    pointId = null;
+    sort = one === "music" ? "by" : "title";
+  }
+
+  function openItem(one: Item) {
+    itemId = one.id;
+    pointId = null;
+    sceneOpen = true;
+    error = "";
+  }
+
+  function countText(one: ItemType, n: number): string {
+    switch (one) {
+      case "movies":
+        return tn("web_library_n_movies", n, "{n} movie", "{n} movies");
+      case "tv":
+        return tn("web_library_n_series", n, "{n} series", "{n} series");
+      case "music":
+        return tn("web_library_n_albums", n, "{n} album", "{n} albums");
+      case "books":
+        return tn("web_library_n_books", n, "{n} book", "{n} books");
+    }
+  }
+
+  const findText = $derived(
+    {
+      movies: t("web_library_find_movies", "Find a movie"),
+      tv: t("web_library_find_tv", "Find a series"),
+      music: t("web_library_find_music", "Find an album or an artist"),
+      books: t("web_library_find_books", "Find a book or an author"),
+    }[shownType],
+  );
 
   // ------------------------------------------------------------ Status
 
@@ -117,7 +229,7 @@
 
   // The light of the scene: the poster of the point open.
   $effect(() => {
-    const url = bigPosterUrl(open?.details.poster ?? null);
+    const url = bigPosterUrl(browsing ? (item?.poster ?? null) : (open?.details.poster ?? null));
     if (!url) {
       setLight(null);
       return;
@@ -127,12 +239,16 @@
 
   // A point to identify opens with what S.O.K read in the search fields.
   $effect(() => {
-    if (open?.kind !== "unidentified" || open.id === wordsFor) return;
-    wordsFor = open.id;
+    const own = item ? (byItem.get(item.id) ?? []) : [];
+    const asked = browsing
+      ? (point ?? own.find((f) => f.kind === "unidentified" && !f.left))
+      : open;
+    if (asked?.kind !== "unidentified" || asked.id === wordsFor) return;
+    wordsFor = asked.id;
     words = {
-      title: open.details.query ?? open.title,
-      artist: open.details.artist ?? "",
-      album: open.details.album ?? "",
+      title: asked.details.query ?? asked.title,
+      artist: asked.details.artist ?? "",
+      album: asked.details.album ?? "",
     };
     searchNote = "";
   });
@@ -163,17 +279,24 @@
     await stopCheck().catch(() => {});
   }
 
-  async function fix() {
-    if (!ready.length || busy) return;
+  /** Fix these points, or all those ready. */
+  async function fix(only?: Finding[]) {
+    const fixing = only ?? ready;
+    if (!fixing.length || busy || running) return;
     busy = true;
     error = "";
-    const fixing = ready;
     try {
       const result = await fixFindings(
         fixing.map((f) => f.id),
         Object.fromEntries(fixing.map((f) => [f.id, keptOf(f)]).filter(([, k]) => k !== null)),
       );
-      done = { result, findings: fixing, at: new Date().toISOString() };
+      // The points of one item: the page stays on it, but for what was left.
+      if (only && Object.keys(result.left).length === 0) {
+        pointId = null;
+      } else {
+        done = { result, findings: fixing, at: new Date().toISOString() };
+        itemId = null;
+      }
       openId = null;
       keep = {};
       refreshSummary().catch(() => {});
@@ -184,10 +307,21 @@
     }
   }
 
+  async function leaveAll(some: Finding[]) {
+    error = "";
+    try {
+      await leaveFindings(some.map((f) => f.id));
+      pointId = null;
+    } catch (exc) {
+      error = errorText(exc);
+    }
+  }
+
   async function leave(finding: Finding, left = true) {
     error = "";
     try {
-      await leaveFinding(finding.id, left);
+      await leaveFindings([finding.id], left);
+      pointId = null;
       if (left && filter !== "left") {
         openId = visible.find((f) => f.id !== finding.id)?.id ?? null;
       }
@@ -207,6 +341,7 @@
         (f) => f.folder === finding.folder && f.media_type === finding.media_type,
       );
       openId = again?.id ?? null;
+      pointId = null;
     } catch (exc) {
       error = errorText(exc);
     } finally {
@@ -843,7 +978,51 @@
     {rowTitle(f)}
   </p>
   <p class="mt-1.5 text-center text-[14px] text-muted">{TYPE_NAMES[f.media_type]}</p>
+  {@render findingBody(f)}
+  {@render actions(f)}
+{/snippet}
 
+<!-- A point in the scene of its item: opens it whole. -->
+{#snippet pointRow(f: Finding)}
+  <button
+    type="button"
+    class="-mx-3 flex w-[calc(100%+1.5rem)] cursor-pointer items-baseline gap-3 rounded-[10px] px-3 py-2 text-left text-[13.5px] hover:bg-raised/60"
+    onclick={() => (pointId = f.id)}
+  >
+    <span class="min-w-0 flex-1">
+      <span class="block truncate">{rowTitle(f)}</span>
+      <span class="block truncate text-[12.5px] text-muted">{rowSub(f)}</span>
+    </span>
+    <span class="text-[12.5px] whitespace-nowrap text-caution">{actText(f)} ›</span>
+  </button>
+{/snippet}
+
+{#snippet itemScene(one: Item)}
+  {#if point}
+    <button
+      type="button"
+      class="mb-5 max-w-full cursor-pointer self-start truncate text-[14px] font-semibold text-muted hover:text-ink"
+      onclick={() => (pointId = null)}
+    >
+      ← {one.title}
+    </button>
+    {@render findingScene(point)}
+  {:else}
+    <ItemScene
+      item={one}
+      findings={byItem.get(one.id) ?? []}
+      version={library.version}
+      busy={busy || !!running}
+      body={findingBody}
+      row={pointRow}
+      isReady={(f) => statusOf(f) === "ready"}
+      onfix={fix}
+      onleave={leaveAll}
+    />
+  {/if}
+{/snippet}
+
+{#snippet findingBody(f: Finding)}
   {#if f.kind === "duplicate"}
     {@const kept = keptOf(f)}
     <div class="mt-5 w-full">
@@ -1139,7 +1318,6 @@
           ),
     )}
   {/if}
-  {@render actions(f)}
 {/snippet}
 
 {#snippet libraryScene()}
@@ -1288,6 +1466,13 @@
         {#if done}
           {tn("web_library_n_fixed", done.result.fixed.length, "{n} point", "{n} points")}
           <span class="text-muted">{t("web_library_fixed_word", "fixed.")}</span>
+        {:else if browsing}
+          {countText(shownType, totals![shownType].items)}
+          <span class="text-muted">
+            {t("web_library_on_disk", "in {size}.", {
+              size: sizeText(totals![shownType].size, i18n.language),
+            })}
+          </span>
         {:else if shown.length}
           {tn("web_library_n_points", shown.length, "{n} point", "{n} points")}
           <span class="text-muted">{t("web_library_to_look_at", "to look at.")}</span>
@@ -1296,7 +1481,72 @@
           <span class="text-muted">{t("web_library_clean_2", "to report.")}</span>
         {/if}
       </h1>
-      <p class="mt-3 text-[15px] leading-[1.45] text-muted">
+      {#if types.length && !done}
+        <div
+          class="mt-5 flex flex-wrap items-baseline gap-x-5 gap-y-1 text-[17px] font-semibold tracking-[-0.02em] text-faint"
+        >
+          {#each types as one (one)}
+            <button
+              type="button"
+              class={[
+                "cursor-pointer",
+                browsing && one === shownType ? "text-ink" : "hover:text-muted",
+              ]}
+              aria-pressed={browsing && one === shownType}
+              onclick={() => showType(one)}
+            >
+              {TYPE_NAMES[one]}<small class="ml-1 font-mono text-[11.5px] font-medium"
+                >{new Intl.NumberFormat(i18n.language).format(totals![one].items)}</small
+              >
+            </button>
+          {/each}
+        </div>
+        <div
+          class="mt-3 flex min-h-[34px] shrink-0 flex-wrap items-center gap-x-5 gap-y-2 text-[14px] font-semibold text-faint"
+        >
+          <button
+            type="button"
+            class={["cursor-pointer", browsing ? "text-ink" : "hover:text-muted"]}
+            aria-pressed={browsing}
+            onclick={() => (view = "items")}
+          >
+            {t("web_library_everything", "Everything")}
+          </button>
+          <button
+            type="button"
+            class={["cursor-pointer", browsing ? "hover:text-muted" : "text-ink"]}
+            aria-pressed={!browsing}
+            onclick={() => {
+              view = "look";
+              openId = null;
+            }}
+          >
+            {t("web_library_look", "To look at")}<small
+              class="ml-1 font-mono text-[11.5px] font-medium">{shown.length}</small
+            >
+          </button>
+          {#if browsing}
+            <span class="flex-1"></span>
+            <label class="font-normal">
+              {t("web_library_sort", "Sort by")}
+              <select
+                class="cursor-pointer appearance-none bg-transparent font-medium text-ink outline-offset-4 max-[699px]:text-[16px]"
+                bind:value={sort}
+              >
+                {#each SORTS as [key, label] (key)}<option value={key}>{label}</option>{/each}
+              </select>
+            </label>
+            <input
+              type="search"
+              class="field h-[34px] w-[238px] text-[13px] font-normal max-[699px]:h-10 max-[699px]:w-full max-[699px]:text-[16px]"
+              placeholder={findText}
+              aria-label={findText}
+              bind:value={wanted}
+            />
+          {/if}
+        </div>
+      {/if}
+      <p class={["mt-3 text-[15px] leading-[1.45] text-muted", browsing && "hidden"]}>
         {#if done}
           {doneParts.map(([text]) => text).join(", ")}.
           <b class="font-medium text-ink">
@@ -1334,8 +1584,29 @@
         </div>
       {/if}
       {#if error}<p class="mt-3 text-[14px] text-danger" role="alert">{error}</p>{/if}
+      {#if !totals && !done}
+        <p class="mt-3 text-[14px] text-muted">
+          {t("web_library_list_again", "Check again to see your whole library here.")}
+        </p>
+      {/if}
 
-      {#if findings.length}
+      {#if browsing}
+        <div class="mt-3">
+          {#if items && !sorted.length}
+            <p class="py-6 text-[15px] text-muted">
+              {t("web_library_find_none", "Nothing by this name in your library.")}
+            </p>
+          {:else}
+            <Posters
+              list={`${shownType} ${sort} ${wanted}`}
+              items={sorted}
+              findings={byItem}
+              openId={item?.id ?? null}
+              onopen={openItem}
+            />
+          {/if}
+        </div>
+      {:else if findings.length}
         <div
           class="mt-[22px] mb-2.5 flex flex-wrap items-baseline gap-x-5 gap-y-1 text-[14px] font-semibold text-faint"
         >
@@ -1367,8 +1638,8 @@
         </div>
       {/if}
 
-      <div class="-mx-2.5">
-        {#each visible as finding, i (finding.id)}
+      <div class={["-mx-2.5", browsing && "hidden"]}>
+        {#each browsing ? [] : visible as finding, i (finding.id)}
           {#if i === 0 || visible[i - 1].media_type !== finding.media_type}
             <p class="label mt-[18px] mb-1.5 px-3.5 first:mt-1">
               {TYPE_NAMES[finding.media_type]}
@@ -1422,12 +1693,30 @@
       </div>
 
       <div class="flex-1"></div>
-      <div class="dock flex flex-wrap items-center gap-2.5 pt-4">
+      <div
+        class="dock z-5 flex flex-wrap items-center gap-2.5 pt-4 min-[700px]:sticky min-[700px]:-bottom-6 min-[700px]:-mx-3 min-[700px]:-mb-6 min-[700px]:bg-bg min-[700px]:px-3 min-[700px]:pb-6"
+      >
+        {#if quality}
+          <p class="w-full font-mono text-[12.5px] text-faint" role="status">
+            {t("web_library_phase_quality", "Reading the quality of the files · {done} / {total}", {
+              done: quality.done,
+              total: quality.total,
+            })}
+            <button type="button" class="link ml-2 font-sans" onclick={stop}>
+              {t("web_library_stop", "Stop")}
+            </button>
+          </p>
+        {/if}
         {#if done}
           <a href={href("/history")} onclick={follow} class="key">
             {t("web_library_see_history", "See the history")}
           </a>
-          <button type="button" class="key" onclick={check}>
+          {#if types.length}
+            <button type="button" class="key" onclick={() => (done = null)}>
+              {t("web_library_back", "Back to the library")}
+            </button>
+          {/if}
+          <button type="button" class="key" disabled={!!quality} onclick={check}>
             {t("web_library_check_again", "Check again")}
           </button>
         {:else}
@@ -1436,12 +1725,12 @@
               type="button"
               class="key key-primary"
               disabled={!ready.length || busy}
-              onclick={fix}
+              onclick={() => fix()}
             >
               {t("web_library_fix", "Fix")}<span class="legend">{ready.length}</span>
             </button>
           {/if}
-          <button type="button" class="key" onclick={check}>
+          <button type="button" class="key" disabled={!!quality} onclick={check}>
             {t("web_library_check_again", "Check again")}
           </button>
           {#if shown.length}
@@ -1457,7 +1746,9 @@
     {/if}
 
     {#snippet scene()}
-      {#if open && !running}
+      {#if item && !running}
+        {@render itemScene(item)}
+      {:else if open && !running && !browsing}
         {@render findingScene(open)}
       {:else}
         {@render libraryScene()}
