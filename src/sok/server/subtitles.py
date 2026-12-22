@@ -32,6 +32,7 @@ import asyncio
 import json
 import logging
 import os
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Set, Tuple
@@ -45,12 +46,14 @@ from sok.core.exceptions import (
     APIRateLimitError,
     APIResponseError,
 )
+from sok.core.history import FAILED, MISSING
 from sok.file_operations.embed_subtitles import (
     EmbedError,
     Subtitle,
     already_in,
     embed_subtitles,
     embeddable,
+    remove_track,
 )
 from sok.file_operations.missing_subtitles import (
     Choice,
@@ -59,7 +62,7 @@ from sok.file_operations.missing_subtitles import (
     subtitle_name,
     wanted,
 )
-from sok.file_operations.remux import MKV
+from sok.file_operations.remux import MKV, mkvmerge_path
 from sok.file_operations.subtitle_language import (
     flags_from_name,
     language_from_name,
@@ -71,7 +74,7 @@ from sok.file_operations.video_operations import VideoFileOperations
 from sok.server.db import Database
 from sok.server.events import EventBus
 from sok.server.history import History
-from sok.server.settings import Settings
+from sok.server.settings import BESIDE, IN_MKV, Settings
 
 logger = logging.getLogger(__name__)
 
@@ -88,13 +91,35 @@ WRONG_ACCOUNT = "wrong_account"
 ACCOUNT_NEEDED = "account_needed"
 REFUSED = "refused"
 UNREACHABLE = "unreachable"
+# This S.O.K has no key.
+UNAVAILABLE = "unavailable"
 
 RETRY = 15 * 60
 # The tries of a video on which the service fails (5xx), then it is given up.
 TRIES = 20
+# What the queue does of a row, apart from a video to look for (an object):
+# put the subtitles beside it into it, or take out one added by hand.
+EMBED = json.dumps(None)
+REMOVE = json.dumps("remove")
 SLOW_DOWN = 60
 # A session lasts 24 hours.
 SESSION = timedelta(hours=23)
+
+
+# Around the choice of a name and the file written under it: two subtitles added
+# at once never share one.
+_naming = threading.Lock()
+
+
+class AddError(Exception):
+    """A subtitle that cannot be looked for or added by hand; code: quota,
+    wrong_account, account_needed, refused, unreachable, unavailable (no
+    key), not_subtitle, not_written, unknown_file, unknown_language,
+    no_episode."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
 
 
 class _Stop(Exception):
@@ -130,10 +155,12 @@ def _final(exc: APIError) -> bool:
     return status is None or status < 500
 
 
-def _write(video: Path, choice: Choice, data: bytes) -> Optional[Path]:
+def _write(
+    video: Path, choice: Choice, data: bytes, path: Optional[Path] = None
+) -> Optional[Path]:
     """Put a subtitle next to its video; None when it is no subtitle in that
     language. A file already there is never replaced."""
-    path = video.with_name(subtitle_name(video, choice))
+    path = path or video.with_name(subtitle_name(video, choice))
     if os.path.lexists(path):
         return None
     if b"-->" not in data:
@@ -150,6 +177,18 @@ def _write(video: Path, choice: Choice, data: bytes) -> Optional[Path]:
         os.replace(partial, path)
     finally:
         partial.unlink(missing_ok=True)
+    return path
+
+
+def _free_path(video: Path, choice: Choice) -> Path:
+    """Where a subtitle added by hand goes: its name, or with a number when
+    one is there already ("Dune (2021).2.fr.srt")."""
+    path = video.with_name(subtitle_name(video, choice))
+    ending = path.name[len(video.stem) :]
+    number = 2
+    while os.path.lexists(path):
+        path = video.with_name(f"{video.stem}.{number}{ending}")
+        number += 1
     return path
 
 
@@ -203,6 +242,8 @@ class SubtitleFetcher:
         self._api: Any = None
         self._since: Optional[datetime] = None
         self._wake: Optional[asyncio.Event] = None
+        # Around the session: the queue and a subtitle added by hand share it.
+        self._session = asyncio.Lock()
         self._extensions = VideoFileOperations().supported_extensions
         self._working = False
         # The session is to be opened again before the next video: another
@@ -210,7 +251,7 @@ class SubtitleFetcher:
         self._renew = False
         self._tries: Dict[str, int] = {}
         # The files a video did not take: not tried again at each pass.
-        self._refused: Set[Tuple[str, FrozenSet[str]]] = set()
+        self._refused: Set[Tuple[str, str, FrozenSet[str]]] = set()
         self._error: Optional[str] = None
         self._remaining: Optional[int] = None
         self._allowed: Optional[int] = None
@@ -226,7 +267,8 @@ class SubtitleFetcher:
         working, waiting (videos), error, and the downloads of the day."""
         with self._db.transaction() as conn:
             waiting = conn.execute(
-                "SELECT count(*) FROM subtitle_queue WHERE what != 'null'"
+                "SELECT count(*) FROM subtitle_queue WHERE what NOT IN (?, ?)",
+                (EMBED, REMOVE),
             ).fetchone()[0]
         return {
             "available": bool(api_key()),
@@ -362,15 +404,20 @@ class SubtitleFetcher:
         self._remaining = self._allowed = self._reset = None
         if not self._settings.subtitles()["enabled"]:
             for row in self._queue():
-                if row["what"] != "null":
+                if row["what"] not in (EMBED, REMOVE):
                     self._history.set_subtitles(
                         row["operation_id"], row["target"], None
                     )
             with self._db.transaction() as conn:
                 if self._settings.embeds_subtitles():
-                    conn.execute("UPDATE subtitle_queue SET what = 'null'")
+                    conn.execute(
+                        "UPDATE subtitle_queue SET what = ? WHERE what != ?",
+                        (EMBED, REMOVE),
+                    )
                 else:
-                    conn.execute("DELETE FROM subtitle_queue")
+                    conn.execute(
+                        "DELETE FROM subtitle_queue WHERE what != ?", (REMOVE,)
+                    )
         self.start()
 
     async def run(self) -> None:
@@ -402,7 +449,9 @@ class SubtitleFetcher:
             The seconds before the next pass; None when only start() makes one.
         """
         enabled = self.enabled()
-        rows = [row for row in self._queue() if enabled or row["what"] == "null"]
+        rows = [
+            row for row in self._queue() if enabled or row["what"] in (EMBED, REMOVE)
+        ]
         if not rows:
             return None
         self._working = True
@@ -413,13 +462,17 @@ class SubtitleFetcher:
                 if (row := self._again(old)) is None:
                     continue
                 try:
-                    if row["what"] == "null":
-                        await self._embed(row)
+                    if row["what"] in (EMBED, REMOVE):
+                        if row["what"] == REMOVE:
+                            await self._remove(row)
+                        else:
+                            await self._embed(row)
                         self._forget(row["id"])
+                        self._publish()
                         continue
                     if self._renew:
-                        await self._close()
-                        self._remaining = self._allowed = self._reset = None
+                        async with self._session:
+                            await self._renewed()
                         stop = None
                     if stop is None:
                         stop = self._quota_used()
@@ -436,6 +489,8 @@ class SubtitleFetcher:
                     logger.exception(
                         "Subtitles of %s failed", row["target"], exc_info=exc
                     )
+                    if row["what"] == REMOVE:
+                        self._history.set_removal(row["operation_id"], FAILED)
                     self._forget(row["id"])
                 self._publish()
         finally:
@@ -520,7 +575,7 @@ class SubtitleFetcher:
         if not self._settings.embeds_subtitles() or not target.lower().endswith(MKV):
             return
         files = self._history.subtitles_beside(operation, target)
-        if not files or (target, frozenset(files)) in self._refused:
+        if not files or (operation, target, frozenset(files)) in self._refused:
             return
         try:
             await asyncio.to_thread(self._put_in, operation, Path(target), files)
@@ -528,7 +583,7 @@ class SubtitleFetcher:
             logger.warning("Subtitles left next to %s: %s", target, exc)
         left = self._history.subtitles_beside(operation, target)
         if left:
-            self._refused.add((target, frozenset(left)))
+            self._refused.add((operation, target, frozenset(left)))
 
     def _put_in(self, operation: str, video: Path, files: List[str]) -> None:
         found = [s for file in files if (s := _described(video, file)) is not None]
@@ -547,6 +602,7 @@ class SubtitleFetcher:
             ):
                 pass
         good, refused = embeddable(video, [s for s in found if s not in inside])
+        uids: List[int] = []
         for reason in refused:
             logger.warning("Subtitle left next to %s: %s", video, reason)
         if not good:
@@ -556,8 +612,9 @@ class SubtitleFetcher:
             good,
             margin=int(self._settings.value("free_space_margin_gb")) * 1000**3,
             guard=self._history.embedding(
-                operation, str(video), _with_pairs(good, files)
+                operation, str(video), _with_pairs(good, files), uids
             ),
+            uids=uids,
         )
 
     def _lacks(self, video: Path, languages: List[str]) -> List[str]:
@@ -569,18 +626,27 @@ class SubtitleFetcher:
         if not what["tmdb_id"] and not what["hash"]:
             return {}
         episode = {"season": what["season"], "episode": what["episode"]}
-        api = await self._connected(login=False)
-        try:
-            found = await api.find_subtitles(
-                languages, tmdb_id=what["tmdb_id"], movie_hash=what["hash"], **episode
-            )
-        except APIAuthenticationError as exc:
-            # The session ended early, or the key of S.O.K is refused.
-            self._renew = True
-            raise _Stop(REFUSED, RETRY) from exc
+        async with self._session:
+            api = await self._connected(login=False)
+            try:
+                found = await api.find_subtitles(
+                    languages,
+                    tmdb_id=what["tmdb_id"],
+                    movie_hash=what["hash"],
+                    **episode,
+                )
+            except APIAuthenticationError as exc:
+                # The session ended early, or the key of S.O.K is refused.
+                self._renew = True
+                raise _Stop(REFUSED, RETRY) from exc
         return choose(
             found, languages, what["names"], tmdb_id=what["tmdb_id"], **episode
         )
+
+    async def _renewed(self) -> None:
+        """Another session, after a change of account or one that ended."""
+        await self._close()
+        self._remaining = self._allowed = self._reset = None
 
     async def _connected(self, login: bool) -> Any:
         """The service, with a session of the account when a download needs
@@ -603,16 +669,21 @@ class SubtitleFetcher:
             self._since = _now()
         return api
 
+    async def _bytes(self, file_id: int) -> bytes:
+        """Download a subtitle: it counts for the day."""
+        async with self._session:
+            if (used := self._quota_used()) is not None:
+                raise used
+            api = await self._connected(login=True)
+            answer = await api.download(file_id)
+            self._remaining = answer["remaining"]
+            self._reset = _time(answer["reset"]) or self._midnight()
+            return await api.fetch(answer["link"])
+
     async def _download(self, operation: str, video: Path, choice: Choice) -> bool:
         """Download a subtitle and add it to the History; False when it is of
         no use."""
-        if (used := self._quota_used()) is not None:
-            raise used
-        api = await self._connected(login=True)
-        answer = await api.download(choice.file_id)
-        self._remaining = answer["remaining"]
-        self._reset = _time(answer["reset"]) or self._midnight()
-        data = await api.fetch(answer["link"])
+        data = await self._bytes(choice.file_id)
         if not video.exists():
             # Another sort moved it meanwhile.
             return False
@@ -624,6 +695,143 @@ class SubtitleFetcher:
             path.unlink(missing_ok=True)
             return False
         return True
+
+    # -------------------------------------------------------- Added by hand
+
+    def place_of(self, video: Path) -> str:
+        """Where a subtitle added to this video goes: into it (IN_MKV) when
+        the settings say so and it can be written again, else BESIDE."""
+        try:
+            fits = (
+                self._settings.embeds_subtitles()
+                and video.suffix.lower() == MKV
+                and mkvmerge_path() is not None
+                and not video.is_symlink()
+                and video.stat().st_nlink == 1
+            )
+        except OSError:
+            fits = False
+        return IN_MKV if fits else BESIDE
+
+    async def find(self, language: str, what: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """The subtitles of a video in a language (find_subtitles), in a
+        session of its own: a search needs no account.
+
+        Raises:
+            AddError: unavailable, refused, unreachable.
+        """
+        if not api_key():
+            raise AddError(UNAVAILABLE)
+        if not what["tmdb_id"] and not what["hash"]:
+            return []
+        api = self._make_api(api_key())
+        try:
+            return await api.find_subtitles(
+                [language],
+                tmdb_id=what["tmdb_id"],
+                movie_hash=what["hash"],
+                season=what["season"],
+                episode=what["episode"],
+            )
+        except APIAuthenticationError as exc:
+            raise AddError(REFUSED) from exc
+        except APIError as exc:
+            raise AddError(UNREACHABLE) from exc
+        finally:
+            await api.close()
+
+    async def add(self, video: Path, choice: Choice) -> Dict[str, Any]:
+        """Download a subtitle the user picked, as an operation of the
+        history; the queue then puts it into the video, if it goes there.
+
+        Returns:
+            {"operation", "place"}.
+
+        Raises:
+            AddError: Nothing was added.
+        """
+        if not api_key():
+            raise AddError(UNAVAILABLE)
+        try:
+            if self._renew:
+                async with self._session:
+                    await self._renewed()
+            data = await self._bytes(choice.file_id)
+        except _Stop as stop:
+            raise AddError(stop.error) from stop
+        except APIError as exc:
+            raise AddError(self._stop_of(exc).error) from exc
+        finally:
+            self._publish()
+
+        def write() -> Optional[Path]:
+            if not video.is_file():
+                raise AddError("unknown_file")
+            with _naming:
+                return _write(video, choice, data, _free_path(video, choice))
+
+        try:
+            path = await asyncio.to_thread(write)
+        except OSError as exc:
+            logger.warning("Subtitle of %s not written: %s", video, exc)
+            raise AddError("not_written") from exc
+        if path is None:
+            raise AddError("not_subtitle")
+        operation = await asyncio.to_thread(
+            self._history.subtitle_added, str(video), str(path)
+        )
+        place = await asyncio.to_thread(self.place_of, video)
+        if place == IN_MKV:
+            self._enqueue(operation, str(video), EMBED)
+            self.start()
+        return {"operation": operation, "place": place}
+
+    def _enqueue(self, operation: str, target: str, what: str) -> None:
+        with self._db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO subtitle_queue (operation_id, target, what)"
+                " VALUES (?, ?, ?)",
+                (operation, target, what),
+            )
+
+    def remove(self, operation: str) -> bool:
+        """Undo a subtitle added by hand that is in its video: the queue
+        takes its track out, once started. False when it is not one. Waits
+        for the history: run it in a thread."""
+        move = self._history.added(operation)
+        if move is None or not move.embedded or not move.follows:
+            return False
+        self._history.set_removal(operation, WAITING)
+        if not any(
+            row["operation_id"] == operation and row["what"] == REMOVE
+            for row in self._queue()
+        ):
+            self._enqueue(operation, move.follows, REMOVE)
+        return True
+
+    async def _remove(self, row: Any) -> None:
+        operation = row["operation_id"]
+        move = self._history.added(operation)
+        if move is None or not move.embedded:
+            return
+        # Where the video is now: undoing its sort may have moved it.
+        video = Path(move.follows or row["target"])
+        if not video.exists():
+            self._history.set_removal(operation, MISSING)
+            return
+        try:
+            if move.track is None:
+                raise EmbedError("its track is not known")
+            await asyncio.to_thread(
+                remove_track,
+                video,
+                move.track,
+                margin=int(self._settings.value("free_space_margin_gb")) * 1000**3,
+                guard=self._history.removing(operation),
+            )
+        except EmbedError as exc:
+            logger.warning("Subtitle left in %s: %s", video, exc)
+            self._history.set_removal(operation, FAILED)
 
     @staticmethod
     def _midnight() -> datetime:

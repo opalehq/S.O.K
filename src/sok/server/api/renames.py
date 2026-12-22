@@ -24,6 +24,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
 
+from sok.core.history import UndoReport
 from sok.server.api.auth import require_login
 from sok.server.history import (
     History,
@@ -96,15 +97,26 @@ def list_history(request: Request) -> dict:
 @router.post("/history/{operation_id}/undo")
 async def undo(operation_id: str, undo: UndoRequest, request: Request) -> dict:
     """Put back the files of an operation, or one of them with its
-    subtitles; answers what was put back and the operation."""
+    subtitles; answers what was put back and the operation. A subtitle added
+    by hand into its video leaves it later: its "removal" is waiting."""
     try:
         request.app.state.jobs.check(RENAME)
     except Busy as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, exc.code)
+    subtitles = request.app.state.subtitles
+
+    def run() -> UndoReport:
+        if subtitles.remove(operation_id):
+            return UndoReport()
+        report = history(request).undo_checked(operation_id, undo.index)
+        # Put into its video just before: its track is to leave it.
+        if report.skipped and subtitles.remove(operation_id):
+            return UndoReport()
+        return report
+
     try:
-        report = await asyncio.to_thread(
-            history(request).undo_checked, operation_id, undo.index
-        )
+        report = await asyncio.to_thread(run)
+        subtitles.start()
     except UnknownOperation:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "unknown_operation")
     operation = history(request).get(operation_id)

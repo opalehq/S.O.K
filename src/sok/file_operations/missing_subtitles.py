@@ -23,7 +23,7 @@ import re
 import struct
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Set
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from sok.file_operations.subtitle_language import (
     flags_from_name,
@@ -41,6 +41,8 @@ HASH_BLOCK = 64 * 1024
 BY_HASH = "hash"
 BY_NAME = "name"
 BY_GROUP = "group"
+# Picked by the user, whatever it was made for.
+BY_USER = "user"
 _FITS = (BY_HASH, BY_NAME, BY_GROUP)
 
 # The ranks of SOURCES that have the same picture: a remux and its Blu-ray,
@@ -162,15 +164,14 @@ def same_release(one: str, other: str) -> Optional[str]:
     return BY_GROUP if _cuts(first) == _cuts(second) else None
 
 
-def _fits(
+def _compared(
     subtitle: Dict[str, Any],
-    names: Sequence[str],
     tmdb_id: Optional[str],
     season: Optional[int],
     episode: Optional[int],
-) -> Optional[str]:
-    """Why a subtitle fits the video, None when it does not surely."""
-    about = [
+) -> List[Tuple[Any, Any]]:
+    """What the video is, each with what the subtitle says of it."""
+    return [
         (ours, subtitle.get(key))
         for key, ours in (
             ("tmdb_id", tmdb_id),
@@ -179,8 +180,26 @@ def _fits(
         )
         if ours is not None
     ]
-    # Another movie or episode, whatever its hash or release says.
-    if any(theirs is not None and str(ours) != str(theirs) for ours, theirs in about):
+
+
+def _of_another(about: List[Tuple[Any, Any]]) -> bool:
+    """Whether a subtitle is of another movie or episode."""
+    return any(
+        theirs is not None and str(ours) != str(theirs) for ours, theirs in about
+    )
+
+
+def _fits(
+    subtitle: Dict[str, Any],
+    names: Sequence[str],
+    tmdb_id: Optional[str],
+    season: Optional[int],
+    episode: Optional[int],
+) -> Optional[str]:
+    """Why a subtitle fits the video, None when it does not surely."""
+    about = _compared(subtitle, tmdb_id, season, episode)
+    # Whatever its hash or release says.
+    if _of_another(about):
         return None
     if subtitle.get("hash_match"):
         return BY_HASH
@@ -190,6 +209,45 @@ def _fits(
     if not about or any(theirs is None for _, theirs in about):
         found.discard(BY_GROUP)
     return next((fit for fit in _FITS if fit in found), None)
+
+
+def _order(subtitle: Dict[str, Any], fits: str) -> Tuple[Any, ...]:
+    """The best subtitle of a version first."""
+    return (
+        _FITS.index(fits),
+        subtitle["hearing_impaired"],
+        not subtitle["trusted"],
+        -subtitle["downloads"],
+    )
+
+
+def ranked(
+    subtitles: Iterable[Dict[str, Any]],
+    language: str,
+    names: Sequence[str],
+    tmdb_id: Optional[str] = None,
+    season: Optional[int] = None,
+    episode: Optional[int] = None,
+) -> List[Tuple[Dict[str, Any], bool]]:
+    """The subtitles of a language the user can pick, each with whether it
+    was made for this very version: those first, then the most downloaded.
+
+    Without an id, only those known by the hash of the file are kept: the
+    others may be of anything. The arguments are those of choose().
+    """
+    sure: List[Tuple[Any, Dict[str, Any]]] = []
+    others: List[Dict[str, Any]] = []
+    for subtitle in subtitles:
+        if subtitle["language"] != language:
+            continue
+        fits = _fits(subtitle, names, tmdb_id, season, episode)
+        if fits is not None:
+            sure.append((_order(subtitle, fits), subtitle))
+        elif tmdb_id and not _of_another(_compared(subtitle, tmdb_id, season, episode)):
+            others.append(subtitle)
+    sure.sort(key=lambda one: one[0])
+    others.sort(key=lambda one: -one["downloads"])
+    return [(one, True) for _, one in sure] + [(one, False) for one in others]
 
 
 def choose(
@@ -221,12 +279,7 @@ def choose(
         fits = _fits(subtitle, names, tmdb_id, season, episode)
         if fits is None:
             continue
-        order = (
-            _FITS.index(fits),
-            subtitle["hearing_impaired"],
-            not subtitle["trusted"],
-            -subtitle["downloads"],
-        )
+        order = _order(subtitle, fits)
         if language not in best or order < best[language][0]:
             best[language] = (order, fits, subtitle)
     return {

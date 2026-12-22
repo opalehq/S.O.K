@@ -173,6 +173,8 @@ JSON under `/api`. FastAPI's own `/docs` page is turned off.
 | `GET /api/library`                     | Yes   | The library check: running, last report, next weekly check (see [Library check](#library-check))                                 |
 | `GET /api/library/items`               | Yes   | `?media_type=` `movies`, `tv`, `music` or `books`: every item the library holds, without its files (see [Library check](#library-check))                               |
 | `GET /api/library/items/{id}`          | Yes   | One item with its files (`held`) and, for a movie, its `languages`; `404` `unknown_item`                                         |
+| `GET /api/library/items/{id}/subtitles` | Yes  | `?path=&language=`: the subtitles a movie or an episode can get (see [Added by hand](#added-by-hand))                            |
+| `POST /api/library/items/{id}/subtitles` | Yes | `{path, language, file_id, hearing_impaired?}`: downloads one; answers `{operation, place}`                                      |
 | `POST /api/library/check`              | Yes   | Starts a check (`202`); `409` with `already_running`, `scan_running`, `rename_running` or `no_destination`                       |
 | `POST /api/library/stop`               | Yes   | Stops the running check; the report before it stays (`409` `not_running`)                                                        |
 | `POST /api/library/fix`                | Yes   | `{ids, keep?}`: fixes findings as one operation of the history; answers `{fixed, left, operation}`                               |
@@ -1559,8 +1561,36 @@ sorted again, the same files (`Move.digest`, `History.put_in_before()`) are not
 added twice, but one corrected since goes in as a new track. The
 copies are deleted once the operation is undone or leaves the history.
 
-`tests/server/test_server_subtitles.py` answers in the place of OpenSubtitles
-and of mkvmerge.
+### Added by hand
+
+`SubtitleAdder` (`server/added_subtitles.py`) adds a subtitle to a video of the
+library, whatever the switch of the settings says; a key is needed.
+
+- **Search.** The library keeps no TMDB id: `Library.tmdb_id()` looks it up with
+  the id written in the name, the choice of the user, or the title and year when
+  only one has them (`tmdb_id_of()`, cached). The release names are those the
+  history remembers (`release_names()`), and the hash is read again. The answer
+  has `subtitles` (`ranked()`: those of this very version first, `sure`, then
+  the most downloaded), `identified`, `languages` (those of the file) and
+  `place`. When it is not identified, only those the hash knows are given.
+- **Add.** The download shares the session and the quota of the queue. The file
+  goes next to the video, under a numbered name when one is there
+  (`Dune (2021).2.fr.srt`), as an operation of its own: kind `subtitle`, one
+  move that `follows` the video. With `place` `mkv` the queue then puts it in,
+  and `Move.track` keeps the UID of its track.
+- **Undo.** Next to the video, the file is deleted, unless another one took its
+  place (`Move.digest`): it stays then (`occupied`). In the MKV, the answer comes
+  at once with `removal` `waiting`, and the queue writes the video again without
+  that track (`remove_track()`); `removal` then says `missing` or `failed` when
+  it could not. Undoing the sort of the video takes the subtitle along: it
+  follows a moved video, and is deleted with a link or a copy.
+
+The errors are those of the queue, and `unavailable`, `unknown_file`,
+`unknown_language`, `no_episode` (a file with two), `not_subtitle` and
+`not_written`.
+
+`tests/server/test_server_subtitles.py` and `test_added_subtitles.py` answer in
+the place of OpenSubtitles, of TMDB and of mkvmerge.
 
 ## Notifications
 
@@ -1706,7 +1736,8 @@ S.O.K trash was emptied of it: it can no longer be put back). An operation of
 the library check (kind `library`, no `media_type`) also gives
 `removed_folders` (the empty folders it removed) and `folders_back` (undoing
 made them again). An operation of kind `discard` (a left row sent to the trash
-of its source) has no `media_type` either. The scene says "moved,
+of its source) has no `media_type` either, nor one of kind `subtitle` (see
+[Added by hand](#added-by-hand)), whose file has `removal`. The scene says "moved,
 converted to MKV", the track languages written and the videos whose
 languages were not, and the videos whose information was written or not.
 

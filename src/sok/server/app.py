@@ -29,6 +29,7 @@ from sok.__version__ import __version__
 from sok.config.config_manager import data_dir, get_config_manager, log_dir
 from sok.core.history import LINK
 from sok.file_operations.comic_pdfs import use_folder as use_comic_pdfs_folder
+from sok.server.added_subtitles import SubtitleAdder
 from sok.server.api import (
     auth,
     events,
@@ -144,6 +145,9 @@ def create_app(folder: Optional[Path] = None) -> FastAPI:
             db, app.state.settings, app.state.events, app.state.history
         )
         app.state.renamer.subtitles = app.state.subtitles
+        app.state.subtitle_adder = SubtitleAdder(
+            app.state.library, app.state.subtitles, app.state.history
+        )
         # The seedbox, fetched into its arrival folder beside the jobs.
         app.state.seedbox = SeedboxRunner(db, app.state.settings, app.state.events)
         app.state.seedbox.on_pass = app.state.notifier.seedbox_pass

@@ -461,10 +461,11 @@ def mkv(client, monkeypatch, tmp_path):
         def already_in(self, video, s):
             return f"\n{s.language} {s.path.suffix}" in video.read_text()
 
-        def embed(self, video, found, margin, guard):
+        def embed(self, video, found, margin, guard, uids):
             self.writes += 1
             if self.during:
                 self.during()
+            uids.extend(700 + self.writes for _ in found)
             with guard:
                 tracks = [f"\n{s.language} {s.path.suffix}" for s in found]
                 video.write_text(video.read_text() + "".join(tracks))

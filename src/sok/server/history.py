@@ -27,7 +27,6 @@ the history. It is written in the same transaction as the history: a
 rename adds its files, an undo removes them.
 """
 
-import hashlib
 import json
 import logging
 import os
@@ -36,15 +35,21 @@ import sqlite3
 import uuid
 from contextlib import contextmanager
 from dataclasses import asdict
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Set
 
 from sok.core.history import (
+    COPY,
     MAX_OPERATIONS,
+    MISSING,
+    SUBTITLE_KIND,
     HistoryStore,
+    Move,
     Operation,
     UndoReport,
     back_path,
+    file_digest,
 )
 from sok.file_operations.embed_subtitles import EmbedError
 from sok.file_operations.subtitles import SUBTITLE_EXTENSIONS
@@ -70,6 +75,10 @@ MEDIA_TYPE_OF_KIND = {
 # The kind of an operation that sent new copies the user did not keep to
 # the S.O.K trash of their source (Renamer.discard): no tab, no rename.
 DISCARD_KIND = "discard"
+
+
+# Move.removal of a track to take out of its video.
+WAITING = "waiting"
 
 
 class UnknownOperation(LookupError):
@@ -144,15 +153,23 @@ class History(HistoryStore):
                 for subtitle in operation.moves
                 if subtitle.follows == old.target and subtitle.digest
             }
-        return {file for file in beside if known and _digest(file) in known}
+        return {file for file in beside if known and file_digest(file) in known}
 
     @contextmanager
     def embedding(
-        self, operation_id: str, video: str, files: Sequence[str]
+        self,
+        operation_id: str,
+        video: str,
+        files: Sequence[str],
+        uids: Sequence[int] = (),
     ) -> Iterator[None]:
         """Around the moment a video gets these subtitle files inside
         (embed_subtitles): no undo comes in between. Then the files next to
         the video are deleted; a copy of those that came with it is kept.
+
+        Args:
+            uids: The UIDs of the new tracks, there at the end: one added by
+                hand is taken out by its own.
 
         Raises:
             EmbedError: The video or one of the files was undone meanwhile,
@@ -165,14 +182,19 @@ class History(HistoryStore):
                 for m in (operation.moves if operation else [])
                 if m.follows == video and m.target in files and not m.undone
             ]
-            if operation is None or move is None or len(subtitles) != len(files):
+            added = operation is not None and operation.kind == SUBTITLE_KIND
+            if (
+                operation is None
+                or (move is None and not added)
+                or len(subtitles) != len(files)
+            ):
                 raise EmbedError(f"{video} was undone meanwhile")
             folder = self._kept / operation.id
             copies: Dict[str, str] = {}
             digests: Dict[str, Optional[str]] = {}
             try:
                 for subtitle in subtitles:
-                    digests[subtitle.target] = _digest(subtitle.target)
+                    digests[subtitle.target] = file_digest(subtitle.target)
                     if subtitle.downloaded:
                         continue
                     copy = folder / (uuid.uuid4().hex + Path(subtitle.target).suffix)
@@ -189,8 +211,11 @@ class History(HistoryStore):
                 for path in copies.values():
                     Path(path).unlink(missing_ok=True)
                 raise
-            move.embedded = True
+            # The video is no longer the file its rename copied.
+            for video_move in [move] if move else self._videos(video):
+                video_move.embedded = True
             for subtitle in subtitles:
+                subtitle.track = uids[0] if added and len(uids) == 1 else None
                 subtitle.embedded = True
                 subtitle.kept = copies.get(subtitle.target)
                 subtitle.digest = digests[subtitle.target]
@@ -200,6 +225,74 @@ class History(HistoryStore):
                     os.remove(subtitle.target)
                 except OSError as exc:
                     logger.warning("Subtitle left at %s: %s", subtitle.target, exc)
+
+    def _videos(self, path: str) -> List[Move]:
+        """The moves that put this video where it is, the latest first: a fix
+        of the library may have moved it after its sort."""
+        found: List[Move] = []
+        for operation in self._operations:
+            for move in operation.moves:
+                if move.target == path and not move.follows and not move.undone:
+                    found.append(move)
+                    path = move.source
+                    break
+        return found
+
+    # ----------------------------------------------------- Added by hand
+
+    def subtitle_added(self, video: str, path: str) -> str:
+        """Add a subtitle downloaded by hand, next to its video, as an
+        operation of its own; returns its id."""
+        operation = Operation(
+            id=uuid.uuid4().hex,
+            date=datetime.now().isoformat(timespec="seconds"),
+            kind=SUBTITLE_KIND,
+            moves=[
+                Move(
+                    path,
+                    path,
+                    follows=video,
+                    mode=COPY,
+                    downloaded=True,
+                    digest=file_digest(path),
+                )
+            ],
+        )
+        self.add(operation)
+        return operation.id
+
+    def added(self, operation_id: str) -> Optional[Move]:
+        """A subtitle added by hand and still there, else None."""
+        with self._lock:
+            operation = self.get(operation_id)
+            if operation is None or operation.kind != SUBTITLE_KIND:
+                return None
+            return next((move for move in operation.moves if not move.undone), None)
+
+    def set_removal(self, operation_id: str, state: str) -> None:
+        """Note that the track of a subtitle added by hand waits to be taken
+        out, or why it could not be."""
+        with self._lock:
+            move = self.added(operation_id)
+            if move is not None:
+                move.removal = state
+                self._save()
+
+    @contextmanager
+    def removing(self, operation_id: str) -> Iterator[None]:
+        """Around the moment a video loses the track of a subtitle added by
+        hand: it is undone then.
+
+        Raises:
+            EmbedError: It was undone meanwhile.
+        """
+        with self._lock:
+            move = self.added(operation_id)
+            if move is None:
+                raise EmbedError("undone meanwhile")
+            yield
+            move.undone, move.removal = True, None
+            self._save()
 
     def _write(self, conn: sqlite3.Connection) -> None:
         """Save the operations; the files undone are no longer processed."""
@@ -281,15 +374,12 @@ class History(HistoryStore):
             raise UnknownOperation(operation_id)
         if index is not None and not 0 <= index < len(operation.moves):
             raise UnknownOperation(index)
-        return self.undo(operation_id, index)
-
-
-def _digest(path: str) -> Optional[str]:
-    """The SHA-256 of a subtitle file, None when it cannot be read."""
-    try:
-        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
-    except OSError:
-        return None
+        with self._lock:
+            move = self.added(operation_id)
+            if move is not None and move.embedded:
+                # Its track is taken out by SubtitleFetcher.remove().
+                return UndoReport(skipped=[(move, MISSING)])
+            return self.undo(operation_id, index)
 
 
 def _processed(operation: Operation) -> Iterable[tuple]:
@@ -370,6 +460,9 @@ def describe(
                 # Whether this subtitle is inside its video; on a video,
                 # whether it got some.
                 "embedded": move.embedded,
+                # Of a subtitle added by hand, whose track is to leave the
+                # video: "waiting", or why it could not (missing, failed).
+                "removal": move.removal,
                 # The new path of the video a subtitle goes with.
                 "follows": move.follows,
             }
