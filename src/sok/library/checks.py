@@ -328,6 +328,26 @@ def _series_key(file: LibraryFile, title: str) -> Tuple[str, str]:
     return normalize_title(_split_name(name)[0]), name
 
 
+def _series_keys(named: List[Tuple[LibraryFile, str]]) -> List[Tuple[str, str]]:
+    """The _series_key() of each file, given with the title of its name.
+
+    "Dark" and "Dark (2017)" are one series; when the names give a title two
+    years, "Doctor Who (1963)" and "Doctor Who (2005)", each year is one.
+    """
+    keys = [_series_key(file, title) for file, title in named]
+    years: Dict[str, Set[int]] = defaultdict(set)
+    for key, name in keys:
+        year = _split_name(name)[1]
+        if key and year:
+            years[key].add(year)
+    return [
+        (f"{key} {_split_name(name)[1] or ''}".strip(), name)
+        if len(years.get(key, ())) > 1
+        else (key, name)
+        for key, name in keys
+    ]
+
+
 def _episode_numbers(stem: str, season, episode) -> Tuple[Optional[int], Set[int]]:
     """The season and episodes of a file: two for "S01E01E02"."""
     match = EPISODES.search(stem)
@@ -367,20 +387,21 @@ def _season_target(file: LibraryFile, season: int) -> Optional[Path]:
 
 def _series_titles(
     parsed: List[Tuple[LibraryFile, Dict[str, Any]]],
+    keys: List[Tuple[str, str]],
 ) -> Dict[str, str]:
     """The title to give the episodes of each series folder: the one most of
     its episodes already use ("Beautés désespérées" in a "Desperate
     Housewives" folder), so a rename never gives a series two titles. The
-    folder name wins a tie and serves when no episode tells a title.
+    folder name wins a tie and serves when no episode tells a title. `keys`
+    are the _series_keys() of the files.
     """
     votes: Dict[str, Counter] = defaultdict(Counter)
     spelled: Dict[Tuple[str, str], str] = {}
     folders: Dict[str, str] = {}
-    for file, info in parsed:
+    for (file, info), (series_key, series_name) in zip(parsed, keys):
         title = info.get("title") or ""
         if len(file.relative.parts) < 2 or info.get("episode") is None:
             continue
-        series_key, series_name = _series_key(file, title)
         folder_title = _split_name(series_name)[0]
         folders[series_key] = folder_title
         key = normalize_title(title)
@@ -409,10 +430,10 @@ def _check_tv(
     series: Dict[str, SeriesItem] = {}
     findings = []
     parsed = [(file, ops.extract_info_from_filename(file.path.name)) for file in files]
-    series_titles = _series_titles(parsed)
-    for file, info in parsed:
+    keys = _series_keys([(file, info.get("title") or "") for file, info in parsed])
+    series_titles = _series_titles(parsed, keys)
+    for (file, info), (series_key, series_name) in zip(parsed, keys):
         season, episode = info.get("season"), info.get("episode")
-        series_key, series_name = _series_key(file, info.get("title") or "")
         if series_key:
             item = series.get(series_key)
             if item is None:
@@ -818,6 +839,7 @@ def check_library(
     settings: Dict[str, str],
     progress: Optional[Callable[[Path], None]] = None,
     flac: Optional[Callable[[List[Path]], Mapping[Path, Any]]] = None,
+    held: Optional[Callable[[Mapping[str, List[LibraryFile]]], None]] = None,
 ) -> LibraryReport:
     """Check the destination folders.
 
@@ -830,6 +852,8 @@ def check_library(
         flac: The fake FLAC check (flac_check.check_files with its cache),
             given the music files once they are all read; it returns the
             trueflac verdict of each lossless track. None: not checked.
+        held: Given the media files read, by media type (the extras left
+            out), to list what the library holds (contents.py).
 
     Returns:
         The report. A destination folder that is gone is listed as not
@@ -858,6 +882,8 @@ def check_library(
                 files[file.media_type].append(file)
         report.findings.extend(_check_folders(inventory))
 
+    if held:
+        held(files)
     counts = report.counts
     counts.movies = len(files[MOVIES])
     counts.episodes = len(files[TV])

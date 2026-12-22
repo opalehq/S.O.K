@@ -109,6 +109,24 @@ def test_two_editions_of_a_movie_are_no_duplicate(tmp_path):
     assert Path(wrong.target).name == "Heat (1995) - Director's Cut.mkv"
 
 
+def test_two_series_of_one_title_are_no_duplicate(tmp_path):
+    for year in (1963, 2005):
+        folder = f"Doctor Who ({year})/Season 1"
+        write(tmp_path, f"{folder}/Doctor Who S01E01 {year}.mkv", str(year))
+    # Without another year, the folder with a year is the same series.
+    write(tmp_path, "Dark/Season 1/Dark S01E01.mkv", "a")
+    write(tmp_path, "Dark (2017)/Season 1/Dark S01E01.mkv", "bb")
+
+    report = check_library({TV: [tmp_path]}, {})
+
+    [duplicate] = findings(report, DUPLICATE)
+    assert names(duplicate) == ["Dark S01E01.mkv", "Dark S01E01.mkv"]
+    assert report.counts.series == 3
+    who = [s for s in report.series if s.title == "Doctor Who"]
+    assert sorted(s.year for s in who) == [1963, 2005]
+    assert all(s.episodes == {1: {1}} for s in who)
+
+
 def test_a_title_word_before_the_year_is_no_edition(tmp_path):
     write(tmp_path, "The Final Cut (2004).mkv")
     write(tmp_path, "Extended Stay (2021).mkv")

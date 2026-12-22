@@ -809,7 +809,7 @@ async function texts(wanted: string | null): Promise<object> {
 async function answer(method: string, path: string, query: URLSearchParams, body: Body) {
   const route = `${method} ${path}`;
   if (path.startsWith("/api/library")) {
-    const answered = libraryAnswer(method, path, body as Record<string, unknown>);
+    const answered = libraryAnswer(method, path, body as Record<string, unknown>, query);
     if (answered !== undefined) return answered;
   }
   switch (route) {

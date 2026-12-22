@@ -18,6 +18,7 @@ puts what it renames, and lists what to look at. It is the core of the
 | `sok/library/actions.py`        | `fix_findings()`, `purge_trash()`, `remember_choice()`: what the user validates      |
 | `sok/library/better_version.py` | `find_existing()`, `judge()`, `retire()`: a new copy against the one the library has |
 | `sok/library/checks.py`         | `check_library()`: the inventory of each folder, then the checks                     |
+| `sok/library/contents.py`       | `list_contents()`: every movie, series, album and book held, with its quality        |
 | `sok/library/flac_check.py`     | `check_files()`, `FlacChecks`: the fake FLAC check with trueflac, and its cache      |
 | `sok/library/inventory.py`      | `take_inventory()`: the files and folders of one destination folder                  |
 | `sok/library/names.py`          | `follows_format()`: whether a name follows the name format of the settings           |
@@ -52,6 +53,7 @@ report = check_library(
     settings,  # the name formats: movie_format, video_format…
     progress=on_folder,  # called with each folder; may raise to stop
     flac=checker(data_folder, on_track),  # optional: the fake FLAC check
+    held=on_files,  # optional: given the files by media type, to list them
 )
 await check_online(report, progress=on_item)  # (media type, done, total)
 ```
@@ -66,6 +68,28 @@ The media types are the folder roles of S.O.K Server: `movies`, `tv`,
 is set): a video there is an episode when its name has an episode number
 (`S01E02`, `1x02`) or when it lies in a season folder. A destination folder
 inside another one is checked on its own, once.
+
+## What the library holds
+
+`list_contents()` turns the files of the inventory (`held` above) into one
+`Content` per movie, series, album and book; the volumes of a series of
+books make one. It also reads names only. Each content has its files
+(`HeldFile`: size, season, numbers, title) and a stable id, so its poster and
+the findings about it (`Shelves.items_of()` of the server) follow it from
+one check to the next. A file S.O.K renamed takes what its name does not
+tell any more from the name it had before (`names_before()`).
+
+The quality comes from the names first (`quality_from_name()`). What they do
+not tell is only in the file: `needs_reading()` says which ones, and
+`read_details()` **opens the file**, a video with MKVToolNix (`identify()`) and
+a track with its tags. This is a step of its own, after the check; without
+MKVToolNix a video keeps what its name says and is asked again at the next
+check.
+
+`add_posters()` (`online.py`) looks up the posters of contents, through the same
+cache as the online part.
+
+Only S.O.K Server lists the contents; the desktop app shows the findings.
 
 ## The inventory
 
@@ -114,7 +138,7 @@ the same in the next check while the same files are concerned.
 | Media type | Same item when                                                                                                                    | Kept apart                                                                |
 | ---------- | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
 | Movies     | Same title, year and edition                                                                                                      | Parts: `CD1`, `Part 2`; editions: `Director's Cut`, `Theatrical`, `IMAX`… |
-| TV shows   | Same series (the folder under the destination, without its year) and same season and episode                                      |                                                                           |
+| TV shows   | Same series (the folder under the destination, without its year) and same season and episode                                      | Two series of one title: `Doctor Who (1963)` and `Doctor Who (2005)`      |
 | Music      | Same album folder (above a `CD1` folder), disc, number and title: `01 - Song.mp3` and `.flac`                                     | The same song on another album                                            |
 | Books      | Same author, title and volume; all in different formats gives `formats` instead                                                   |                                                                           |
 | Games      | Same platform folder, title, region, revision, languages and tags; the `.cue` and `.bin` of one game, and its discs, are one item | Another region or revision                                                |

@@ -29,6 +29,7 @@ from sok.library.online import (
     check_item,
     search_candidates,
 )
+from sok.library.contents import Content
 from sok.library.report import (
     BOOKS,
     MISSING_EPISODES,
@@ -144,7 +145,7 @@ def severance_fake():
     )
 
 
-def run(report, fake, cache=None, choices=None):
+def run(report, fake, cache=None, choices=None, contents=()):
     return asyncio.run(
         check_online(
             report,
@@ -152,6 +153,7 @@ def run(report, fake, cache=None, choices=None):
             cache or LookupCache(None),
             choices or LibraryChoices(None),
             today=TODAY,
+            contents=contents,
         )
     )
 
@@ -315,6 +317,19 @@ def test_another_numbering_is_not_compared(tmp_path):
     (finding,) = report.findings
     assert finding.kind == NOT_COMPARED
     assert finding.details["not_compared"] == [1]
+
+
+@pytest.mark.parametrize(
+    ("names", "known"),
+    [(("One Piece S01E150",), False), (("One Piece S02E01",), True)],
+)
+def test_a_series_is_known_once_every_season_is_compared(tmp_path, names, known):
+    report, fake = one_piece(tmp_path, *names)
+    folder = report.series[0].folder
+    series = Content("id", "tv", "One Piece", folder=folder)
+    other = Content("other", "tv", "Not looked up", folder="/none")
+    run(report, fake, contents=[series, other])
+    assert (series.known, other.known) == (known, None)
 
 
 def test_tvdb_numbers_the_season_as_the_library(tmp_path):

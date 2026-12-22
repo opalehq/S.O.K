@@ -16,6 +16,11 @@ slot of the background work (jobs.py): never during an analysis or a
 rename. The last report is kept in the options table, so it stays after a
 restart; a check stopped, or that failed, keeps the one before.
 
+The check also lists everything the library holds (sok.library.contents),
+for the Library page: server/shelves.py keeps it. Its last step reads, in
+the files, the quality their names do not tell: the report is already kept
+then, and stopping there loses nothing.
+
 Each check first empties the days of the S.O.K trash older than the delay
 of the settings (library_trash_days); so does the server each night.
 When library_weekly is on, the server also checks the library on its own,
@@ -30,12 +35,16 @@ folder (sok.library.choices); an identified one is looked up at once.
 import asyncio
 import json
 import logging
+import os
 import time
 from datetime import datetime, timedelta, timezone
 from datetime import time as day_time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from sok.file_operations.subtitle_language import language_from_name
+from sok.file_operations.subtitles import SUBTITLE_EXTENSIONS
+from sok.file_operations.track_languages import AUDIO, SUBTITLES, read_tracks
 from sok.library import check_library, check_online
 from sok.library.actions import (
     fix_findings,
@@ -44,23 +53,27 @@ from sok.library.actions import (
     remember_choice,
 )
 from sok.library.choices import CHOICES_FILE, LibraryChoices
-from sok.library.counts import count_library, counts_of, history_mark
+from sok.library.contents import Content, HeldFile, list_contents, names_before
+from sok.library.counts import counts_of, history_mark
 from sok.library.flac_check import checker
 from sok.library.online import (
+    ONLINE_DONE,
     CACHE_FILE,
     LookupCache,
     ServiceLookup,
+    add_posters,
     candidate_of,
     check_item,
     search_candidates,
 )
-from sok.library.report import UNIDENTIFIED, LibraryReport
+from sok.library.report import MOVIES, TV, UNIDENTIFIED, LibraryReport
 from sok.server.db import Database
 from sok.server.events import EventBus
 from sok.server.history import History
 from sok.server.jobs import LIBRARY, Busy, Jobs
 from sok.server.search import api_language
 from sok.server.settings import COMICS, MEDIA_TYPES, Settings
+from sok.server.shelves import Shelves
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +82,8 @@ REPORT_OPTION = "library_report"
 PURGED_OPTION = "library_purged_on"
 # The last count of the library, for the home page (sok.library.counts).
 COUNTS_OPTION = "library_counts"
+# When a check first listed what the library holds (server/shelves.py).
+CONTENTS_OPTION = "library_contents"
 
 # The automatic check and the purge run from this hour (local time).
 NIGHT_HOUR = 4
@@ -83,16 +98,51 @@ PURGE = "purge"
 READ = "read"
 FLAC = "flac"
 ONLINE = "online"
+QUALITY = "quality"
 
 
 class LibraryError(Exception):
     """What cannot be done: already_running, scan_running, rename_running,
     no_destination, not_running, unknown_finding, not_unidentified,
-    unknown_candidate, empty_search."""
+    unknown_candidate, empty_search, unknown_item."""
 
     def __init__(self, code: str) -> None:
         self.code = code
         super().__init__(code)
+
+
+def languages_of(
+    held: List[Dict[str, Any]], quality: Dict[str, Any]
+) -> Optional[Dict[str, List[str]]]:
+    """The audio and subtitle languages of a movie: its tracks, read by
+    mkvmerge, and the subtitles beside it. None when it cannot be read."""
+    best = next((f for f in held if f["quality"] == quality), held[0] if held else None)
+    if best is None:
+        return None
+    path = Path(best["path"])
+    tracks = read_tracks(str(path))
+    if tracks is None:
+        return None
+    audio = [t.language for t in tracks if t.kind == AUDIO and t.language]
+    subtitles = [t.language for t in tracks if t.kind == SUBTITLES and t.language]
+    try:
+        beside = sorted(
+            entry.name
+            for entry in os.scandir(path.parent)
+            if entry.name.startswith(f"{path.stem}.")
+            and os.path.splitext(entry.name)[1].lower() in SUBTITLE_EXTENSIONS
+        )
+    except OSError:
+        beside = []
+    subtitles += [
+        code
+        for name in beside
+        if (code := language_from_name(name[len(path.stem) + 1 :]))
+    ]
+    return {
+        "audio": list(dict.fromkeys(audio)),
+        "subtitles": list(dict.fromkeys(subtitles)),
+    }
 
 
 class _Stopped(Exception):
@@ -101,6 +151,15 @@ class _Stopped(Exception):
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _unread(report: LibraryReport) -> List[str]:
+    """The folders a check could not read: what they hold is not gone."""
+    return [
+        path
+        for root in report.roots
+        for path in ([root.path] if not root.available else root.unreadable)
+    ]
 
 
 class Library:
@@ -132,9 +191,14 @@ class Library:
         self._folder = Path(folder or db.path.parent)
         self._services = services or self._default_services
         self._now = now
+        self._shelves = Shelves(db)
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._stop = False
         self._running: Optional[Dict[str, Any]] = None
+        self._reader: Optional[asyncio.Task] = None
+        # Goes up with each check and each fix: what a count read before is
+        # then out of date.
+        self._changes = 0
         self._error: Optional[str] = None
         self._published = 0.0
         # Called when a check ends with its report (server/notify.py).
@@ -217,6 +281,27 @@ class Library:
             "counts": self._option(COUNTS_OPTION),
         }
 
+    def items(self, media_type: str) -> List[Dict[str, Any]]:
+        """What the library holds of a media type (server/shelves.py)."""
+        return self._shelves.items(media_type)
+
+    def item(self, item_id: str) -> Dict[str, Any]:
+        """One of them with its files; for a movie, the languages of its
+        best copy too, read now. Blocks: run it in a thread.
+
+        Raises:
+            LibraryError: unknown_item.
+        """
+        item = self._shelves.item(item_id)
+        if item is None:
+            raise LibraryError("unknown_item")
+        item["languages"] = (
+            languages_of(item["held"], item["quality"])
+            if item["media_type"] == MOVIES
+            else None
+        )
+        return item
+
     def summary(self) -> Dict[str, Any]:
         """status(), and the last report with its findings: each says whether
         "Fix" takes it as it is (ready) and whether it is left as it is."""
@@ -224,14 +309,23 @@ class Library:
         stored = self._stored()
         if stored is None:
             result["report"] = None
+            result["contents"] = None
             return result
         report = LibraryReport.from_dict(stored["report"])
         choices = self._choices()
         data = report.to_dict()
-        for finding, out in zip(report.findings, data["findings"]):
+        items = self._shelves.items_of(report.findings)
+        for finding, out, item in zip(report.findings, data["findings"], items):
             out["ready"] = is_ready(finding)
             out["left"] = choices.is_left(finding.id)
+            out["item"] = item
         result["report"] = data
+        # None before the first check that lists the library.
+        result["contents"] = (
+            self._shelves.totals()
+            if self._option(CONTENTS_OPTION) and self._all_roots()
+            else None
+        )
         return result
 
     def next_check(self, stored: Optional[Dict[str, Any]] = None) -> Optional[str]:
@@ -288,6 +382,8 @@ class Library:
             self._jobs.check(LIBRARY)
         except Busy as exc:
             raise LibraryError(exc.code) from exc
+        if self._running is not None:  # it still reads the quality
+            raise LibraryError("already_running")
         roots = self.roots()
         if not any(roots.values()):
             raise LibraryError("no_destination")
@@ -317,9 +413,17 @@ class Library:
             raise LibraryError("not_running")
         self._stop = True
 
+    async def close(self) -> None:
+        """The server stops: no thread goes on reading the files."""
+        self._stop = True
+        if self._reader is not None:
+            await asyncio.wait({self._reader})
+
     async def _run(self, roots: Dict[str, List[str]], auto: bool) -> None:
         assert self._running is not None
         started = self._running["started"]
+        self._changes += 1
+        unread: List[Tuple[Content, HeldFile]] = []
         try:
             await asyncio.to_thread(self._purge)
             self._progress(phase=READ)
@@ -340,8 +444,14 @@ class Library:
                 if self._settings.value("find_suspect_flac")
                 else None
             )
+            contents: List[Content] = []
             report = await asyncio.to_thread(
-                check_library, roots, self._settings.values(), read, flac
+                check_library,
+                roots,
+                self._settings.values(),
+                read,
+                flac,
+                self._lister(contents),
             )
             self._progress(phase=ONLINE, folder=None)
             await check_online(
@@ -352,7 +462,13 @@ class Library:
                 progress=lambda media_type, done, total: self._progress(
                     media_type=media_type, done=done, total=total
                 ),
+                contents=contents,
             )
+            to_read = await asyncio.to_thread(self._shelves.fill_quality, contents)
+            await asyncio.to_thread(self._shelves.save, contents, _unread(report))
+            if report.complete_folders:
+                await asyncio.to_thread(self._shelves.forget_quality, contents)
+            self._set_option(CONTENTS_OPTION, _now())
             self._set_option(
                 REPORT_OPTION,
                 {
@@ -366,14 +482,79 @@ class Library:
             self._set_option(COUNTS_OPTION, counts_of(report, self._mark()))
             if self.on_checked is not None:
                 self.on_checked(report, started, auto)
+            unread = to_read
         except _Stopped:
             logger.info("Library check stopped")
         except Exception as exc:  # noqa: BLE001 - the check must end
             logger.exception("Library check failed", exc_info=exc)
             self._error = "failed"
         finally:
-            self._running = None
+            if unread and not self._stop:
+                # Long the first time, and out of the slot: one can sort, and
+                # fix the report, meanwhile.
+                self._running.update(
+                    phase=QUALITY,
+                    folder=None,
+                    media_type=None,
+                    done=0,
+                    total=len(unread),
+                )
+                self._reader = asyncio.create_task(self._read_quality(unread))
+            else:
+                self._running = None
             self._publish()
+
+    # ----------------------------------------------------------- Contents
+
+    def _lister(self, contents: List[Content]) -> Callable[..., None]:
+        """The callback of check_library() that lists what the library holds."""
+
+        def held(files: Any) -> None:
+            before = names_before(self._history.operations())
+            contents.extend(list_contents(files, before))
+
+        return held
+
+    async def _read_quality(self, unread: List[Tuple[Content, HeldFile]]) -> None:
+        """Read the quality the names do not tell, then keep it, even when
+        the user stops there."""
+        try:
+            await asyncio.to_thread(
+                self._shelves.read_quality,
+                unread,
+                lambda done, total: self._progress(done=done, total=total),
+            )
+        except _Stopped:
+            logger.info("Reading the quality of the library stopped")
+        except Exception as exc:  # noqa: BLE001 - the report is there
+            logger.exception("Reading the quality failed", exc_info=exc)
+        finally:
+            try:
+                await asyncio.to_thread(self._shelves.apply_quality)
+            finally:
+                self._running = None
+                self._publish()
+
+    async def _refresh(
+        self, contents: List[Content], gone: List[str], changes: int
+    ) -> None:
+        """Keep the contents of a count: the files sorted since the last
+        check get their poster and quality, nothing else is read again.
+
+        Args:
+            changes: self._changes before the count: when a check or a fix
+                came since, theirs are newer. A fix makes a count due again.
+        """
+        known = await asyncio.to_thread(self._shelves.paths)
+        unread = await asyncio.to_thread(self._shelves.fill_quality, contents)
+        new = [(c, f) for c, f in unread if f.path not in known]
+        if new:
+            await asyncio.to_thread(self._shelves.read_quality, new)
+        fresh = [c for c in contents if not any(f.path in known for f in c.files)]
+        if fresh:
+            await add_posters(fresh, self._services(), self._cache())
+        if self._changes == changes:
+            await asyncio.to_thread(self._shelves.save, contents, gone)
 
     # ------------------------------------------------------------- Counts
 
@@ -390,14 +571,23 @@ class Library:
 
     async def count(self) -> None:
         """Count the library (names and sizes only) and tell the pages."""
-        result = await asyncio.to_thread(count_library, self.roots(), self._mark())
-        if result is not None:
-            self._set_option(COUNTS_OPTION, result)
-            self._publish()
+        roots = self.roots()
+        if not any(roots.values()):
+            return
+        contents: List[Content] = []
+        listed = self._option(CONTENTS_OPTION) is not None
+        changes, mark = self._changes, self._mark()
+        report = await asyncio.to_thread(
+            check_library, roots, {}, held=self._lister(contents) if listed else None
+        )
+        self._set_option(COUNTS_OPTION, counts_of(report, mark))
+        if listed:
+            await self._refresh(contents, _unread(report), changes)
+        self._publish()
 
     async def count_if_due(self) -> None:
         """Count when due and no check reads the library meanwhile."""
-        if self._running is None and self.counts_due():
+        if not self._jobs.running(LIBRARY) and self.counts_due():
             await self.count()
 
     # ------------------------------------------------------------ Trash
@@ -442,6 +632,8 @@ class Library:
         now = self._now()
         if now.hour < NIGHT_HOUR or self._jobs.running() or not self._all_roots():
             return
+        if self._running is not None:  # it still reads the quality
+            return
         when = self.next_check()
         if when is not None and datetime.fromisoformat(when) <= now:
             # The check purges first.
@@ -478,11 +670,18 @@ class Library:
         roots = self._all_roots()
         today = self._now().date()
 
+        self._changes += 1
         result = await self._jobs.run(
             LIBRARY,
             asyncio.to_thread(fix_findings, wanted, roots, keep, self._history, today),
         )
         fixed = set(result.fixed)
+        operation = next(
+            (o for o in self._history.operations() if o.id == result.operation_id), None
+        )
+        if operation is not None:
+            self._shelves.moved((m.source, m.target) for m in operation.moves)
+            self._changes += 1
         report.findings = [f for f in report.findings if f.id not in fixed]
         self._save_report(report)
         self._publish()
@@ -493,9 +692,9 @@ class Library:
             "operation": result.operation_id,
         }
 
-    def leave(self, finding_id: str, left: bool = True) -> None:
-        """Leave a finding as it is (or show it again): the next checks keep
-        it out.
+    def leave(self, finding_ids: List[str], left: bool = True) -> None:
+        """Leave findings as they are (or show them again): the next checks
+        keep them out. All of them, or none.
 
         Raises:
             LibraryError: unknown_finding (to leave one; showing one again
@@ -503,12 +702,14 @@ class Library:
         """
         choices = self._choices()
         if left:
-            finding = self._report().finding(finding_id)
-            if finding is None:
+            titles = {f.id: f.title for f in self._report().findings}
+            if any(finding_id not in titles for finding_id in finding_ids):
                 raise LibraryError("unknown_finding")
-            choices.leave(finding_id, finding.title)
+            for finding_id in finding_ids:
+                choices.leave(finding_id, titles[finding_id])
         else:
-            choices.show_again(finding_id)
+            for finding_id in finding_ids:
+                choices.show_again(finding_id)
         choices.save()
 
     async def search(
@@ -568,11 +769,21 @@ class Library:
             picked = candidate_of(finding, candidate, searched)
         except IndexError:
             raise LibraryError("unknown_candidate") from None
+        item = self._shelves.items_of([finding])[0]
         choices = self._choices()
         remember_choice(finding, picked, choices)
         state = await check_item(
             report, finding_id, self._services(), self._cache(), choices
         )
+        if picked is not None and item is not None:
+            known = None
+            if finding.media_type == TV and state == ONLINE_DONE:
+                known = not any(
+                    f.details.get("not_compared")
+                    for f in report.findings
+                    if (f.title, f.folder) == (finding.title, finding.folder)
+                )
+            self._shelves.identified(item, picked.get("poster"), known)
         self._save_report(report)
         self._publish()
         return state
