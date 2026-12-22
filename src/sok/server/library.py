@@ -266,9 +266,13 @@ class Library:
     def status(self) -> Dict[str, Any]:
         """Whether a check runs and how far, the date of the last one and of
         the next automatic one; no findings (the events send this)."""
+        # A copy, taken before the report is read: the check goes on meanwhile,
+        # and must not say it is past the report while the one before is sent.
+        running = self._running
+        running = dict(running) if running is not None else None
         stored = self._stored()
         return {
-            "running": self._running,
+            "running": running,
             "error": self._error,
             "last": None
             if stored is None

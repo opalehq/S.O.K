@@ -647,6 +647,21 @@ def test_one_can_fix_while_the_quality_is_read(client, folders, monkeypatch):
     assert items(client, "tv")["The Office"]["quality"] == {"resolution": "720p"}
 
 
+def test_the_step_told_is_never_ahead_of_the_report(client, folders, monkeypatch):
+    """A check that ends while its status is read: the step of before goes
+    with the report of before."""
+    library = client.app.state.library
+    monkeypatch.setattr(library, "_running", {"phase": "online"})
+
+    def stored():
+        library._running.update(phase="quality")
+        return None
+
+    monkeypatch.setattr(library, "_stored", stored)
+
+    assert library.status()["running"] == {"phase": "online"}
+
+
 def test_a_renamed_file_is_not_read_again(client, folders, readings):
     check(client)
     season = folders["tv"] / "The Office" / "Season 1"
