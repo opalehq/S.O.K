@@ -1782,7 +1782,11 @@ class LibraryPage(QWidget):
                 if finding is not None:
                     lines.append(
                         f"<span style='color:{c['caution']}'>"
-                        + _html(f"{row_title(finding)}: {left_reason(reason)}.")
+                        + _html(
+                            tr("web_library_left_line", "{title}: {reason}.").format(
+                                title=row_title(finding), reason=left_reason(reason)
+                            )
+                        )
                         + "</span>"
                     )
             self._lead.setText("<br>".join(lines))

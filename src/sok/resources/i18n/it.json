@@ -1110,6 +1110,7 @@
     "web_library_series_episodes": "{series} · {episodes} episodi",
     "web_library_books_comics": "{n} · {comics} fumetti",
     "web_library_next": "Prossima verifica",
+    "web_library_left_line": "{title}: {reason}.",
     "web_library_left_changed": "cambiato dopo la verifica",
     "web_library_left_occupied": "un altro file ha questo nome",
     "web_library_left_not_empty": "la cartella non è più vuota",

@@ -1217,6 +1217,7 @@
     "web_library_series_episodes": "{series} · odcinki: {episodes}",
     "web_library_books_comics": "{n} · komiksy: {comics}",
     "web_library_next": "Następne sprawdzenie",
+    "web_library_left_line": "{title}: {reason}.",
     "web_library_left_changed": "zmienione od sprawdzenia",
     "web_library_left_occupied": "inny plik ma tę nazwę",
     "web_library_left_not_empty": "folder nie jest już pusty",
