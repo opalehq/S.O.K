@@ -171,6 +171,10 @@ def _side_files(path: Path) -> List[Path]:
         other = path.parent / name
         if other == path or not name.startswith(path.stem + "."):
             continue
+        # A new file S.O.K is still writing ("Heat (1995).mkv.sok-subs-1a2b"):
+        # it takes the place of the video or is deleted, where it is.
+        if ".sok-" in name[len(path.stem) :]:
+            continue
         if other.is_file() and other.suffix.lower() != path.suffix.lower():
             found.append(other)
     return found

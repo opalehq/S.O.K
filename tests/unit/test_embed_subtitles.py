@@ -20,7 +20,12 @@ from pathlib import Path
 import pytest
 
 from sok.file_operations import embed_subtitles as module
-from sok.file_operations.embed_subtitles import EmbedError, Subtitle, embed_subtitles
+from sok.file_operations.embed_subtitles import (
+    EmbedError,
+    Subtitle,
+    embed_subtitles,
+    remove_track,
+)
 
 SRT = "1\n00:00:01,000 --> 00:00:03,000\nÉté à la forêt, il fait très beau\n"
 MINUTE = 60_000_000_000
@@ -41,6 +46,7 @@ class FakeMkvmerge:
 
     def __init__(self):
         self.merges = []
+        self.uid = 100
         self.returncode = 0
         # Changes the new MKV before it is written, or the disk meanwhile.
         self.spoil = lambda info: None
@@ -72,10 +78,23 @@ class FakeMkvmerge:
             }
             return subprocess.CompletedProcess(args, 0, json.dumps(answer), "")
         self.merges.append(args)
-        output, video = Path(args[3]), Path(args[4])
-        info = json.loads(video.read_text())
-        new = args.count("--default-track-flag")
-        info["tracks"] += [{"id": 9, "type": "subtitles", "codec": "S"}] * new
+        output = Path(args[3])
+        removed = None
+        if args[4] == "--subtitle-tracks":
+            removed = int(args[5].lstrip("!"))
+            args = args[:4] + args[6:]
+        info = json.loads(Path(args[4]).read_text())
+        info["tracks"] = [t for t in info["tracks"] if t["id"] != removed]
+        for _ in range(args.count("--default-track-flag")):
+            self.uid += 1
+            info["tracks"].append(
+                {
+                    "id": len(info["tracks"]),
+                    "type": "subtitles",
+                    "codec": "S",
+                    "properties": {"uid": self.uid},
+                }
+            )
         self.spoil(info)
         output.write_text(json.dumps(info))
         message = "Error: no\n" if self.returncode > 1 else ""
@@ -341,3 +360,54 @@ def test_a_vobsub_already_in_the_video_is_known(mkvmerge, video, ids, language, 
 
     file = subtitle(video, ".idx", index.encode(), language=language)
     assert module.already_in(video, file) is there
+
+
+def test_a_track_put_in_is_taken_out_by_its_uid(mkvmerge, video):
+    first, second = [], []
+    embed_subtitles(video, [subtitle(video)], uids=first)
+    after_first = json.loads(video.read_text())
+    embed_subtitles(video, [subtitle(video, ".en.srt")], uids=second)
+    assert (first, second) == ([101], [102])
+
+    # The first one: the numbers of the others may change, not the UIDs.
+    remove_track(video, first[0])
+
+    left = json.loads(video.read_text())["tracks"]
+    assert [t.get("properties", {}).get("uid") for t in left[2:]] == [None, 102]
+    remove_track(video, second[0])
+    assert json.loads(video.read_text())["tracks"] == after_first["tracks"][:3]
+    assert not list(video.parent.glob("*.sok-subs-*"))
+
+
+def test_a_track_no_longer_there_is_as_good_as_out(mkvmerge, video):
+    entered = []
+
+    @contextmanager
+    def guard():
+        entered.append(True)
+        yield
+
+    before = video.read_text()
+    remove_track(video, 5, guard=guard())
+    assert entered and not mkvmerge.merges and video.read_text() == before
+
+
+@pytest.mark.parametrize("why", ["link", "room", "tracks", "gone"])
+def test_a_video_that_cannot_lose_its_track_stays(
+    mkvmerge, video, monkeypatch, tmp_path, why
+):
+    uids = []
+    embed_subtitles(video, [subtitle(video)], uids=uids)
+    if why == "link":
+        os.link(video, tmp_path / "torrent.mkv")
+    elif why == "room":
+        usage = namedtuple("usage", "total used free")
+        monkeypatch.setattr(module.shutil, "disk_usage", lambda _: usage(9, 9, 1))
+    elif why == "tracks":
+        mkvmerge.spoil = lambda info: info["tracks"].pop(1)
+    else:
+        video = tmp_path / "gone.mkv"
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    with pytest.raises(EmbedError):
+        remove_track(video, uids[0])
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before

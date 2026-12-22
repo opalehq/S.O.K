@@ -772,6 +772,10 @@ cannot go in:
 - a text whose last line is after the end of the video: players would show a
   longer video.
 
+`remove_track()` takes one out again, with the same checks. It knows the track
+by its UID, which mkvmerge keeps from one file to the next, unlike its number.
+One MKV is written at a time.
+
 ## Rename history
 
 Each rename can be undone, from its page once it is over ("Undo the
