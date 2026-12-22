@@ -19,6 +19,7 @@
     subtitleLanguages,
     suspectFiles,
     undo,
+    type HistoryFile,
     type Operation,
     type ProcessedFile,
     type UndoReport,
@@ -507,6 +508,18 @@
     return list;
   }
 
+  /** What a subtitle is, under its name: where it came from, where it is. */
+  function subtitleText(file: HistoryFile): string {
+    if (file.embedded) {
+      return file.downloaded
+        ? t("web_subtitle_downloaded_mkv", "downloaded, in the MKV of its video")
+        : t("web_subtitle_in_mkv", "subtitle, in the MKV of its video");
+    }
+    return file.downloaded
+      ? t("web_subtitle_downloaded", "downloaded, follows its video")
+      : t("web_subtitle_follows", "subtitle, follows its video");
+  }
+
   /** The tracks that are suspect FLAC. */
   function flacFacts(op: Operation): Fact[] {
     const n = suspectFiles(op).length;
@@ -940,9 +953,7 @@
                     class={["mt-0.5 truncate text-[12px] text-faint", !file.follows && "font-mono"]}
                   >
                     {file.follows
-                      ? file.downloaded
-                        ? t("web_subtitle_downloaded", "downloaded, follows its video")
-                        : t("web_subtitle_follows", "subtitle, follows its video")
+                      ? subtitleText(file)
                       : file.target.includes("/.sok-trash/")
                         ? t("web_put_in_trash", "put in the S.O.K trash")
                         : t("web_was", "was {name}", { name: name(file.source) })}

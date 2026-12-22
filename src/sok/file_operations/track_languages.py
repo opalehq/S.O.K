@@ -162,6 +162,8 @@ class Track:
     # What the interface shows of it: "AAC", 6 channels.
     codec: str = ""
     channels: Optional[int] = None
+    # A subtitle with only the foreign parts.
+    forced: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -182,6 +184,7 @@ class Track:
             position=int(data.get("position") or 0),
             codec=str(data.get("codec") or ""),
             channels=channels if isinstance(channels, int) else None,
+            forced=bool(data.get("forced")),
         )
 
 
@@ -268,6 +271,7 @@ def read_tracks(path: str, timeout: float = READ_TIMEOUT) -> Optional[List[Track
                 position=places[kind],
                 codec=str(track.get("codec") or ""),
                 channels=channels if isinstance(channels, int) else None,
+                forced=kind == SUBTITLES and bool(properties.get("forced_track")),
             )
         )
     return tracks

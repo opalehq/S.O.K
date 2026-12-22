@@ -113,7 +113,7 @@ def wanted(
     """
     has: Set[str] = set()
     for track in tracks or ():
-        if track.kind == "audio" or not _forced(track.name):
+        if track.kind == "audio" or not (track.forced or _forced(track.name)):
             has.add(track_language(track.language))
     for path, ending in find_subtitles(video, video_extensions):
         if path.suffix.lower() in SUBTITLE_EXTENSIONS and not _forced(ending):

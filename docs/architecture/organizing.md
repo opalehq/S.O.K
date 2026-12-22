@@ -737,7 +737,8 @@ A rename can be undone: see [Rename history](#rename-history) below.
 **Missing subtitles** (`sok.file_operations.missing_subtitles`, no Qt and no
 network). `wanted()` gives the languages of the user a video lacks: neither an
 audio track, nor a subtitle track, nor a subtitle file has them. A forced
-subtitle does not count, as it only has the foreign parts. `OpenSubtitlesApi`
+subtitle (by its flag or its name) does not count, as it only has the foreign
+parts. `OpenSubtitlesApi`
 (`sok.apis.video.opensubtitles_api`) searches them with the TMDB id and the
 hash of the file (`movie_hash()`), and leaves out those made by a machine.
 `choose()` keeps a subtitle only when it was made for this very version, as
@@ -821,7 +822,10 @@ were (`Move.tags`), is deleted the same way, its size no longer being the
 original's; the languages of a moved file stay written, the old tags of a
 moved track are put back (`Move.tags_before`). A subtitle downloaded after
 the rename (`Move.downloaded`, S.O.K Server) goes next to its moved video, and is
-deleted when the video was linked or copied. A
+deleted when the video was linked or copied. A subtitle put into its MKV
+(`Move.embedded`, S.O.K Server) is no longer a file: the one that came with the
+video is made again at its source from its copy (`Move.kept`), the video goes
+back with its tracks, or is deleted as a copy whose size changed. A
 poster is deleted once all its files are back. The
 folders the rename created are removed when they are empty (or hold only
 `.DS_Store`, `Thumbs.db` or `desktop.ini`). The UI runs it in `UndoWorker`.

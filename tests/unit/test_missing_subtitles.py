@@ -12,6 +12,7 @@
 
 import asyncio
 import struct
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -73,6 +74,9 @@ def test_a_language_spoken_or_subtitled_is_not_missing(tmp_path):
 def test_a_forced_subtitle_is_not_a_whole_one(tmp_path):
     tracks = [track("audio", "eng"), track("subtitles", "fre", "French (Forced)")]
     assert lacks(tmp_path, tracks, "Dune (2021).fr.forced.srt") == ["fr"]
+    # Its flag says it when it has no name.
+    tracks[1] = replace(track("subtitles", "fre"), forced=True)
+    assert lacks(tmp_path, tracks) == ["fr"]
 
 
 def test_brazilian_is_not_portuguese(tmp_path):

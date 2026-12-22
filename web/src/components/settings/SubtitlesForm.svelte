@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
+  import Choice from "./Choice.svelte";
   import Line from "./Line.svelte";
   import OpenBox from "./OpenBox.svelte";
   import Switch from "./Switch.svelte";
@@ -7,17 +8,22 @@
   import { languageName } from "../../lib/format";
   import { i18n, t } from "../../lib/i18n.svelte";
   import {
+    mkvImpossible,
     saveSubtitles,
     subtitles,
+    subtitlesPlace,
     testSubtitles,
     type SubtitlesFields,
+    type SubtitlesPlace,
     type SubtitlesTest,
   } from "../../lib/subtitles.svelte";
 
   // The Subtitles block of the settings: a switch, then on a panel the
   // languages wanted (saved at once) and the OpenSubtitles account, with Test
   // and Save. The password never comes back: left empty, it is kept. The
-  // answer of Test shows on the scene (ontest).
+  // answer of Test shows on the scene (ontest). Last, where the subtitles go:
+  // with the downloads on or off, as it is also for those that came with the
+  // videos.
   let { ontest }: { ontest: (result: SubtitlesTest | "testing" | null) => void } = $props();
 
   const saved = $derived(subtitles.settings);
@@ -96,6 +102,34 @@
       error = errorText(exc);
     }
   }
+
+  const PLACES: SubtitlesPlace[] = ["beside", "mkv"];
+  const placeName = (place: SubtitlesPlace) =>
+    place === "mkv"
+      ? t("web_subtitles_place_mkv", "In the MKV")
+      : t("web_subtitles_place_beside", "Next to the video");
+  const impossible = $derived(mkvImpossible());
+  const placeText = $derived(
+    impossible === "missing"
+      ? t(
+          "web_convert_mkv_missing",
+          "mkvmerge (MKVToolNix) is not installed on this server. The Docker image has it.",
+        )
+      : impossible === "link"
+        ? t(
+            "web_subtitles_place_link",
+            "Not in the MKV with hard links: it would be a new file and the torrent would keep the old one. Choose Copy or Move.",
+          )
+        : subtitlesPlace() === "mkv"
+          ? t(
+              "web_subtitles_place_mkv_hint",
+              "The subtitles that came with the video go in too. S.O.K writes the MKV again after the sort, in about the time of a copy, and checks it before it replaces the old one. A video that is not an MKV keeps its subtitles next to it.",
+            )
+          : t(
+              "web_subtitles_place_beside_hint",
+              "Each subtitle is a file with the name of its video. In the MKV, the video and its subtitles are a single file.",
+            ),
+  );
 
   const input =
     "field h-[34px] min-w-0 flex-1 text-[13px] max-[699px]:w-full max-[699px]:flex-none";
@@ -221,6 +255,19 @@
     </div>
   </OpenBox>
 {/if}
+<Line label={t("web_subtitles_place", "Where to put them")}>
+  {#if impossible}
+    <span class="text-[13.5px] text-ink">{placeName("beside")}</span>
+  {:else}
+    <Choice
+      label={t("web_subtitles_place", "Where to put them")}
+      options={PLACES.map((value) => ({ value, label: placeName(value) }))}
+      value={subtitlesPlace()}
+      onchoose={(place) => save({ place })}
+    />
+  {/if}
+</Line>
+<p class="mt-0.5 mb-2 max-w-[600px] text-[13px] leading-[1.5] text-faint">{placeText}</p>
 {#if error}
   <p class="text-[13px] text-caution" role="alert">{error}</p>
 {/if}

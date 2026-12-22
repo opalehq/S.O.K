@@ -294,6 +294,7 @@ def test_the_settings(client, api):
     shown = client.get("/api/subtitles").json()
     assert shown["settings"] == {
         "enabled": True,
+        "place": "beside",
         "languages": ["fr"],
         "username": "me",
         "password_set": True,
@@ -439,3 +440,245 @@ def test_a_video_moved_during_the_download_gets_no_orphan(client, api, tmp_path)
     settled(client)
     assert not list((tmp_path / "movies").rglob("*.srt"))
     assert len(last(client)["files"]) == 1
+
+
+# ------------------------------------------------------------- Into the MKV
+
+
+@pytest.fixture
+def mkv(client, monkeypatch, tmp_path):
+    """The subtitles go into the MKV: the fake adds a line per track."""
+
+    class Fake:
+        writes = 0
+        refuses = ()
+        during = None
+
+        def embeddable(self, video, found):
+            good = [s for s in found if s.path.suffix not in self.refuses]
+            return good, [subtitles.EmbedError("no")] * (len(found) - len(good))
+
+        def already_in(self, video, s):
+            return f"\n{s.language} {s.path.suffix}" in video.read_text()
+
+        def embed(self, video, found, margin, guard):
+            self.writes += 1
+            if self.during:
+                self.during()
+            with guard:
+                tracks = [f"\n{s.language} {s.path.suffix}" for s in found]
+                video.write_text(video.read_text() + "".join(tracks))
+
+    fake = Fake()
+    monkeypatch.setattr(subtitles, "embeddable", fake.embeddable)
+    monkeypatch.setattr(subtitles, "embed_subtitles", fake.embed)
+    monkeypatch.setattr(subtitles, "already_in", fake.already_in)
+    client.patch("/api/settings", json={"settings": {"file_mode": "move"}})
+    change(client, place="mkv")
+    # Came with the video.
+    (tmp_path / "downloads" / f"{NAME}.en.srt").write_bytes(b"Hello")
+    return fake
+
+
+def embedded(client):
+    """The files of the last operation, once nothing is left in the queue."""
+    fetcher = client.app.state.subtitles
+    until(lambda: not fetcher._queue() and not status(client)["working"])
+    return last(client)["files"]
+
+
+def names(folder):
+    return sorted(p.name for p in folder.rglob("*") if p.is_file())
+
+
+@pytest.mark.parametrize("mode", ["move", "copy"])
+def test_the_subtitles_go_into_the_video_and_undo(client, mkv, tmp_path, mode):
+    client.patch("/api/settings", json={"settings": {"file_mode": mode}})
+    downloads = tmp_path / "downloads"
+    before = names(downloads)
+    sort(client)
+    files = embedded(client)
+
+    # The one that came and the one downloaded, written at once.
+    assert mkv.writes == 1
+    assert names(tmp_path / "movies") == ["Dune (2021).mkv"]
+    text = (tmp_path / "movies/Dune (2021).mkv").read_text()
+    assert text == f"{NAME}.mkv\nen .srt\nfr .srt"
+    assert [f["embedded"] for f in files] == [True, True, True]
+    assert files[0]["subtitles"] == {"fr": "downloaded"}
+    assert len(names(tmp_path / "kept_subtitles")) == 1
+
+    answer = client.post(f"/api/history/{last(client)['id']}/undo", json={}).json()
+
+    assert answer["operation"]["undone"] and not answer["skipped"], answer
+    assert not list((tmp_path / "movies").rglob("*"))
+    assert names(downloads) == before
+    assert (downloads / f"{NAME}.en.srt").read_bytes() == b"Hello"
+    # A move gives the video back with them inside; a copy never touched it.
+    back = (downloads / f"{NAME}.mkv").read_text()
+    assert back == (text if mode == "move" else f"{NAME}.mkv")
+    assert names(tmp_path / "kept_subtitles") == []
+    assert all(".fr.srt" not in path for path in answer["restored"])
+
+
+def test_sorted_again_after_an_undo_it_is_not_there_twice(client, mkv, tmp_path):
+    change(client, enabled=False)
+    # The two files of a VobSub go together.
+    for ending in ("es.idx", "es.sub"):
+        (tmp_path / "downloads" / f"{NAME}.{ending}").write_bytes(b"Hola")
+    before = names(tmp_path / "downloads")
+    for _ in range(2):
+        sort(client)
+        embedded(client)
+        assert names(tmp_path / "movies") == ["Dune (2021).mkv"]
+        text = (tmp_path / "movies/Dune (2021).mkv").read_text()
+        assert text.count("en .srt") == text.count("es .idx") == 1
+        assert ".sub" not in text
+        client.post(f"/api/history/{last(client)['id']}/undo", json={})
+        assert names(tmp_path / "downloads") == before
+    assert mkv.writes == 1
+
+
+def test_corrected_after_an_undo_it_goes_in(client, mkv, tmp_path):
+    change(client, enabled=False)
+    sort(client)
+    embedded(client)
+    client.post(f"/api/history/{last(client)['id']}/undo", json={})
+    # As many lines, the same language: only the text tells.
+    (tmp_path / "downloads" / f"{NAME}.en.srt").write_bytes(b"Hullo")
+    sort(client)
+    embedded(client)
+    assert mkv.writes == 2
+    assert names(tmp_path / "movies") == ["Dune (2021).mkv"]
+
+
+def test_one_like_a_track_of_the_release_goes_in(client, mkv, tmp_path):
+    change(client, enabled=False)
+    source = tmp_path / "downloads" / f"{NAME}.mkv"
+    source.write_text(source.read_text() + "\nen .srt")
+    sort(client)
+    embedded(client)
+    assert mkv.writes == 1
+
+
+def test_an_undo_tried_again_gives_the_subtitle_back(client, mkv, tmp_path):
+    sort(client)
+    embedded(client)
+    place = tmp_path / "downloads" / f"{NAME}.en.srt"
+    place.write_bytes(b"Another")
+    url = f"/api/history/{last(client)['id']}/undo"
+    answer = client.post(url, json={}).json()
+    assert [s["reason"] for s in answer["skipped"]] == ["occupied"]
+    assert place.read_bytes() == b"Another"
+
+    place.unlink()
+    answer = client.post(url, json={}).json()
+    assert answer["operation"]["undone"], answer
+    assert place.read_bytes() == b"Hello"
+
+
+def test_without_a_copy_kept_nothing_is_touched(client, mkv, tmp_path, monkeypatch):
+    def full(*_):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr("sok.server.history.shutil.copy2", full)
+    sort(client)
+    files = embedded(client)
+    assert not any(f["embedded"] for f in files)
+    assert names(tmp_path / "movies") == [
+        "Dune (2021).en.srt",
+        "Dune (2021).fr.srt",
+        "Dune (2021).mkv",
+    ]
+    assert (tmp_path / "movies/Dune (2021).mkv").read_text() == f"{NAME}.mkv"
+
+
+def test_an_undo_never_replaces_a_new_file_beside(client, mkv, tmp_path):
+    values = {"backup_before_rename": True, "skip_duplicates": False}
+    client.patch("/api/settings", json={"settings": values})
+    beside = tmp_path / "movies" / "Dune (2021).en.srt"
+    beside.write_bytes(b"Old")
+    sort(client)
+    embedded(client)
+    backup = beside.with_name(beside.name + ".backup")
+    assert backup.read_bytes() == b"Old" and not beside.exists()
+    beside.write_bytes(b"New")
+    client.post(f"/api/history/{last(client)['id']}/undo", json={})
+    assert beside.read_bytes() == b"New" and backup.read_bytes() == b"Old"
+
+
+def test_without_downloads_those_that_came_go_in(client, mkv, api, tmp_path):
+    change(client, enabled=False)
+    sort(client)
+    embedded(client)
+    assert names(tmp_path / "movies") == ["Dune (2021).mkv"]
+    assert mkv.writes == 1 and api.calls == []
+
+
+def test_a_hard_link_keeps_them_beside(client, mkv, tmp_path):
+    client.patch("/api/settings", json={"settings": {"file_mode": "link"}})
+    sort(client)
+    files = embedded(client)
+    assert mkv.writes == 0 and not any(f["embedded"] for f in files)
+    assert "Dune (2021).fr.srt" in names(tmp_path / "movies")
+
+
+def test_one_that_cannot_go_in_stays_beside(client, mkv, tmp_path):
+    (tmp_path / "downloads" / f"{NAME}.de.ass").write_bytes(b"Hallo")
+    mkv.refuses = (".ass",)
+    sort(client)
+    embedded(client)
+    assert names(tmp_path / "movies") == ["Dune (2021).de.ass", "Dune (2021).mkv"]
+
+
+def test_those_there_do_not_wait_for_the_quota(client, mkv, api, tmp_path):
+    api.left = 0
+    sort(client)
+    assert settled(client)["error"] == "quota"
+    until(lambda: names(tmp_path / "movies") == ["Dune (2021).mkv"])
+    assert mkv.writes == 1 and status(client)["waiting"] == 1
+
+    api.left = 5
+    change(client, username="other")
+    embedded(client)
+    assert mkv.writes == 2
+    assert (tmp_path / "movies/Dune (2021).mkv").read_text().endswith("\nfr .srt")
+
+
+def test_turning_off_still_puts_in_those_there(client, mkv, api, tmp_path):
+    api.left = 0
+    mkv.refuses = (".srt",)
+    sort(client)
+    settled(client)
+    client.app.state.subtitles._refused.clear()
+    mkv.refuses = ()
+    change(client, enabled=False)
+    embedded(client)
+    assert names(tmp_path / "movies") == ["Dune (2021).mkv"]
+    assert last(client)["files"][0]["subtitles"] is None
+
+
+def test_an_undo_during_the_writing_wins(client, mkv, tmp_path):
+    history = client.app.state.history
+    mkv.during = lambda: history.undo(history.operations()[0].id)
+    sort(client)
+    files = embedded(client)
+    assert all(f["undone"] and not f["embedded"] for f in files)
+    downloads = tmp_path / "downloads"
+    assert (downloads / f"{NAME}.mkv").read_text() == f"{NAME}.mkv"
+    assert (downloads / f"{NAME}.en.srt").read_bytes() == b"Hello"
+    assert not list((tmp_path / "movies").rglob("*"))
+
+
+def test_the_copies_kept_leave_with_the_history(client, mkv, tmp_path):
+    sort(client)
+    embedded(client)
+    assert names(tmp_path / "kept_subtitles")
+    client.app.state.history.clear()
+    assert names(tmp_path / "kept_subtitles") == []
+
+
+def test_the_place_is_checked(client):
+    assert client.get("/api/subtitles").json()["settings"]["place"] == "beside"
+    answer = client.patch("/api/subtitles", json={"fields": {"place": "cloud"}})
+    assert answer.status_code == 422

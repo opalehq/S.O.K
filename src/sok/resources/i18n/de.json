@@ -1791,5 +1791,14 @@
     "web_fact_subtitles_downloaded": "Untertitel heruntergeladen",
     "web_fact_subtitles_waiting": "Untertitel ausstehend",
     "web_fact_subtitles_not_found": "Untertitel nicht gefunden",
-    "web_subtitle_downloaded": "heruntergeladen, folgt seinem Video"
+    "web_subtitle_downloaded": "heruntergeladen, folgt seinem Video",
+    "web_subtitles_place": "Wohin damit",
+    "web_subtitles_place_beside": "Neben das Video",
+    "web_subtitles_place_mkv": "In die MKV",
+    "web_subtitles_place_link": "Nicht in die MKV mit harten Links: Sie wäre eine neue Datei und der Torrent behielte die alte. Wähle Kopieren oder Verschieben.",
+    "web_subtitles_place_mkv_hint": "Auch die Untertitel, die mit dem Video kamen, kommen hinein. S.O.K schreibt die MKV nach dem Sortieren neu, etwa so lange wie eine Kopie, und prüft sie, bevor sie die alte ersetzt. Ein Video, das keine MKV ist, behält seine Untertitel neben sich.",
+    "web_subtitles_place_beside_hint": "Jeder Untertitel ist eine Datei mit dem Namen seines Videos. In der MKV sind das Video und seine Untertitel eine einzige Datei.",
+    "web_subtitles_track": "Spur der MKV",
+    "web_subtitle_downloaded_mkv": "heruntergeladen, in der MKV seines Videos",
+    "web_subtitle_in_mkv": "Untertitel, in der MKV seines Videos"
 }

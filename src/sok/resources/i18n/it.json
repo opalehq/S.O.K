@@ -1791,5 +1791,14 @@
     "web_fact_subtitles_downloaded": "Sottotitoli scaricati",
     "web_fact_subtitles_waiting": "Sottotitoli in arrivo",
     "web_fact_subtitles_not_found": "Sottotitoli non trovati",
-    "web_subtitle_downloaded": "scaricato, segue il suo video"
+    "web_subtitle_downloaded": "scaricato, segue il suo video",
+    "web_subtitles_place": "Dove metterli",
+    "web_subtitles_place_beside": "Accanto al video",
+    "web_subtitles_place_mkv": "Nell'MKV",
+    "web_subtitles_place_link": "Non nell'MKV con gli hard link: sarebbe un nuovo file e il torrent terrebbe quello vecchio. Scegli Copia o Sposta.",
+    "web_subtitles_place_mkv_hint": "Ci vanno anche i sottotitoli arrivati con il video. S.O.K riscrive l'MKV dopo l'ordinamento, più o meno nel tempo di una copia, e lo controlla prima di sostituire quello vecchio. Un video che non è un MKV tiene i suoi sottotitoli accanto.",
+    "web_subtitles_place_beside_hint": "Ogni sottotitolo è un file con il nome del suo video. Nell'MKV, il video e i suoi sottotitoli sono un solo file.",
+    "web_subtitles_track": "traccia dell'MKV",
+    "web_subtitle_downloaded_mkv": "scaricato, nell'MKV del suo video",
+    "web_subtitle_in_mkv": "sottotitolo, nell'MKV del suo video"
 }

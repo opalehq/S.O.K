@@ -147,8 +147,13 @@ SEEDBOX_RATE_MB = (0, 10_000)
 # table; the password of the OpenSubtitles account is encrypted like the one
 # of the seedbox and never sent back.
 SUBTITLES_OPTION = "subtitles"
+# Where the subtitles of the sorted videos go: next to them, or into the MKV.
+BESIDE = "beside"
+IN_MKV = "mkv"
 SUBTITLES_DEFAULTS: Dict[str, Any] = {
     "enabled": False,
+    # Also for those that came with the videos, downloads on or off.
+    "place": BESIDE,
     # The languages wanted, codes of subtitle_language ("fr", "pt-BR").
     "languages": [],
     "username": "",
@@ -832,6 +837,14 @@ class Settings:
         shown["password_set"] = bool(raw["password"])
         return shown
 
+    def embeds_subtitles(self) -> bool:
+        """Whether the subtitles go into the MKV of their video: the setting
+        says so and the file mode is not a hard link (the file of the
+        torrent)."""
+        return self._subtitles_raw()["place"] == IN_MKV and (
+            self._config.get("file_mode", MOVE) != LINK
+        )
+
     def subtitles_account(
         self, fields: Optional[Dict[str, Any]] = None
     ) -> Tuple[str, str]:
@@ -866,6 +879,9 @@ class Settings:
                     raise InvalidSetting("invalid_value", key)
             elif not isinstance(value, str):
                 raise InvalidSetting("invalid_value", key)
+            elif key == "place":
+                if value not in (BESIDE, IN_MKV):
+                    raise InvalidSetting("invalid_value", key)
             elif key == "password":
                 value = self._encrypt(value)
             else:

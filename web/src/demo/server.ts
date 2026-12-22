@@ -142,6 +142,7 @@ const SUBTITLE_LANGUAGES =
   );
 const subtitlesSettings: SubtitlesSettings = {
   enabled: false,
+  place: "beside",
   languages: [],
   username: "",
   password_set: false,
@@ -473,6 +474,7 @@ function subtitlesOf(path: string): string[] {
 /** Rename rows: an operation of the history, the files processed. */
 async function runRename(mediaType: string, chosen: Row[], auto: boolean): Promise<void> {
   const mode = settings.settings.file_mode as Operation["files"][number]["mode"];
+  const inMkv = subtitlesSettings.place === "mkv" && mode !== "link";
   const moves: { source: string; target: string; follows: string | null }[] = [];
   for (const row of chosen) {
     const root = destinationOf(row);
@@ -518,7 +520,13 @@ async function runRename(mediaType: string, chosen: Row[], auto: boolean): Promi
       .map((row) => (row.selected === null ? null : row.candidates[row.selected]?.poster))
       .filter((poster): poster is string => Boolean(poster))
       .slice(0, 3),
-    files: moves.map((move, index) => ({ index, ...move, mode, undone: false })),
+    files: moves.map((move, index) => ({
+      index,
+      ...move,
+      mode,
+      undone: false,
+      embedded: Boolean(move.follows?.endsWith(".mkv")) && inMkv,
+    })),
   };
   history.unshift(operation);
   for (const move of moves) {

@@ -118,7 +118,7 @@ pull it without logging in.
 | `server/shelves.py`                           | `Shelves`: what the library holds (`library_items`, `library_files`) and the quality read in the files (`library_quality`) |
 | `server/seedbox.py`                           | `Fetcher`: one pass that fetches the finished files of a seedbox; `check_connection()`      |
 | `server/flac.py`                              | `FlacReader`: the fake FLAC check of the new tracks, in the background                      |
-| `server/subtitles.py`, `server/api/subtitles.py` | `SubtitleFetcher`: downloads the subtitles the sorted videos lack; its routes            |
+| `server/subtitles.py`, `server/api/subtitles.py` | `SubtitleFetcher`: downloads the subtitles the sorted videos lack, puts them into the MKV; its routes |
 | `server/tracks.py`                            | `TrackCache`: the audio and subtitle tracks of the videos read by an analysis; what a row says of them |
 
 `create_app()` opens the database when the application starts (its lifespan),
@@ -185,7 +185,7 @@ JSON under `/api`. FastAPI's own `/docs` page is turned off.
 | `POST /api/seedbox/pass`               | Yes   | A pass now (`202`); `409` with `seedbox_off` or `already_running`                                                                |
 | `POST /api/seedbox/trust-key`          | Yes   | Trusts the next key of the seedbox, after `host_key_changed`                                                                     |
 | `GET /api/subtitles`                   | Yes   | The missing subtitles: `settings` (no password), `languages` that can be chosen and `status` (see [Missing subtitles](#missing-subtitles)) |
-| `PATCH /api/subtitles`                 | Yes   | `{fields}`: changes `enabled`, `languages`, `username`, `password`; a password given empty is removed, one left out is kept      |
+| `PATCH /api/subtitles`                 | Yes   | `{fields}`: changes `enabled`, `place`, `languages`, `username`, `password`; a password given empty is removed, one left out is kept      |
 | `POST /api/subtitles/test`             | Yes   | `{fields}`: opens a session of the account with them, not saved; answers `{ok, error, allowed, remaining}`                       |
 
 The interface starts with `GET /api/session`: no account → the first launch
@@ -474,12 +474,16 @@ interface at each change and sends the `/api` requests to the server.
 - **Subtitles.** A block of the settings after Behavior (`SubtitlesForm`): a
   switch, the languages as words to turn on (saved at once; **More languages**
   shows them all), then the account with **Test the account** and **Save**. The
-  switch is dimmed, and says why, when the server has no key. The scene
-  (`components/scene/SubtitlesPreview.svelte`) names the files a video gets,
+  switch is dimmed, and says why, when the server has no key. Last, with the
+  switch on or off, **Where to put them**: next to the video, or in the MKV.
+  Without mkvmerge or with hard links (`mkvImpossible()`), the line only says
+  "Next to the video", and why. The scene
+  (`components/scene/SubtitlesPreview.svelte`) names the files a video gets, or
+  the tracks of its MKV,
   then the downloads left today or the problem (`subtitlesProblemText`). The
   store is `lib/subtitles.svelte.ts`. The sheet of the History says the languages
   downloaded, to come and not found, and lists a downloaded subtitle under its
-  video.
+  video; a subtitle in the MKV of its video says so.
 - **Seedbox.** A block of the settings, above the automatic sorting
   (`SeedboxForm`): a switch, then its fields on an open panel (protocol, with
   a warning in FTP; address and port; user; password, or SSH key in SFTP;
@@ -1499,13 +1503,40 @@ when it fails on one video (5xx), that one goes last in the queue and is given
 up after 20 tries, and an error that will not change (4xx) counts as not found;
 a wrong account (`wrong_account`), or none where one is needed
 (`account_needed`), waits for the settings. The queue is in the database, so a
-restart resumes it. Turning the switch off empties it.
+restart resumes it. Turning the switch off empties it, but for the subtitles
+still to put into their video (see below).
 
 A session is kept 23 hours of its 24. The password is encrypted like those of
 the seedbox and never sent back. `status()` gives `available` (the server has a
 key), `working`, `waiting` (videos), `error`, `remaining`, `allowed` and `reset`.
 
-`tests/server/test_server_subtitles.py` answers in the place of OpenSubtitles.
+### Subtitles in the MKV
+
+With `place` on `"mkv"` (`"beside"` by default), the subtitles of a sorted MKV
+end up inside it, those downloaded and those that came with the video, downloads
+on or off. Never with hard links (`Settings.embeds_subtitles()`): the MKV is a
+new file.
+
+They first go next to the video, as with `"beside"`. Then the same task puts
+them in at once (`SubtitleFetcher._embed()`), after the downloads of that video,
+or without waiting for them when the queue has to. `sorted()` also queues a
+video that only has subtitles to put in, with `what` `null`: it is no video that
+waits in `status()`. `embed_subtitles()` writes and checks the new MKV (see
+[Subtitles](/architecture/organizing/#subtitles)); a subtitle that cannot go in
+stays next to the video, with a warning in the log.
+
+`History.embedding()` wraps the moment the new MKV takes the place of the old
+one, under the lock of the history: an undo comes before or after, never in
+between. It marks the video and its subtitles (`Move.embedded`), deletes the
+files next to the video, and keeps a copy of those that came with it in
+`kept_subtitles/<operation>/`, next to `sok.db` (`Move.kept`). Undoing puts that
+copy back in the downloads. A moved video goes back with the subtitles inside;
+sorted again, the same files (`Move.digest`, `History.put_in_before()`) are not
+added twice, but one corrected since goes in as a new track. The
+copies are deleted once the operation is undone or leaves the history.
+
+`tests/server/test_server_subtitles.py` answers in the place of OpenSubtitles
+and of mkvmerge.
 
 ## Notifications
 
@@ -1640,6 +1671,7 @@ to 3 posters of the rows it renamed, kept in the result of its rename by
 `flac` (what the fake FLAC check says of a lossless track, see below, `null`
 when it is not checked), `follows` (the new path of the video of a subtitle),
 `subtitles` and `downloaded` (see [Missing subtitles](#missing-subtitles)),
+`embedded` (see [Subtitles in the MKV](#subtitles-in-the-mkv)),
 `purged` (the day the
 S.O.K trash was emptied of it: it can no longer be put back). An operation of
 the library check (kind `library`, no `media_type`) also gives
@@ -1712,7 +1744,7 @@ new entry.
 | `history`        | The rename history: `id`, `position`, `date`, `kind`, `media_type`, and the `operation` as JSON                                                                                                                                                                    |
 | `tracks`         | The tracks read of the videos: `path`, `size`, `mtime_ns`, `tracks` (JSON, `null` when `mkvmerge` cannot read the file)                                                                                                                                            |
 | `seedbox_files`  | The files seen on a seedbox: `seedbox`, `path`, `size`, `mtime`, `fetched` (0 to fetch, 1 fetched, 2 left there, 3 just left), `date`, `gone` (since when it is no longer there)                                                                                   |
-| `subtitle_queue` | The sorted videos whose missing subtitles are still to look for: `operation_id`, `target`, `what` (JSON: hash, names, TMDB id, episode) |
+| `subtitle_queue` | The sorted videos whose missing subtitles are still to look for: `operation_id`, `target`, `what` (JSON: hash, names, TMDB id, episode; `null`: only subtitles to put into the MKV) |
 | `notify_queue`   | The events waiting for a target (quiet hours, hourly, daily summary): `target`, `event` (JSON), `date`                                                                                                                                                             |
 
 `Database.transaction()` runs a block of statements together, under a lock: the

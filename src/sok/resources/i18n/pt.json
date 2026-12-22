@@ -1791,5 +1791,14 @@
     "web_fact_subtitles_downloaded": "Legendas transferidas",
     "web_fact_subtitles_waiting": "Legendas a caminho",
     "web_fact_subtitles_not_found": "Legendas não encontradas",
-    "web_subtitle_downloaded": "transferida, segue o seu vídeo"
+    "web_subtitle_downloaded": "transferida, segue o seu vídeo",
+    "web_subtitles_place": "Onde as pôr",
+    "web_subtitles_place_beside": "Ao lado do vídeo",
+    "web_subtitles_place_mkv": "No MKV",
+    "web_subtitles_place_link": "Não no MKV com ligações físicas: seria um ficheiro novo e o torrent ficaria com o antigo. Escolhe Copiar ou Mover.",
+    "web_subtitles_place_mkv_hint": "As legendas que vieram com o vídeo também vão para dentro. O S.O.K volta a escrever o MKV depois da organização, mais ou menos no tempo de uma cópia, e verifica-o antes de substituir o antigo. Um vídeo que não é um MKV fica com as legendas ao lado.",
+    "web_subtitles_place_beside_hint": "Cada legenda é um ficheiro com o nome do seu vídeo. No MKV, o vídeo e as suas legendas são um só ficheiro.",
+    "web_subtitles_track": "faixa do MKV",
+    "web_subtitle_downloaded_mkv": "transferida, no MKV do seu vídeo",
+    "web_subtitle_in_mkv": "legenda, no MKV do seu vídeo"
 }

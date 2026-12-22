@@ -3,9 +3,14 @@
 // kept up to date by the "subtitles" events of the server.
 
 import { api } from "./api";
+import { settings } from "./settings.svelte";
+
+export type SubtitlesPlace = "beside" | "mkv";
 
 export interface SubtitlesSettings {
   enabled: boolean;
+  /** Next to their video, or into its MKV: those that came with it too. */
+  place: SubtitlesPlace;
   /** The languages wanted, in the order they were chosen. */
   languages: string[];
   username: string;
@@ -60,6 +65,18 @@ export const subtitles = {
     return state.answer?.status ?? null;
   },
 };
+
+/** Why no subtitle can go into an MKV: without mkvmerge, or with hard links
+ * (the file of the torrent); null when they can. */
+export function mkvImpossible(): "missing" | "link" | null {
+  if (!settings.data?.mkvmerge) return "missing";
+  return (settings.data.settings.file_mode ?? "link") === "link" ? "link" : null;
+}
+
+/** Where the next sort puts them, whatever the settings ask. */
+export function subtitlesPlace(): SubtitlesPlace {
+  return subtitles.settings?.place === "mkv" && !mkvImpossible() ? "mkv" : "beside";
+}
 
 export function setSubtitlesStatus(status: SubtitlesStatus): void {
   if (state.answer) state.answer.status = status;

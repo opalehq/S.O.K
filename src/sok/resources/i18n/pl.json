@@ -1970,5 +1970,14 @@
     "web_fact_subtitles_downloaded": "Pobrane napisy",
     "web_fact_subtitles_waiting": "Napisy oczekujące",
     "web_fact_subtitles_not_found": "Nie znaleziono napisów",
-    "web_subtitle_downloaded": "pobrane, idą za swoim filmem"
+    "web_subtitle_downloaded": "pobrane, idą za swoim filmem",
+    "web_subtitles_place": "Gdzie je umieścić",
+    "web_subtitles_place_beside": "Obok wideo",
+    "web_subtitles_place_mkv": "W MKV",
+    "web_subtitles_place_link": "Nie w MKV z twardymi dowiązaniami: byłby to nowy plik, a torrent zachowałby stary. Wybierz Kopiuj lub Przenieś.",
+    "web_subtitles_place_mkv_hint": "Trafiają tam też napisy, które przyszły z wideo. S.O.K zapisuje MKV od nowa po sortowaniu, mniej więcej tyle, ile trwa kopia, i sprawdza go, zanim zastąpi stary. Wideo, które nie jest plikiem MKV, zachowuje napisy obok siebie.",
+    "web_subtitles_place_beside_hint": "Każde napisy to plik z nazwą swojego wideo. W MKV wideo i jego napisy to jeden plik.",
+    "web_subtitles_track": "ścieżka w MKV",
+    "web_subtitle_downloaded_mkv": "pobrane, w pliku MKV swojego wideo",
+    "web_subtitle_in_mkv": "napisy, w pliku MKV swojego wideo"
 }

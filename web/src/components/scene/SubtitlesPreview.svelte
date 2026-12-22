@@ -1,11 +1,12 @@
 <script lang="ts">
   import Line from "../settings/Line.svelte";
   import { subtitlesProblemText } from "../../lib/errors";
+  import { languageName } from "../../lib/format";
   import { i18n, t, tn } from "../../lib/i18n.svelte";
-  import { subtitles, type SubtitlesTest } from "../../lib/subtitles.svelte";
+  import { subtitles, subtitlesPlace, type SubtitlesTest } from "../../lib/subtitles.svelte";
 
-  // The scene of the Subtitles block: a video with the subtitles it gets,
-  // then the downloads left today, or what stops them.
+  // The scene of the Subtitles block: a video with the subtitles it gets, as
+  // files next to it or as tracks of its MKV, then the downloads left today, or what stops them.
   let { test }: { test: SubtitlesTest | "testing" | null } = $props();
 
   const VIDEO = "Interstellar (2014)";
@@ -26,7 +27,12 @@
   <p class="truncate py-2 text-ink">{VIDEO}.mkv</p>
   {#each languages as code (code)}
     <p class="truncate border-t border-line py-2 pl-4 text-muted">
-      {VIDEO}<b class="font-medium text-ink">.{code}</b>.srt
+      {#if subtitlesPlace() === "mkv"}
+        <b class="font-medium text-ink">{languageName(code, i18n.language)}</b>
+        · {t("web_subtitles_track", "track of the MKV")}
+      {:else}
+        {VIDEO}<b class="font-medium text-ink">.{code}</b>.srt
+      {/if}
     </p>
   {/each}
 </div>

@@ -26,6 +26,8 @@ export interface HistoryFile {
   subtitles?: Record<string, "waiting" | "downloaded" | "not_found"> | null;
   /** A subtitle S.O.K downloaded after the rename. */
   downloaded?: boolean;
+  /** A subtitle put into the MKV of its video, or a video that got some. */
+  embedded?: boolean;
   undone: boolean;
   /** The day the S.O.K trash was emptied of it: it cannot be put back. */
   purged?: string | null;

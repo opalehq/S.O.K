@@ -1791,5 +1791,14 @@
     "web_fact_subtitles_downloaded": "Subtitles downloaded",
     "web_fact_subtitles_waiting": "Subtitles to come",
     "web_fact_subtitles_not_found": "Subtitles not found",
-    "web_subtitle_downloaded": "downloaded, follows its video"
+    "web_subtitle_downloaded": "downloaded, follows its video",
+    "web_subtitles_place": "Where to put them",
+    "web_subtitles_place_beside": "Next to the video",
+    "web_subtitles_place_mkv": "In the MKV",
+    "web_subtitles_place_link": "Not in the MKV with hard links: it would be a new file and the torrent would keep the old one. Choose Copy or Move.",
+    "web_subtitles_place_mkv_hint": "The subtitles that came with the video go in too. S.O.K writes the MKV again after the sort, in about the time of a copy, and checks it before it replaces the old one. A video that is not an MKV keeps its subtitles next to it.",
+    "web_subtitles_place_beside_hint": "Each subtitle is a file with the name of its video. In the MKV, the video and its subtitles are a single file.",
+    "web_subtitles_track": "track of the MKV",
+    "web_subtitle_downloaded_mkv": "downloaded, in the MKV of its video",
+    "web_subtitle_in_mkv": "subtitle, in the MKV of its video"
 }

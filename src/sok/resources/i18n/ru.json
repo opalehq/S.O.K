@@ -1970,5 +1970,14 @@
     "web_fact_subtitles_downloaded": "Субтитры скачаны",
     "web_fact_subtitles_waiting": "Субтитры ожидаются",
     "web_fact_subtitles_not_found": "Субтитры не найдены",
-    "web_subtitle_downloaded": "скачаны, следуют за своим видео"
+    "web_subtitle_downloaded": "скачаны, следуют за своим видео",
+    "web_subtitles_place": "Куда их поместить",
+    "web_subtitles_place_beside": "Рядом с видео",
+    "web_subtitles_place_mkv": "В MKV",
+    "web_subtitles_place_link": "Не в MKV с жёсткими ссылками: это был бы новый файл, а торрент сохранил бы старый. Выбери Копировать или Перемещать.",
+    "web_subtitles_place_mkv_hint": "Субтитры, пришедшие вместе с видео, тоже попадают внутрь. S.O.K перезаписывает MKV после сортировки, примерно за время копирования, и проверяет его, прежде чем заменить старый. Если видео не в MKV, его субтитры остаются рядом.",
+    "web_subtitles_place_beside_hint": "Каждые субтитры лежат отдельным файлом с именем своего видео. В MKV видео и его субтитры составляют один файл.",
+    "web_subtitles_track": "дорожка в MKV",
+    "web_subtitle_downloaded_mkv": "скачаны, в MKV своего видео",
+    "web_subtitle_in_mkv": "субтитры, в MKV своего видео"
 }

@@ -17,6 +17,11 @@ OpenSubtitles, downloads what fits and puts it next to the video. The History
 keeps what became of each language, and the subtitle follows its video when
 it is undone.
 
+With the "place" setting on the MKV, the task then puts the subtitles next to
+a sorted MKV into it (sok.file_operations.embed_subtitles): those it
+downloaded and those that came with the video, at once, downloads on or off.
+A subtitle that cannot go in stays next to the video.
+
 A day has a number of downloads. Once it is used, the queue waits for the time
 the service gives, in the database: a restart loses nothing. Without a network
 it tries again every RETRY seconds; with a wrong account, once the settings
@@ -29,7 +34,7 @@ import logging
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Set, Tuple
 
 from sok.apis.video.opensubtitles_api import DownloadQuotaError, OpenSubtitlesApi
 from sok.core.constants import Constants
@@ -40,6 +45,13 @@ from sok.core.exceptions import (
     APIRateLimitError,
     APIResponseError,
 )
+from sok.file_operations.embed_subtitles import (
+    EmbedError,
+    Subtitle,
+    already_in,
+    embed_subtitles,
+    embeddable,
+)
 from sok.file_operations.missing_subtitles import (
     Choice,
     choose,
@@ -47,7 +59,13 @@ from sok.file_operations.missing_subtitles import (
     subtitle_name,
     wanted,
 )
-from sok.file_operations.subtitle_language import language_from_text
+from sok.file_operations.remux import MKV
+from sok.file_operations.subtitle_language import (
+    flags_from_name,
+    language_from_name,
+    language_from_text,
+    name_words,
+)
 from sok.file_operations.track_languages import read_tracks
 from sok.file_operations.video_operations import VideoFileOperations
 from sok.server.db import Database
@@ -135,8 +153,39 @@ def _write(video: Path, choice: Choice, data: bytes) -> Optional[Path]:
     return path
 
 
+def _described(video: Path, file: str) -> Optional[Subtitle]:
+    """A subtitle file next to a video, as its name tells it; None for the
+    .sub of a VobSub, which goes with its .idx."""
+    path = Path(file)
+    if path.suffix.lower() == ".sub" and path.with_suffix(".idx").exists():
+        return None
+    ending = path.name[len(video.stem) :]
+    flags = flags_from_name(ending)
+    return Subtitle(
+        path,
+        language=language_from_name(ending),
+        forced="forced" in flags or "forces" in name_words(ending),
+        hearing_impaired=any(flag != "forced" for flag in flags),
+    )
+
+
+def _with_pairs(subtitles: List[Subtitle], files: List[str]) -> List[str]:
+    """The files of these subtitles, the .sub of a VobSub with its .idx."""
+    paths = {str(subtitle.path) for subtitle in subtitles}
+    return [
+        file
+        for file in files
+        if file in paths
+        or (
+            file.lower().endswith(".sub")
+            and str(Path(file).with_suffix(".idx")) in paths
+        )
+    ]
+
+
 class SubtitleFetcher:
-    """Download the missing subtitles, one video at a time."""
+    """Download the missing subtitles and put those of the sorted videos
+    where the settings say, one video at a time."""
 
     def __init__(
         self,
@@ -160,6 +209,8 @@ class SubtitleFetcher:
         # account, or one that ended early.
         self._renew = False
         self._tries: Dict[str, int] = {}
+        # The files a video did not take: not tried again at each pass.
+        self._refused: Set[Tuple[str, FrozenSet[str]]] = set()
         self._error: Optional[str] = None
         self._remaining: Optional[int] = None
         self._allowed: Optional[int] = None
@@ -174,7 +225,9 @@ class SubtitleFetcher:
         """What the interface shows: available (this S.O.K has a key),
         working, waiting (videos), error, and the downloads of the day."""
         with self._db.transaction() as conn:
-            waiting = conn.execute("SELECT count(*) FROM subtitle_queue").fetchone()[0]
+            waiting = conn.execute(
+                "SELECT count(*) FROM subtitle_queue WHERE what != 'null'"
+            ).fetchone()[0]
         return {
             "available": bool(api_key()),
             "working": self._working,
@@ -241,11 +294,19 @@ class SubtitleFetcher:
     def sorted(
         self, result: Dict[str, Any], prepared: Dict[str, Dict[str, Any]]
     ) -> None:
-        """Queue the videos a sort moved (from the event loop)."""
+        """Queue the videos a sort moved (from the event loop): those to look
+        for, and those whose subtitles go into them ("null")."""
+        operation = result.get("operation")
+        if not operation:
+            return
+        embeds = self._settings.embeds_subtitles()
         videos = [
-            (result["operation"], str(m["to"]), json.dumps(prepared[str(m["from"])]))
-            for m in result["moved"]
-            if result.get("operation") and str(m["from"]) in prepared
+            (operation, target, json.dumps(what))
+            for target, what in (
+                (str(m["to"]), prepared.get(str(m["from"]))) for m in result["moved"]
+            )
+            if what is not None
+            or (embeds and self._history.subtitles_beside(operation, target))
         ]
         if not videos:
             return
@@ -265,15 +326,13 @@ class SubtitleFetcher:
         with self._db.transaction() as conn:
             conn.execute("DELETE FROM subtitle_queue WHERE id = ?", (row_id,))
 
-    def _still_wanted(self, row: Any) -> bool:
-        """Whether a video is still in the queue: turning off empties it."""
+    def _again(self, row: Any) -> Any:
+        """A video of the queue as it is now, None when it left it: turning
+        off changes the queue."""
         with self._db.transaction() as conn:
-            return (
-                conn.execute(
-                    "SELECT 1 FROM subtitle_queue WHERE id = ?", (row["id"],)
-                ).fetchone()
-                is not None
-            )
+            return conn.execute(
+                "SELECT * FROM subtitle_queue WHERE id = ?", (row["id"],)
+            ).fetchone()
 
     def _put_last(self, row: Any) -> None:
         """The other videos go before one on which the service fails."""
@@ -293,7 +352,8 @@ class SubtitleFetcher:
             self._wake.set()
 
     async def settings_changed(self) -> None:
-        """Try again with the new account; turned off, the queue is emptied.
+        """Try again with the new account; turned off, nothing is looked for
+        any more: only the subtitles to put into their video stay queued.
 
         A pass may be waiting for the service: it changes its session itself.
         """
@@ -302,8 +362,15 @@ class SubtitleFetcher:
         self._remaining = self._allowed = self._reset = None
         if not self._settings.subtitles()["enabled"]:
             for row in self._queue():
-                self._history.set_subtitles(row["operation_id"], row["target"], None)
-                self._forget(row["id"])
+                if row["what"] != "null":
+                    self._history.set_subtitles(
+                        row["operation_id"], row["target"], None
+                    )
+            with self._db.transaction() as conn:
+                if self._settings.embeds_subtitles():
+                    conn.execute("UPDATE subtitle_queue SET what = 'null'")
+                else:
+                    conn.execute("DELETE FROM subtitle_queue")
         self.start()
 
     async def run(self) -> None:
@@ -334,29 +401,37 @@ class SubtitleFetcher:
         Returns:
             The seconds before the next pass; None when only start() makes one.
         """
-        if not self.enabled():
-            return None
-        rows = self._queue()
+        enabled = self.enabled()
+        rows = [row for row in self._queue() if enabled or row["what"] == "null"]
         if not rows:
             return None
         self._working = True
         stop: Optional[_Stop] = None
         self._publish()
         try:
-            for row in rows:
-                if not self._still_wanted(row):
+            for old in rows:
+                if (row := self._again(old)) is None:
                     continue
                 try:
+                    if row["what"] == "null":
+                        await self._embed(row)
+                        self._forget(row["id"])
+                        continue
                     if self._renew:
                         await self._close()
                         self._remaining = self._allowed = self._reset = None
                         stop = None
                     if stop is None:
                         stop = self._quota_used()
-                    if await self._look(row, search=stop is None):
+                    done = False
+                    try:
+                        done = await self._look(row, search=stop is None)
+                    except _Stop as reason:
+                        stop = reason
+                    # Those there already do not wait for the others.
+                    await self._embed(row)
+                    if done:
                         self._forget(row["id"])
-                except _Stop as reason:
-                    stop = reason
                 except Exception as exc:  # noqa: BLE001 - the others go on
                     logger.exception(
                         "Subtitles of %s failed", row["target"], exc_info=exc
@@ -437,6 +512,53 @@ class SubtitleFetcher:
             self._history.set_subtitles(operation, target, {**found, **states} or None)
         self._tries.pop(target, None)
         return True
+
+    async def _embed(self, row: Any) -> None:
+        """Put the subtitles next to a sorted MKV into it, if the settings say
+        so; those that cannot go in stay there."""
+        operation, target = row["operation_id"], row["target"]
+        if not self._settings.embeds_subtitles() or not target.lower().endswith(MKV):
+            return
+        files = self._history.subtitles_beside(operation, target)
+        if not files or (target, frozenset(files)) in self._refused:
+            return
+        try:
+            await asyncio.to_thread(self._put_in, operation, Path(target), files)
+        except EmbedError as exc:
+            logger.warning("Subtitles left next to %s: %s", target, exc)
+        left = self._history.subtitles_beside(operation, target)
+        if left:
+            self._refused.add((target, frozenset(left)))
+
+    def _put_in(self, operation: str, video: Path, files: List[str]) -> None:
+        found = [s for file in files if (s := _described(video, file)) is not None]
+        # Undone, then sorted again: the video came back with them inside. The
+        # same file as then, and a track like it still there: a subtitle
+        # corrected since goes in as a new one.
+        before = self._history.put_in_before(operation, str(video))
+        inside = [
+            s
+            for s in found
+            if before.issuperset(_with_pairs([s], files)) and already_in(video, s)
+        ]
+        if inside:
+            with self._history.embedding(
+                operation, str(video), _with_pairs(inside, files)
+            ):
+                pass
+        good, refused = embeddable(video, [s for s in found if s not in inside])
+        for reason in refused:
+            logger.warning("Subtitle left next to %s: %s", video, reason)
+        if not good:
+            return
+        embed_subtitles(
+            video,
+            good,
+            margin=int(self._settings.value("free_space_margin_gb")) * 1000**3,
+            guard=self._history.embedding(
+                operation, str(video), _with_pairs(good, files)
+            ),
+        )
 
     def _lacks(self, video: Path, languages: List[str]) -> List[str]:
         return wanted(video, read_tracks(str(video)), languages, self._extensions)

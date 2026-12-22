@@ -486,7 +486,7 @@ class Renamer:
             )
             return
         self._finish(rename_id, DONE, None, result)
-        if self.subtitles is not None and prepared:
+        if self.subtitles is not None:
             try:
                 self.subtitles.sorted(result, prepared)
             except Exception as exc:  # noqa: BLE001 - the sort is done
