@@ -1555,9 +1555,10 @@
           {t("web_library_undo_hint_2", "from the History.")}
           {#each Object.entries(done.result.left) as [id, reason] (id)}
             <br /><span class="text-caution">
-              {rowTitle(done.findings.find((f) => f.id === id) ?? findings[0])}: {leftReason(
-                reason,
-              )}.
+              {t("web_library_left_line", "{title}: {reason}.", {
+                title: rowTitle(done.findings.find((f) => f.id === id) ?? findings[0]),
+                reason: leftReason(reason),
+              })}
             </span>
           {/each}
         {:else}

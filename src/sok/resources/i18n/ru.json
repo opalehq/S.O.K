@@ -1217,6 +1217,7 @@
     "web_library_series_episodes": "{series} · эпизодов: {episodes}",
     "web_library_books_comics": "{n} · комиксов: {comics}",
     "web_library_next": "Следующая проверка",
+    "web_library_left_line": "{title}: {reason}.",
     "web_library_left_changed": "изменено после проверки",
     "web_library_left_occupied": "другой файл носит это имя",
     "web_library_left_not_empty": "папка больше не пуста",
