@@ -221,6 +221,11 @@ export function seedboxProblemText(code: string, detail = ""): string {
   switch (code) {
     case "unreachable":
       return t("web_seedbox_unreachable", "Nothing answers at this address on this port.");
+    case "sftp_port":
+      return t(
+        "web_seedbox_sftp_port",
+        "This port speaks SFTP, not FTP. Choose SFTP, or another port.",
+      );
     case "refused":
       return detail
         ? t(

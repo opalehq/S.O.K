@@ -62,6 +62,7 @@ KIND_NAMES = {
 # Why the seedbox stopped (server/seedbox.py), {host} in the text.
 SEEDBOX_ERRORS = {
     "unreachable": "Nothing answers at {host}.",
+    "sftp_port": "{host} speaks SFTP on this port, not FTP: choose SFTP in the settings.",
     "refused": "{host} refused the login.",
     "host_key_changed": "The key of {host} changed: check it in the settings.",
     "certificate": "The certificate of {host} is not valid.",

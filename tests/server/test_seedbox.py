@@ -11,10 +11,12 @@
 """The seedbox engine against real small SFTP, FTP and FTPS servers."""
 
 import asyncio
+import contextlib
 import datetime
 import ipaddress
 import json
 import os
+import socket
 import sqlite3
 import ssl
 import threading
@@ -1154,21 +1156,40 @@ def test_the_runner_waits_its_minutes(tmp_path, db):
     assert not runner._due() and runner._last_pass is None
 
 
-def test_a_server_that_does_not_speak_ftp(tmp_path):
-    """A greeting that is not FTP gives unreachable, not an exception."""
-    import socket
-
-    listener = socket.socket()
-    listener.bind(("127.0.0.1", 0))
-    listener.listen(1)
+@contextlib.contextmanager
+def _greeting(line, close=False):
+    """A server that says one line, then waits or closes."""
+    listener = socket.create_server(("127.0.0.1", 0))
+    kept = []
 
     def greet():
         conn, _ = listener.accept()
-        conn.sendall(b"SSH-2.0-OpenSSH_9.6\r\n")
-        conn.close()
+        conn.sendall(line)
+        kept.append(conn)
+        if close:
+            conn.close()
 
     thread = threading.Thread(target=greet, daemon=True)
     thread.start()
-    box = _box(tmp_path, "ftp", listener.getsockname()[1])
-    assert asyncio.run(check_connection(box)).error == "unreachable"
+    yield listener.getsockname()[1]
+    thread.join(5)
+    for conn in kept:
+        conn.close()
     listener.close()
+
+
+def test_a_server_that_does_not_speak_ftp(tmp_path):
+    """A greeting that is not FTP gives unreachable, not an exception."""
+    with _greeting(b"HTTP/1.1 400 Bad Request\r\n", close=True) as port:
+        box = _box(tmp_path, "ftp", port)
+        assert asyncio.run(check_connection(box)).error == "unreachable"
+
+
+@pytest.mark.parametrize("protocol", ["ftp", "ftps"])
+def test_an_sftp_port_is_told_at_once(tmp_path, protocol):
+    """An SSH server keeps the line open: no wait until the timeout."""
+    with _greeting(b"SSH-2.0-OpenSSH_9.6\r\n") as port:
+        start = time.monotonic()
+        report = asyncio.run(check_connection(_box(tmp_path, protocol, port)))
+    assert report.error == "sftp_port"
+    assert time.monotonic() - start < 5

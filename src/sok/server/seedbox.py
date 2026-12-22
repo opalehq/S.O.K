@@ -92,7 +92,8 @@ _PARTIAL = (".part", ".partial", ".!qb", ".!ut", ".crdownload", ".download")
 class SeedboxError(Exception):
     """The seedbox cannot be used: `code` says why, for the screens.
 
-    Codes: unreachable, refused (user, password or key), host_key_changed,
+    Codes: unreachable, sftp_port (FTP asked on a port that speaks SFTP),
+    refused (user, password or key), host_key_changed,
     no_folder, certificate, arrival (the arrival folder cannot be written),
     cut (the connection dropped during a transfer).
     """
@@ -421,6 +422,24 @@ class SftpClient:
 # ----------------------------------------------------------------- FTP(S)
 
 
+class _Ftp(ftplib.FTP):
+    """An FTP connection that recognizes an SFTP server at its greeting.
+
+    An SFTP server says "SSH-2.0-…" first. ftplib takes the dash for an
+    answer in several lines and waits for the rest until the timeout.
+    """
+
+    def getline(self) -> str:
+        line = super().getline()
+        if line.startswith("SSH-"):
+            raise SeedboxError("sftp_port", line)
+        return line
+
+
+class _Ftps(_Ftp, ftplib.FTP_TLS):
+    """The same in FTPS: the greeting comes before the encryption."""
+
+
 class FtpClient:
     """A seedbox in FTP or FTPS, with ftplib in a thread."""
 
@@ -437,13 +456,16 @@ class FtpClient:
         def connect() -> ftplib.FTP:
             ftp: ftplib.FTP
             if box.protocol == "ftps":
-                ftp = ftplib.FTP_TLS(
+                ftp = _Ftps(
                     context=context or ssl.create_default_context(), timeout=TIMEOUT
                 )
             else:
-                ftp = ftplib.FTP(timeout=TIMEOUT)
+                ftp = _Ftp(timeout=TIMEOUT)
             try:
                 ftp.connect(box.host, box.real_port)
+            except SeedboxError:
+                ftp.close()
+                raise
             except ssl.SSLCertVerificationError as exc:
                 raise SeedboxError("certificate", str(exc)) from exc
             except (OSError, EOFError, ftplib.Error) as exc:
