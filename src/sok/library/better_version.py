@@ -59,7 +59,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 from sok.core.batch import normalize_title
 from sok.core.editions import edition_key, edition_of, split_edition
 from sok.core.history import HistoryStore, Journal, Move
-from sok.file_operations.remux import mkvmerge_path
+from sok.file_operations.remux import RemuxError, mkvmerge_path
 from sok.file_operations.subtitle_language import language_from_name
 from sok.file_operations.subtitles import SUBTITLE_EXTENSIONS
 from sok.library.checks import MOVIE_PART
@@ -272,12 +272,12 @@ def _codec_rank(codec: str) -> int:
     return 0
 
 
-def quality_of_file(path: Path) -> Optional[Quality]:
-    """The resolution and codec of a video, read by mkvmerge; None when
-    MKVToolNix is missing or off, or cannot read it."""
-    program = mkvmerge_path()
-    if program is None:
-        return None
+def identify(program: str, path: Path, timeout: int) -> Dict[str, Any]:
+    """What mkvmerge reads of a file.
+
+    Raises:
+        RemuxError: It cannot be read, or not in time.
+    """
     try:
         result = subprocess.run(
             [program, "--identification-format", "json", "--identify", str(path)],
@@ -285,14 +285,29 @@ def quality_of_file(path: Path) -> Optional[Quality]:
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=READ_TIMEOUT,
+            timeout=timeout,
             check=False,
         )
         info = json.loads(result.stdout)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        logger.info("Better version: cannot read %s: %s", path, exc)
+        logger.info("Cannot read the quality of %s: %s", path, exc)
+        raise RemuxError(f"Cannot read {path}: {exc}") from exc
+    if not isinstance(info, dict):
+        raise RemuxError(f"Cannot read {path}")
+    return info
+
+
+def quality_of_file(path: Path) -> Optional[Quality]:
+    """The resolution and codec of a video, read by mkvmerge; None when
+    MKVToolNix is missing or off, or cannot read it."""
+    program = mkvmerge_path()
+    if program is None:
         return None
-    tracks = info.get("tracks") if isinstance(info, dict) else None
+    try:
+        info = identify(program, path, READ_TIMEOUT)
+    except RemuxError:
+        return None
+    tracks = info.get("tracks")
     for track in tracks or []:
         if not isinstance(track, dict) or track.get("type") != "video":
             continue

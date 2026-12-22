@@ -11,11 +11,12 @@
 """The check of the library: /api/library and its actions.
 
 An error gives a code in "detail": already_running, scan_running,
-rename_running, no_destination, not_running (409); unknown_finding (404);
+rename_running, no_destination, not_running (409); unknown_finding,
+unknown_item (404);
 not_unidentified, unknown_candidate, empty_search (422).
 """
 
-from typing import Dict, List, Optional
+from typing import Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
@@ -26,6 +27,7 @@ from sok.server.library import Library, LibraryError
 router = APIRouter(prefix="/api", dependencies=[Depends(require_login)])
 
 STATUS_OF = {
+    "unknown_item": status.HTTP_404_NOT_FOUND,
     "unknown_finding": status.HTTP_404_NOT_FOUND,
     "not_unidentified": status.HTTP_422_UNPROCESSABLE_CONTENT,
     "unknown_candidate": status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -42,7 +44,9 @@ class FixRequest(BaseModel):
 
 
 class LeaveRequest(BaseModel):
-    id: str
+    # One finding, or all those of a series or a season.
+    id: Optional[str] = None
+    ids: List[str] = []
     # False: show it again.
     left: bool = True
 
@@ -76,6 +80,24 @@ def last_check(request: Request) -> dict:
     """The running check, the last report with its findings, the next
     automatic check."""
     return library(request).summary()
+
+
+@router.get("/library/items")
+def items(
+    request: Request, media_type: Literal["movies", "tv", "music", "books"]
+) -> dict:
+    """What the library holds of a media type: one item per movie, series,
+    album or book, without its files."""
+    return {"items": library(request).items(media_type)}
+
+
+@router.get("/library/items/{item_id}")
+def item(item_id: str, request: Request) -> dict:
+    """An item with its files, and the languages of a movie."""
+    try:
+        return library(request).item(item_id)
+    except LibraryError as exc:
+        raise _error(exc)
 
 
 @router.post("/library/check", status_code=status.HTTP_202_ACCEPTED)
@@ -112,7 +134,9 @@ async def fix(fix: FixRequest, request: Request) -> dict:
 def leave(leave: LeaveRequest, request: Request) -> dict:
     """Leave a finding as it is, or show it again."""
     try:
-        library(request).leave(leave.id, leave.left)
+        library(request).leave(
+            leave.ids or ([leave.id] if leave.id else []), leave.left
+        )
     except LibraryError as exc:
         raise _error(exc)
     return library(request).summary()

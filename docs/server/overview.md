@@ -107,6 +107,7 @@ pull it without logging in.
 | `server/notify.py`                            | `Notifier`: the events to each target (Discord, ntfy, Gotify, Telegram, e-mail, Apprise, Jellyfin, Plex, a webhook, a script); the queue |
 | `server/notify_render.py`                     | What a notification says (`message()`), and how each service shows it                       |
 | `server/library.py`, `server/api/library.py`  | `Library`: the check of the library, its last report, its fixes, the night work; its routes |
+| `server/shelves.py`                           | `Shelves`: what the library holds (`library_items`, `library_files`) and the quality read in the files (`library_quality`) |
 | `server/seedbox.py`                           | `Fetcher`: one pass that fetches the finished files of a seedbox; `check_connection()`      |
 | `server/flac.py`                              | `FlacReader`: the fake FLAC check of the new tracks, in the background                      |
 | `server/tracks.py`                            | `TrackCache`: the audio and subtitle tracks of the videos read by an analysis; what a row says of them |
@@ -159,10 +160,12 @@ JSON under `/api`. FastAPI's own `/docs` page is turned off.
 | `GET /api/processed`                   | Yes   | The files already processed (see [Files already processed](#files-already-processed))                                            |
 | `POST /api/processed/forget`           | Yes   | `{paths}`: the next analysis takes these files again; answers `{"forgotten"}`                                                    |
 | `GET /api/library`                     | Yes   | The library check: running, last report, next weekly check (see [Library check](#library-check))                                 |
+| `GET /api/library/items`               | Yes   | `?media_type=` `movies`, `tv`, `music` or `books`: every item the library holds, without its files                               |
+| `GET /api/library/items/{id}`          | Yes   | One item with its files (`held`) and, for a movie, its `languages`; `404` `unknown_item`                                         |
 | `POST /api/library/check`              | Yes   | Starts a check (`202`); `409` with `already_running`, `scan_running`, `rename_running` or `no_destination`                       |
 | `POST /api/library/stop`               | Yes   | Stops the running check; the report before it stays (`409` `not_running`)                                                        |
 | `POST /api/library/fix`                | Yes   | `{ids, keep?}`: fixes findings as one operation of the history; answers `{fixed, left, operation}`                               |
-| `POST /api/library/leave`              | Yes   | `{id, left?}`: leaves a finding as it is, or shows it again (`left: false`)                                                      |
+| `POST /api/library/leave`              | Yes   | `{id, left?}` or `{ids, left?}`: leaves findings as they are, or shows them again (`left: false`)                                |
 | `POST /api/library/choose`             | Yes   | `{id, candidate?, searched?}`: which series or album an `unidentified` finding is, looked up at once                             |
 | `POST /api/library/search`             | Yes   | `{id, title?, artist?, album?}`: searches by hand the series or album of an `unidentified` finding (`details.searched`)          |
 | `GET /api/seedbox`                     | Yes   | The seedbox: `settings` (no password, no key) and `status` (see [Seedbox](#seedbox))                                             |
@@ -237,7 +240,8 @@ interface at each change and sends the `/api` requests to the server.
 | `src/lib/scan.svelte.ts`     | The summary of the analysis, kept live by `listen()` (`GET /api/events`); `startScan()`, `confirmType()`                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `src/lib/rows.ts`            | `loadRows()`, `changeRow()`, `searchRow()`, `posterUrl()`, `bigPosterUrl()`, `matchOf()`, `titleOf()`, and what the screens read from the names: `episodeCode()`, `episodeTitle()`, `seasonsOf()`, `trackOf()`, `formatOf()`, `platformOf()`                                                                                                                                                                                                                                                                                                                                   |
 | `src/lib/renames.svelte.ts`  | The last rename, kept live by the `rename` and `progress` events; `startRename()`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `src/lib/library.svelte.ts`  | The library check (`GET /api/library`), kept live by the `library` events; `startCheck()`, `stopCheck()`, `fixFindings()`, `leaveFinding()`, `chooseIdentity()`, `searchIdentity()` |
+| `src/lib/library.svelte.ts`  | The library check (`GET /api/library`), kept live by the `library` events; `startCheck()`, `stopCheck()`, `fixFindings()`, `leaveFindings()`, `chooseIdentity()`, `searchIdentity()` |
+| `src/lib/contents.svelte.ts` | What the library holds (`GET /api/library/items`): `loadItems()`, `loadItem()`, `sortItems()`, the seasons with what is missing, the texts of the posters (tested)                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `src/lib/history.ts`         | `loadHistory()`, `undo()`, `loadProcessed()`, `forgetProcessed()`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `src/lib/settings.svelte.ts` | `loadSettings()`, `saveSettings(change)`, `testKey(service, key?, secret?)`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `src/lib/theme.svelte.ts`    | The theme of the browser (`dark`, the default, `light` or `system`, in `localStorage`; the old `orange` becomes `light`), set as `data-theme` on `<html>`; `startTheme()`, `chooseTheme()`                                                                                                                                                                                                                                                                                                                                                                                     |
@@ -1245,17 +1249,26 @@ analysis or a rename, which answer `library_running` meanwhile. A check:
 4. keeps the report in the `options` table (`library_report`: `date`,
    `finished`, `auto` and the report with its series and albums), so it stays
    after a restart. A check stopped (`POST /api/library/stop`) or failed keeps
-   the one before.
+   the one before;
+5. keeps what the library holds (`Shelves`), then reads in the files the
+   quality their names do not tell, once per file (its size and date tell a
+   change, so a renamed file is not read again). It is long the first time:
+   the report is already there, this step is out of the slot of `Jobs` (one can
+   sort and fix meanwhile), and stopping keeps what was read.
 
 `GET /api/library` answers `running` (`null`, or `started`, `auto`, `phase`:
-`purge`, `read`, `flac` or `online`, the `folder` read and the `folders` read
+`purge`, `read`, `flac`, `online` or `quality`, the `folder` read and the `folders` read
 so far, the lossless tracks read with `done` and `total` in the `flac` phase,
-the `media_type` looked up online with `done` and `total`), `error` (`failed`
+the `media_type` looked up online or the files whose quality is read, with
+`done` and `total`), `error` (`failed`
 or `null`), `last` (`date`, `finished`, `auto`), `next` (the next weekly
 check, local time, or `null`), `counts` (the last count of the library for
-the home page, or `null`: see below) and `report` (`roots`, `counts`, `findings`,
+the home page, or `null`: see below), `contents` (how many items of each
+media type and their size, or `null` before the first check that lists them)
+and `report` (`roots`, `counts`, `findings`,
 `online`, `complete`). Each finding adds `ready` (`is_ready()`: "Fix" takes it
-as it is) and `left` (left as it is). The events send the same without the
+as it is), `left` (left as it is) and `item` (the id of the item it is
+about, or `null`). The events send the same without the
 report, at most every 0.25 s.
 
 The Analysis page shows "Your library" between the sources and the disks,
@@ -1265,7 +1278,10 @@ the books; the menu keeps every type):
 `sok.library.counts`, kept in `options` (`library_counts`). The task of
 `Library` counts at start, then each minute when the history changed since
 (`counts_due()`: a rename, an undo, a fix) and no check runs; a check counts
-too. Each count sends a `library` event.
+too. Each count sends a `library` event, and brings the contents up to date:
+only the files that came since get their quality and poster. A count gives way
+to a check or a fix started meanwhile. The files of a folder that cannot be
+read (a disk unplugged) stay listed.
 
 - **Fix.** `POST /api/library/fix` with `{ids, keep?}` runs `fix_findings()`
   in the slot: one operation of the history, kind `library`. `keep` gives the
@@ -1298,7 +1314,15 @@ too. Each count sends a `library` event.
   (`library_purged_on`).
 
 **The screen.** `Library.svelte` (`/library`, the library icon of the
-navigation) shows the last report, by media type, with the words of each
+navigation) shows "Everything": the posters of a media type
+(`components/library/Posters`), each with its quality or its episodes and, in
+amber, what to look at. The search and the order are done in the browser. A
+poster opens its item in the scene (`components/library/ItemScene`): the
+quality, the size, the paths, the seasons with the missing episodes in their
+place (its files are asked when it opens), the points about it, "Fix this
+series" and "Leave this series", and the same for the points of a season.
+
+"To look at" shows the last report, by media type, with the words of each
 action (To the trash, Rename, Move, Delete, To pick, To identify, For info,
 Left) and filters by state. The scene shows the point open: the copy kept of
 a duplicate (to change), the new name or folder, what a series or album

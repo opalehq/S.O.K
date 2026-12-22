@@ -818,6 +818,7 @@ def check_library(
     settings: Dict[str, str],
     progress: Optional[Callable[[Path], None]] = None,
     flac: Optional[Callable[[List[Path]], Mapping[Path, Any]]] = None,
+    held: Optional[Callable[[Mapping[str, List[LibraryFile]]], None]] = None,
 ) -> LibraryReport:
     """Check the destination folders.
 
@@ -830,6 +831,8 @@ def check_library(
         flac: The fake FLAC check (flac_check.check_files with its cache),
             given the music files once they are all read; it returns the
             trueflac verdict of each lossless track. None: not checked.
+        held: Given the media files read, by media type (the extras left
+            out), to list what the library holds (contents.py).
 
     Returns:
         The report. A destination folder that is gone is listed as not
@@ -858,6 +861,8 @@ def check_library(
                 files[file.media_type].append(file)
         report.findings.extend(_check_folders(inventory))
 
+    if held:
+        held(files)
     counts = report.counts
     counts.movies = len(files[MOVIES])
     counts.episodes = len(files[TV])

@@ -357,6 +357,11 @@ class LibraryReport:
             root.available and not root.unreadable for root in self.roots
         ) and not any(state in ONLINE_STOPPED for state in self.online.values())
 
+    @property
+    def complete_folders(self) -> bool:
+        """True when every destination folder is there and could be read."""
+        return all(root.available and not root.unreadable for root in self.roots)
+
     def sort(self) -> None:
         """Order the findings by media type, kind, then title."""
         self.findings.sort(
