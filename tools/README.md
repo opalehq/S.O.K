@@ -16,7 +16,8 @@ python tools/verify_i18n.py
 
 **Functionality:**
 
-- Recursively scans the `src/` folder looking for `tr("key", ...)` calls.
+- Recursively scans the `src/` folder looking for `tr("key", ...)` calls, and
+  `web/src` for `t("key", ...)` calls and the keys of the pages.
 - Compares these keys with those present in `src/sok/resources/i18n/*.json`.
 - Reports missing translations or obsolete keys.
 

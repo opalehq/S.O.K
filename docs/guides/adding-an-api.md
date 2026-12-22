@@ -100,4 +100,4 @@ encrypted.
 
 Add tests that mock the HTTP responses (see `tests/mock/test_tmdb_mock.py` and
 `tests/unit/test_api_session.py`), then try the service in the app: select it in
-_Settings → API keys → Preferred API_ and run a search.
+_Settings → Sources → Searched first_ and run a search.

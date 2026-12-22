@@ -19,6 +19,9 @@ puts what it renames, and lists what to look at. It is the core of the
 | `sok/library/better_version.py` | `find_existing()`, `judge()`, `retire()`: a new copy against the one the library has |
 | `sok/library/checks.py`         | `check_library()`: the inventory of each folder, then the checks                     |
 | `sok/library/contents.py`       | `list_contents()`: every movie, series, album and book held, with its quality        |
+| `sok/library/copies.py`         | The rules of a copy the library already has: its state, what a sort takes            |
+| `sok/library/counts.py`         | `count_library()`: what the library holds, for the home pages                        |
+| `sok/library/episodes.py`       | Which episode a file without `S02E05` in its name is                                 |
 | `sok/library/flac_check.py`     | `check_files()`, `FlacChecks`: the fake FLAC check with trueflac, and its cache      |
 | `sok/library/inventory.py`      | `take_inventory()`: the files and folders of one destination folder                  |
 | `sok/library/names.py`          | `follows_format()`: whether a name follows the name format of the settings           |

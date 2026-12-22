@@ -74,7 +74,7 @@ The manager passes every response through an adapter
 the service. `get_media_manager()` always returns the same instance. It reads
 the settings and the keys of your environment (see
 [Set up a development environment](/getting-started/setup/)), so the API it uses
-for music depends on your _Preferred API_ setting. APIs without a key are
+for music depends on your _Searched first_ choice. APIs without a key are
 skipped with a warning in the log.
 
 ## Media and content types
