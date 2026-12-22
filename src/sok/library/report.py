@@ -256,6 +256,9 @@ class SeriesItem:
         tmdb_id: The TMDB id written in the name ("{tmdb-95396}"), if any.
         folder: Its folder, or None.
         episodes: The episode numbers of each season the library holds.
+        shown: The title its episodes get in a proposed name.
+        unnumbered: The files in a season folder whose name has no "S02E05",
+            by path, with the season of the folder.
     """
 
     name: str
@@ -264,6 +267,8 @@ class SeriesItem:
     tmdb_id: Optional[str] = None
     folder: Optional[str] = None
     episodes: Dict[int, Set[int]] = field(default_factory=dict)
+    shown: str = ""
+    unnumbered: Dict[str, int] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -273,6 +278,8 @@ class SeriesItem:
             "tmdb_id": self.tmdb_id,
             "folder": self.folder,
             "episodes": {str(s): sorted(e) for s, e in self.episodes.items()},
+            "shown": self.shown,
+            "unnumbered": dict(self.unnumbered),
         }
 
     @classmethod
@@ -284,6 +291,8 @@ class SeriesItem:
             tmdb_id=data.get("tmdb_id"),
             folder=data.get("folder"),
             episodes={int(s): set(e) for s, e in (data.get("episodes") or {}).items()},
+            shown=data.get("shown") or "",
+            unnumbered=dict(data.get("unnumbered") or {}),
         )
 
 

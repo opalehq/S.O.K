@@ -26,6 +26,8 @@ from sok.server.jobs import LIBRARY
 class Fake:
     """Services that know two series named The Office."""
 
+    language = "en"
+
     def __init__(self):
         self.calls = []
 

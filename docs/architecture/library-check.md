@@ -168,6 +168,35 @@ the folder use (`_series_titles()`: "Beautés désespérées" in a "Desperate
 Housewives" folder), the folder name on a tie or when no episode tells one,
 so a rename never gives a series two titles.
 
+**Episodes without a code.** `Season 2/05 - The Title.mkv` has no `S02E05`:
+the offline check reports its name without a `target`, and keeps it in
+`SeriesItem.unnumbered`. The online check then asks TMDB for the season
+(one request per season, the same one as for the missing episodes, cached
+per language) and `sok/library/episodes.py` says which episode each file is:
+the season of the folder, the number of the name (`05`, `Episode 5`, `E05`,
+`2x05`, `Series - 05`), the title of TMDB, or the one of the file when TMDB
+has none ("Episode 5"). A number that counts over the whole series is
+converted with the episode counts of the seasons before. Such a finding has
+`details.named_by` = `tmdb`, and its episode counts as held.
+
+A wrong name is worse than none, so nothing is proposed for a whole folder
+when:
+
+- the series is not identified without a doubt;
+- a number is not in the season of the folder, or appears twice;
+- the numbers can be read both ways (in the season, over the series) and
+  the titles do not settle it;
+- a file has the title of another episode, or fewer than one title in three
+  is the one of TMDB. File titles in another language than the app fall in
+  this case.
+
+A folder that is not a season and nothing else (`Season 4 Part 2`,
+`Season 1 - Extras`) is left as it is. A file with no number, two numbers, a
+year, two episodes (`01-02`, `E05E06`) or a word such as OVA, Special or
+Trailer before its number is left out, as is an episode another file already
+is. When a file stays unknown, a season without any coded episode is not
+compared: the file may be the episode that seems to be missing.
+
 **Season folders.** An episode whose season (`S02E01`) is not the one of its
 folder (`Season 1`) gets the folder of its season next to it as `target`, or
 a new one in the same style (`Season 02` next to `Season 01`).

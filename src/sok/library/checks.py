@@ -101,6 +101,9 @@ SEASON_FOLDER = re.compile(
     r"^(?:season|saison|staffel|temporada|stagione|sezon|series|s)[\s._\-]*(\d{1,3})\b",
     re.IGNORECASE,
 )
+# What may follow the number of a folder that is a season and nothing else:
+# "Season 1 (1997)". Not "Season 4 Part 2", nor "Season 1 - Extras".
+WHOLE_SEASON = re.compile(r"\W*(?:(?:19|20)\d{2})?\W*")
 # "Doctor Who (2005)": the year is not part of the series.
 YEAR_END = re.compile(r"[\s._\-]*\(?((?:19|20)\d{2})\)?$")
 # "2001 - Discovery": the year before an album.
@@ -423,6 +426,7 @@ def _check_tv(
                     folder=str(file.root / file.relative.parts[0])
                     if in_folder
                     else None,
+                    shown=series_titles.get(series_key, title),
                 )
             number, episodes = _episode_numbers(file.path.stem, season, episode)
             if number is not None and episodes:
@@ -432,6 +436,16 @@ def _check_tv(
             groups[key].append([file])
             titles.setdefault(key, f"{series_name} S{season:02d}E{episode:02d}")
         folder = SEASON_FOLDER.match(file.path.parent.name)
+        if (
+            folder
+            and series_key
+            and (season is None or episode is None)
+            and len(file.relative.parts) > 2
+            and int(folder.group(1))
+            and WHOLE_SEASON.fullmatch(folder.string[folder.end() :])
+        ):
+            # The online check may tell which episode it is.
+            series[series_key].unnumbered[str(file.path)] = int(folder.group(1))
         if (
             folder
             and season is not None

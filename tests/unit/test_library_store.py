@@ -34,6 +34,8 @@ from sok.library.store import (
 class Fake:
     """Services that know two series named The Office."""
 
+    language = "en"
+
     def has(self, media_type):
         return True
 
