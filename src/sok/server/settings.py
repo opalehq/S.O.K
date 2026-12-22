@@ -231,6 +231,11 @@ NOTIFY_FIELDS = {
     # Apprise: an address of any service it knows (pover://, matrix://…).
     "apprise_url": True,
 }
+# Encrypted like those of the seedbox (ConfigManager.fernet).
+NOTIFY_SECRETS = tuple(field for field, secret in NOTIFY_FIELDS.items() if secret)
+# In the options table while old secrets, now encrypted, may still be in
+# the file as they were typed.
+COMPACT_OPTION = "compact_pending"
 NOTIFY_URLS = (
     "discord_url",
     "webhook_url",
@@ -339,6 +344,7 @@ class Settings:
     def __init__(self, db: Database, config: ConfigManager) -> None:
         self._db = db
         self._config = config
+        self._encrypt_old_secrets()
 
     # ------------------------------------------------------------ Folders
 
@@ -463,15 +469,51 @@ class Settings:
     # ------------------------------------------------------ Notifications
 
     def notify_values(self) -> Dict[str, str]:
-        """The notification fields that are set, secrets included (for the
-        server only)."""
+        """The notification fields that are set, secrets decrypted (for the
+        server only). A secret that cannot be read is not set."""
         with self._db.transaction() as db:
-            return {
+            values = {
                 row["key"][len("notify_") :]: json.loads(row["value"])
                 for row in db.execute(
                     "SELECT key, value FROM options WHERE substr(key, 1, 7) = 'notify_'"
                 )
             }
+        for field in NOTIFY_SECRETS:
+            if field in values:
+                values[field] = self._decrypt(values[field])
+                if not values[field]:
+                    del values[field]
+        return values
+
+    def _encrypt_old_secrets(self) -> None:
+        """Encrypt the notification secrets that S.O.K Server 1.7 and before
+        kept as they were typed, and take them out of the file: at the next
+        start when it cannot be done now."""
+        with self._db.transaction() as db:
+            old = [
+                (field, value)
+                for field in NOTIFY_SECRETS
+                for row in db.execute(
+                    "SELECT value FROM options WHERE key = ?", (f"notify_{field}",)
+                )
+                if not (value := json.loads(row["value"])).startswith("ENC:")
+            ]
+            for field, value in old:
+                db.execute(
+                    "UPDATE options SET value = ? WHERE key = ?",
+                    (json.dumps(self._encrypt(value)), f"notify_{field}"),
+                )
+            if old:
+                db.execute(
+                    "INSERT OR REPLACE INTO options (key, value) VALUES (?, 'true')",
+                    (COMPACT_OPTION,),
+                )
+            pending = db.execute(
+                "SELECT 1 FROM options WHERE key = ?", (COMPACT_OPTION,)
+            ).fetchone()
+        if pending and self._db.compact():
+            with self._db.transaction() as db:
+                db.execute("DELETE FROM options WHERE key = ?", (COMPACT_OPTION,))
 
     def notifications(self) -> Dict[str, Any]:
         """What the settings show of the notifications: the addresses, and
@@ -795,6 +837,8 @@ class Settings:
                     value.strip().rstrip("/") if key in NOTIFY_URLS else value.strip()
                 )
                 if value:
+                    if key in NOTIFY_SECRETS:
+                        value = self._encrypt(value)
                     db.execute(
                         "INSERT OR REPLACE INTO options (key, value) VALUES (?, ?)",
                         (f"notify_{key}", json.dumps(value)),

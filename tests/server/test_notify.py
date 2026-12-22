@@ -9,13 +9,16 @@
 #
 # ===----------------------------------------------------------------------=== #
 import json
+import sqlite3
 import sys
 import time
 
 import pytest
+from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
 from sok.server.app import create_app
+from sok.server.settings import Settings
 
 
 @pytest.fixture
@@ -115,6 +118,95 @@ def test_the_secrets_are_never_sent_back(client):
     text = json.dumps(client.get("/api/settings").json())
     for secret in ("abc", "jelly-key", "plex-token", "hooks.example"):
         assert secret not in text
+
+
+class FullDisk:
+    """A connection whose disk has no room for a compacted file."""
+
+    def __init__(self, connection):
+        self._connection = connection
+
+    def __enter__(self):
+        return self._connection.__enter__()
+
+    def __exit__(self, *error):
+        return self._connection.__exit__(*error)
+
+    def execute(self, sql, *args):
+        if sql == "VACUUM":
+            raise sqlite3.OperationalError("database or disk is full")
+        return self._connection.execute(sql, *args)
+
+
+SECRETS = (b"webhooks/1/abc", b"jelly-key", b"plex-token", b"hooks.example")
+
+
+def test_the_secrets_are_encrypted_in_the_database(client, tmp_path):
+    notify(client, **ALL)
+
+    kept = (tmp_path / "sok.db").read_bytes()
+    assert not [secret for secret in SECRETS if secret in kept]
+    assert b"http://jellyfin:8096" in kept
+    values = client.app.state.settings.notify_values()
+    assert values == {**ALL, "jellyfin_url": "http://jellyfin:8096"}
+
+
+def test_the_secrets_of_an_older_version_are_encrypted_at_the_start(client, tmp_path):
+    """1.7 kept them as typed; what it replaced is still in the file too."""
+    state = client.app.state
+    for value in ("https://hooks.example/replaced" * 9, ALL["webhook_url"]):
+        with state.db.transaction() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO options VALUES (?, ?)",
+                ("notify_webhook_url", json.dumps(value)),
+            )
+    assert b"hooks.example" in (tmp_path / "sok.db").read_bytes()
+
+    settings = Settings(state.db, state.config)
+
+    assert b"hooks.example" not in (tmp_path / "sok.db").read_bytes()
+    assert settings.notify_values() == {"webhook_url": ALL["webhook_url"]}
+    # Done once: the next start changes nothing.
+    before = (tmp_path / "sok.db").read_bytes()
+    Settings(state.db, state.config)
+    assert (tmp_path / "sok.db").read_bytes() == before
+
+
+def test_a_secret_of_another_installation_is_not_set(client):
+    """A database moved without its key: the secret is to type again."""
+    notify(client, **ALL)
+    client.app.state.config.fernet = Fernet(Fernet.generate_key())
+
+    shown = client.get("/api/settings").json()["notifications"]
+
+    assert shown["discord"] == {"set": False}
+    assert shown["jellyfin"] == {"url": "http://jellyfin:8096", "set": False}
+
+
+def test_a_compaction_that_fails_is_tried_again_at_the_next_start(
+    client, tmp_path, caplog
+):
+    state = client.app.state
+    with state.db.transaction() as db:
+        db.execute(
+            "INSERT INTO options VALUES (?, ?)",
+            ("notify_webhook_url", json.dumps(ALL["webhook_url"])),
+        )
+    real = state.db._connection
+    state.db._connection = FullDisk(real)
+
+    settings = Settings(state.db, state.config)
+
+    assert "could not be compacted" in caplog.text
+    assert settings.notify_values() == {"webhook_url": ALL["webhook_url"]}
+
+    state.db._connection = real
+    Settings(state.db, state.config)
+
+    assert b"hooks.example" not in (tmp_path / "sok.db").read_bytes()
+    with state.db.transaction() as db:
+        kept = db.execute("SELECT 1 FROM options WHERE key = 'compact_pending'")
+        assert kept.fetchone() is None
 
 
 def test_an_empty_value_removes_a_target(client):

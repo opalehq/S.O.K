@@ -1490,7 +1490,11 @@ settings (`NOTIFY_EVENTS`):
 - **Where they are kept**: the `options` table (`notify_<field>`). The URL of
   Discord, of the webhook and of Apprise, the key of Jellyfin, the tokens of
   Plex, ntfy, Gotify and Telegram and the SMTP password are secrets: `GET
-/api/settings` only says whether they are set (`NOTIFY_FIELDS`). An empty
+/api/settings` only says whether they are set (`NOTIFY_FIELDS`), and they are
+  encrypted like the password of the seedbox. Those that 1.7 kept unencrypted
+  are encrypted at the first start, then the file is compacted
+  (`Database.compact()`), so they do not stay in it; when the disk has no room
+  for that, the next start tries again (`compact_pending`). An empty
   value removes a field; an address loses its last `/`. A wrong port,
   security, priority, e-mail address, Telegram chat or Apprise address
   answers `422` `invalid_value`.
