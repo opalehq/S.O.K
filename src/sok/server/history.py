@@ -233,6 +233,10 @@ def describe(
                 # The day the S.O.K trash was emptied of it: it can no
                 # longer be put back.
                 "purged": move.purged,
+                # The subtitles a video lacked, by language, and whether this
+                # file is one of them, downloaded after the rename.
+                "subtitles": move.subtitles,
+                "downloaded": move.downloaded,
                 # The new path of the video a subtitle goes with.
                 "follows": move.follows,
             }

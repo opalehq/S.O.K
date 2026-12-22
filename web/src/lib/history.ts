@@ -22,6 +22,10 @@ export interface HistoryFile {
   /** What the fake FLAC check says of a lossless track; pending while its
    * sound is not read. */
   flac?: ({ status: "ok" | "suspect" | "unreadable" | "pending" } & Partial<FlacClue>) | null;
+  /** The subtitles a video lacked, by language. */
+  subtitles?: Record<string, "waiting" | "downloaded" | "not_found"> | null;
+  /** A subtitle S.O.K downloaded after the rename. */
+  downloaded?: boolean;
   undone: boolean;
   /** The day the S.O.K trash was emptied of it: it cannot be put back. */
   purged?: string | null;
@@ -64,6 +68,24 @@ export interface ProcessedFile {
 /** The sorted tracks that are suspect FLAC, but those put back. */
 export function suspectFiles(operation: Operation): HistoryFile[] {
   return operation.files.filter((file) => file.flac?.status === "suspect" && !file.undone);
+}
+
+/** The languages of the missing subtitles of an operation, by what became of
+ * them, but for the videos put back. */
+export function subtitleLanguages(
+  operation: Operation,
+): Record<"downloaded" | "waiting" | "not_found", string[]> {
+  const found = { downloaded: [], waiting: [], not_found: [] } as Record<
+    "downloaded" | "waiting" | "not_found",
+    string[]
+  >;
+  for (const file of operation.files) {
+    if (file.undone) continue;
+    for (const [language, state] of Object.entries(file.subtitles ?? {})) {
+      if (!found[state].includes(language)) found[state].push(language);
+    }
+  }
+  return found;
 }
 
 export async function loadHistory(): Promise<Operation[]> {

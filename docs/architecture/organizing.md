@@ -734,6 +734,26 @@ sorted").
 A rename can be undone: see [Rename history](#rename-history) below.
 :::
 
+**Missing subtitles** (`sok.file_operations.missing_subtitles`, no Qt and no
+network). `wanted()` gives the languages of the user a video lacks: neither an
+audio track, nor a subtitle track, nor a subtitle file has them. A forced
+subtitle does not count, as it only has the foreign parts. `OpenSubtitlesApi`
+(`sok.apis.video.opensubtitles_api`) searches them with the TMDB id and the
+hash of the file (`movie_hash()`), and leaves out those made by a machine.
+`choose()` keeps a subtitle only when it was made for this very version, as
+another one is out of step with the picture:
+
+1. `hash`: it was linked to this very file;
+2. `name`: it has the release name the video had before it was sorted;
+3. `group`: same group, source and cut, no other definition, and the service
+   says it is this movie or episode.
+
+One said to be of another movie or episode is refused in every case. Among
+those that fit as well, one not for the hearing impaired comes first, then a
+trusted one, then the most downloaded. OpenSubtitles wants one key for the
+application, never one per user. Only S.O.K Server downloads them
+([Missing subtitles](/server/overview/#missing-subtitles)).
+
 ## Rename history
 
 Each rename can be undone, from its page once it is over ("Undo the
@@ -782,7 +802,9 @@ was with the `.mkv` extension (`back_path()`). A copy whose track languages
 were written (`Move.languages`, S.O.K Server), or a music track whose tags
 were (`Move.tags`), is deleted the same way, its size no longer being the
 original's; the languages of a moved file stay written, the old tags of a
-moved track are put back (`Move.tags_before`). A
+moved track are put back (`Move.tags_before`). A subtitle downloaded after
+the rename (`Move.downloaded`, S.O.K Server) goes next to its moved video, and is
+deleted when the video was linked or copied. A
 poster is deleted once all its files are back. The
 folders the rename created are removed when they are empty (or hold only
 `.DS_Store`, `Thumbs.db` or `desktop.ini`). The UI runs it in `UndoWorker`.

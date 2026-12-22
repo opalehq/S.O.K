@@ -16,6 +16,7 @@
     forgetProcessed,
     loadHistory,
     loadProcessed,
+    subtitleLanguages,
     suspectFiles,
     undo,
     type Operation,
@@ -406,6 +407,7 @@
               ...metadataFacts(open),
               ...tagsFacts(open),
               ...flacFacts(open),
+              ...subtitleFacts(open),
             ]
           : [],
   );
@@ -492,6 +494,19 @@
     return list;
   }
 
+  /** What became of the subtitles the videos lacked. */
+  function subtitleFacts(op: Operation): Fact[] {
+    const { downloaded, waiting, not_found } = subtitleLanguages(op);
+    const list: Fact[] = [];
+    const add = (codes: string[], label: string) => {
+      if (codes.length) list.push({ label, value: languageNames(codes, i18n.language) });
+    };
+    add(downloaded, t("web_fact_subtitles_downloaded", "Subtitles downloaded"));
+    add(waiting, t("web_fact_subtitles_waiting", "Subtitles to come"));
+    add(not_found, t("web_fact_subtitles_not_found", "Subtitles not found"));
+    return list;
+  }
+
   /** The tracks that are suspect FLAC. */
   function flacFacts(op: Operation): Fact[] {
     const n = suspectFiles(op).length;
@@ -511,7 +526,11 @@
   const sceneFiles = $derived.by(() => {
     if (!open) return [];
     const suspect = suspectFiles(open);
-    const others = open.files.filter((file) => !suspect.includes(file));
+    // A subtitle downloaded later is the last file: under its video too.
+    const later = open.files.filter((file) => file.downloaded);
+    const others = open.files
+      .filter((file) => !suspect.includes(file) && !file.downloaded)
+      .flatMap((file) => [file, ...later.filter((one) => one.follows === file.target)]);
     return [...suspect, ...others].slice(0, FILES_SHOWN);
   });
   const moreFiles = $derived(open ? Math.max(0, open.files.length - FILES_SHOWN) : 0);
@@ -921,7 +940,9 @@
                     class={["mt-0.5 truncate text-[12px] text-faint", !file.follows && "font-mono"]}
                   >
                     {file.follows
-                      ? t("web_subtitle_follows", "subtitle, follows its video")
+                      ? file.downloaded
+                        ? t("web_subtitle_downloaded", "downloaded, follows its video")
+                        : t("web_subtitle_follows", "subtitle, follows its video")
                       : file.target.includes("/.sok-trash/")
                         ? t("web_put_in_trash", "put in the S.O.K trash")
                         : t("web_was", "was {name}", { name: name(file.source) })}

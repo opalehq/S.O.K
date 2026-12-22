@@ -122,6 +122,10 @@ class Constants:
 
     GOOGLE_BOOKS_API_KEY = ""
 
+    # The key of S.O.K itself: OpenSubtitles wants one per application, and
+    # never asks one of the users.
+    OPENSUBTITLES_API_KEY = ""
+
     IGDB_CLIENT_ID = ""
     IGDB_CLIENT_SECRET = ""
 

@@ -25,6 +25,9 @@
   } from "../lib/notifyPreview";
   import OpenBox from "../components/settings/OpenBox.svelte";
   import SeedboxForm from "../components/settings/SeedboxForm.svelte";
+  import SubtitlesForm from "../components/settings/SubtitlesForm.svelte";
+  import SubtitlesPreview from "../components/scene/SubtitlesPreview.svelte";
+  import { loadSubtitles, subtitles, type SubtitlesTest } from "../lib/subtitles.svelte";
   import SortDial from "../components/settings/SortDial.svelte";
   import Switch from "../components/settings/Switch.svelte";
   import { errorText, linkFixText, linkProblemText } from "../lib/errors";
@@ -86,11 +89,15 @@
   // The answer of Test in the Seedbox block, for the scene.
   let seedboxTest = $state<SeedboxTest | "testing" | null>(null);
 
+  // And in the Subtitles block.
+  let subtitlesTest = $state<SubtitlesTest | "testing" | null>(null);
+
   const data = $derived(settings.data);
 
   onMount(() => {
     loadSettings().catch((exc) => (error = errorText(exc)));
     if (!watch.status) loadWatch().catch(() => {});
+    if (!subtitles.settings) loadSubtitles().catch(() => {});
     if (!seedbox.settings) loadSeedbox().catch(() => {});
     if (!library.summary) loadLibrary().catch(() => {});
     loadHistory()
@@ -126,6 +133,7 @@
   type Block =
     | "folders"
     | "behavior"
+    | "subtitles"
     | "music"
     | "books"
     | "seedbox"
@@ -141,6 +149,7 @@
   const BLOCKS: Block[] = [
     "folders",
     "behavior",
+    "subtitles",
     "music",
     "books",
     "seedbox",
@@ -845,8 +854,18 @@
 
   // ------------------------------------------------------------ The scene
 
-  type Scene = "browse" | "choice" | "file" | "seedbox" | "auto" | "library" | "notify" | "account";
+  type Scene =
+    | "browse"
+    | "choice"
+    | "file"
+    | "subtitles"
+    | "seedbox"
+    | "auto"
+    | "library"
+    | "notify"
+    | "account";
   const SCENES: Partial<Record<Block, Scene>> = {
+    subtitles: "subtitles",
     seedbox: "seedbox",
     auto: "auto",
     library: "library",
@@ -1241,6 +1260,19 @@
               "Before sorting, the server checks that the disks receiving copies keep this room. A hard link, or a move on the same disk, takes none. A video converted to MKV is a new file: it takes its size.",
             ),
           )}
+        </div>
+      </section>
+
+      <!-- Subtitles -->
+      <section
+        data-block="subtitles"
+        class="grid grid-cols-[200px_minmax(0,1fr)] gap-x-6 border-t border-line py-6 max-[699px]:grid-cols-1 max-[699px]:gap-y-3 max-[699px]:py-[18px]"
+      >
+        {@render head(t("web_tracks_subtitles", "Subtitles"))}
+        <div>
+          {#if subtitles.settings}
+            <SubtitlesForm ontest={(result) => (subtitlesTest = result)} />
+          {/if}
         </div>
       </section>
 
@@ -1853,6 +1885,8 @@
         source={data.folders.sources[0] ?? ""}
         {mode}
       />
+    {:else if view === "subtitles"}
+      <SubtitlesPreview test={subtitlesTest} />
     {:else if view === "seedbox"}
       {@const box = seedbox.settings}
       {@const last = seedbox.status?.last}

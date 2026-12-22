@@ -92,6 +92,11 @@ class Move:
     # The date the S.O.K trash was emptied of the target (library check): it
     # can no longer be put back.
     purged: Optional[str] = None
+    # The subtitles a video lacked, by language (server/subtitles.py):
+    # "waiting", "downloaded" or "not_found". None: not looked for.
+    subtitles: Optional[Dict[str, str]] = None
+    # A subtitle downloaded after the rename: it never was at its source.
+    downloaded: bool = False
 
 
 @dataclass
@@ -292,6 +297,55 @@ class HistoryStore:
             del self._operations[MAX_OPERATIONS:]
             self._save()
 
+    def video(self, operation_id: str, target: str) -> Optional[Move]:
+        """The video an operation put at target, None once it was undone."""
+        with self._lock:
+            operation = self.get(operation_id)
+            return next(
+                (
+                    move
+                    for move in (operation.moves if operation else [])
+                    if move.target == target and not move.follows and not move.undone
+                ),
+                None,
+            )
+
+    def set_subtitles(
+        self, operation_id: str, target: str, found: Optional[Dict[str, str]]
+    ) -> None:
+        """Keep what became of the subtitles a video lacked."""
+        with self._lock:
+            move = self.video(operation_id, target)
+            if move is not None and move.subtitles != found:
+                move.subtitles = found
+                self._save()
+
+    def add_subtitle(self, operation_id: str, video: str, path: str) -> bool:
+        """Add a downloaded subtitle to the operation of its video, which it
+        then follows: undoing puts it next to the video, or deletes it with
+        a video that was linked or copied.
+
+        Returns:
+            False when the video was undone meanwhile: nothing is added.
+        """
+        with self._lock:
+            move = self.video(operation_id, video)
+            operation = self.get(operation_id)
+            if move is None or operation is None:
+                return False
+            ending = os.path.basename(path)[len(Path(video).stem) :]
+            operation.moves.append(
+                Move(
+                    os.path.splitext(back_path(move))[0] + ending,
+                    path,
+                    follows=video,
+                    mode=move.mode,
+                    downloaded=True,
+                )
+            )
+            self._save()
+            return True
+
     def flac_to_read(self) -> List[str]:
         """The sorted tracks whose sound was not read before the sort, at
         their new place."""
@@ -419,7 +473,12 @@ def _put_back(move: Move) -> Optional[str]:
         return MISSING
     remove = False
     back = back_path(move)
-    if move.converted or (
+    if move.downloaded:
+        # Its video stays in the downloads: the subtitle never was there.
+        remove = move.mode != MOVE
+        if not remove and os.path.exists(back):
+            return OCCUPIED
+    elif move.converted or (
         move.mode == COPY and (move.languages or move.metadata or move.tags)
     ):
         # A copy whose languages, information or tags were written is no

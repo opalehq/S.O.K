@@ -192,6 +192,15 @@ MIGRATIONS: List[str] = [
         json_extract(value, '$.enabled') OR EXISTS (SELECT 1 FROM seedbox_files)
     );
     """,
+    # The sorted videos whose missing subtitles are still to look for.
+    """
+    CREATE TABLE subtitle_queue (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        operation_id TEXT NOT NULL,
+        target TEXT NOT NULL,
+        what TEXT NOT NULL
+    );
+    """,
 ]
 
 

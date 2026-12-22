@@ -40,6 +40,7 @@ from sok.server.api import (
     seedbox,
     settings,
     sort_now,
+    subtitles,
     watch,
     web,
 )
@@ -55,6 +56,7 @@ from sok.server.renames import Renamer
 from sok.server.scans import Scans
 from sok.server.search import Searcher
 from sok.server.seedbox import SeedboxRunner
+from sok.server.subtitles import SubtitleFetcher
 from sok.server.settings import Settings
 from sok.server.watcher import Watcher
 
@@ -137,6 +139,11 @@ def create_app(folder: Optional[Path] = None) -> FastAPI:
         )
         app.state.flac.attach()
         app.state.renamer.on_unread = app.state.flac.start
+        # The subtitles the sorted videos lack, downloaded beside the jobs.
+        app.state.subtitles = SubtitleFetcher(
+            db, app.state.settings, app.state.events, app.state.history
+        )
+        app.state.renamer.subtitles = app.state.subtitles
         # The seedbox, fetched into its arrival folder beside the jobs.
         app.state.seedbox = SeedboxRunner(db, app.state.settings, app.state.events)
         app.state.seedbox.on_pass = app.state.notifier.seedbox_pass
@@ -147,6 +154,7 @@ def create_app(folder: Optional[Path] = None) -> FastAPI:
             asyncio.create_task(app.state.library.run()),
             asyncio.create_task(app.state.seedbox.run()),
             asyncio.create_task(app.state.notifier.run()),
+            asyncio.create_task(app.state.subtitles.run()),
         ]
         try:
             yield
@@ -178,6 +186,7 @@ def create_app(folder: Optional[Path] = None) -> FastAPI:
     app.include_router(sort_now.router)
     app.include_router(library.router)
     app.include_router(seedbox.router)
+    app.include_router(subtitles.router)
     folder_web = web.web_dir()
     if folder_web is not None:
         # Last: every other path is a page of the interface.
