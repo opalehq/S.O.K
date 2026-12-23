@@ -48,7 +48,15 @@ from typing import (
     Union,
 )
 
-from sok.core.editions import edition_key, edition_of, split_edition, with_edition
+from sok.core.editions import (
+    edition_key,
+    edition_of,
+    part_of,
+    split_edition,
+    split_part,
+    with_edition,
+    with_part,
+)
 from sok.core.batch import group_game_files, normalize_title
 from sok.file_operations.book_operations import BookFileOperations
 from sok.file_operations.book_series import find_volume, is_comic
@@ -233,11 +241,12 @@ def _name_finding(
     parts: Sequence[str],
     values: Optional[Dict[str, object]] = None,
     edition: Optional[str] = None,
+    part: Optional[str] = None,
 ):
     """A NAME_FORMAT finding when the name does not follow the format, with
     the name the format gives as `target` when the name tells every value
     the format needs (else no rename is proposed). A movie keeps its
-    `edition` after it: "Heat (1995) - Director's Cut.mkv".
+    `edition` and its `part` after it: "Heat (1995) - Director's Cut - cd1.mkv".
     """
     if follows_format(fmt, parts, optional_values(media_type)):
         return None
@@ -246,6 +255,7 @@ def _name_finding(
         name = with_edition(
             propose_name(media_type, fmt, values, file.path.suffix), edition
         )
+        name = with_part(name, part)
         # A name already taken (the other copy of a duplicate) is no rename.
         if name and name != file.path.name and not file.path.with_name(name).exists():
             target = str(file.path.with_name(name))
@@ -270,7 +280,7 @@ def _check_movies(files: List[LibraryFile], fmt: str) -> List[Finding]:
         part = MOVIE_PART.search(file.path.stem)
         # Two editions of a movie are two movies: "Heat (1995) - Director's
         # Cut" follows the format, its edition written after it.
-        base, written = split_edition(file.path.stem)
+        base, written = split_edition(split_part(file.path.stem)[0])
         edition = written or edition_of(file.path.stem)
         key = (
             normalize_title(title),
@@ -289,6 +299,7 @@ def _check_movies(files: List[LibraryFile], fmt: str) -> List[Finding]:
                 "quality": info.get("quality"),
             },
             edition,
+            part_of(file.path.stem),
         )
         if finding:
             findings.append(finding)
