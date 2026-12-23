@@ -18,7 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
 
 from sok.core.interfaces import ContentType
-from sok.server.api.auth import require_login
+from sok.server.api.auth import for_phones, require_login
 from sok.server.scans import MEDIA_TYPE_OF, ScanError, Scans, UnknownFile
 
 router = APIRouter(prefix="/api", dependencies=[Depends(require_login)])
@@ -35,6 +35,7 @@ def scans(request: Request) -> Scans:
 
 
 @router.post("/scans", status_code=status.HTTP_202_ACCEPTED)
+@for_phones
 async def start_scan(request: Request) -> dict:
     """Start an analysis of the source folders; it runs in the background."""
     try:
@@ -45,12 +46,14 @@ async def start_scan(request: Request) -> dict:
 
 
 @router.get("/scans/current")
+@for_phones
 def current_scan(request: Request) -> dict:
     """The last analysis, the counts of the rows, the files to check."""
     return scans(request).summary()
 
 
 @router.post("/to-check")
+@for_phones
 async def confirm_type(choice: TypeChoice, request: Request) -> dict:
     """Give a file to check its type and search its row; answers with the new
     summary, and "search_error" when the search stopped."""

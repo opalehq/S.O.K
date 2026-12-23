@@ -59,6 +59,7 @@ sidebar:
     items:
       - server/overview
       - server/converting-videos
+      - server/phones
   - label: Reference
     items:
       - reference/settings

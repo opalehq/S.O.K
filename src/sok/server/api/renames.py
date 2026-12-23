@@ -25,7 +25,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
 
 from sok.core.history import UndoReport
-from sok.server.api.auth import require_login
+from sok.server.api.auth import for_phones, require_login
 from sok.server.history import (
     History,
     UnknownOperation,
@@ -61,6 +61,7 @@ def history(request: Request) -> History:
 
 
 @router.post("/renames", status_code=status.HTTP_202_ACCEPTED)
+@for_phones
 async def start_rename(rename: RenameRequest, request: Request) -> dict:
     """Rename the Ready rows of a tab; it runs in the background."""
     try:
@@ -76,12 +77,14 @@ async def start_rename(rename: RenameRequest, request: Request) -> dict:
 
 
 @router.get("/renames/current")
+@for_phones
 def current_rename(request: Request) -> dict:
     """The last rename, its progress or its result."""
     return renamer(request).current()
 
 
 @router.get("/history")
+@for_phones
 def list_history(request: Request) -> dict:
     """The operations of the history, newest first."""
     automatic = history(request).automatic()
@@ -95,6 +98,7 @@ def list_history(request: Request) -> dict:
 
 
 @router.post("/history/{operation_id}/undo")
+@for_phones
 async def undo(operation_id: str, undo: UndoRequest, request: Request) -> dict:
     """Put back the files of an operation, or one of them with its
     subtitles; answers what was put back and the operation. A subtitle added

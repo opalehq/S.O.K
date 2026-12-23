@@ -12,11 +12,11 @@
 and the texts of the interface: /api/i18n.
 
 The errors give a code in "detail" (account_exists, invalid_account,
-wrong_login, too_many_attempts, not_logged_in), which the interface
-translates.
+wrong_login, too_many_attempts, not_logged_in, unknown_phone, not_for_phones),
+which the interface translates.
 """
 
-from typing import Optional
+from typing import Callable, Optional, TypeVar
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from pydantic import BaseModel
@@ -31,6 +31,7 @@ from sok.server.auth import (
     TooManyAttempts,
     auth_disabled,
 )
+from sok.server.phones import TOKEN_PREFIX, Phones
 
 router = APIRouter(prefix="/api")
 
@@ -49,6 +50,38 @@ def accounts(request: Request) -> Accounts:
     return request.app.state.accounts
 
 
+def phones(request: Request) -> Phones:
+    return request.app.state.phones
+
+
+Endpoint = TypeVar("Endpoint", bound=Callable)
+
+
+def for_phones(endpoint: Endpoint) -> Endpoint:
+    """Open a route to the linked phones too. Without it, a route behind
+    require_login refuses them."""
+    setattr(endpoint, "for_phones", True)
+    return endpoint
+
+
+def phone_token(request: Request) -> Optional[str]:
+    """The token of a phone in "Authorization: Bearer", or None. Known by its
+    prefix: a reverse proxy may put a Bearer of its own there."""
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
+    token = token.strip()
+    if scheme.lower() == "bearer" and token.startswith(TOKEN_PREFIX):
+        return token
+    return None
+
+
+def require_phone(request: Request) -> dict:
+    """Dependency of the routes of the phone itself: who it is."""
+    phone = phones(request).of(phone_token(request))
+    if phone is None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "unknown_phone")
+    return phone
+
+
 def logged_in(request: Request) -> bool:
     """Whether the request has an open session, or the login is turned off."""
     return auth_disabled() or accounts(request).session_valid(
@@ -57,7 +90,14 @@ def logged_in(request: Request) -> bool:
 
 
 def require_login(request: Request) -> None:
-    """Dependency of the routes that need a session."""
+    """Dependency of the routes that need a session, or a linked phone when
+    they are marked for_phones."""
+    if phone_token(request) is not None:
+        # Checked with SOK_AUTH=none too: a phone removed is out.
+        require_phone(request)
+        if not getattr(request.scope["endpoint"], "for_phones", False):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "not_for_phones")
+        return
     if not logged_in(request):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "not_logged_in")
 

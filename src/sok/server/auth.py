@@ -18,6 +18,8 @@ token. After 5 failed logins, the next attempts wait 30 seconds.
 The sort key lets another program say that a download is finished
 (server/api/sort_now.py), and nothing else. The database holds its SHA-256
 only: it is shown once, when it is made.
+
+A phone has an access of its own (server/phones.py).
 """
 
 import hashlib
@@ -69,11 +71,38 @@ class TooManyAttempts(Exception):
         self.retry_after = retry_after
 
 
-def _token_hash(token: str) -> str:
+class Attempts:
+    """Counts the failures in a row: after MAX_FAILURES, each new attempt
+    waits WAIT_SECONDS after the last failure. In memory: a restart clears it.
+    """
+
+    def __init__(self, clock: Callable[[], float]) -> None:
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._failures: List[float] = []
+
+    def check(self) -> None:
+        """Raises TooManyAttempts while the next attempt has to wait."""
+        with self._lock:
+            if len(self._failures) >= MAX_FAILURES:
+                wait = self._failures[-1] + WAIT_SECONDS - self._clock()
+                if wait > 0:
+                    raise TooManyAttempts(int(wait) + 1)
+
+    def failed(self) -> None:
+        with self._lock:
+            self._failures.append(self._clock())
+
+    def clear(self) -> None:
+        with self._lock:
+            self._failures.clear()
+
+
+def token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def _iso(moment: datetime) -> str:
+def iso(moment: datetime) -> str:
     return moment.isoformat(timespec="seconds")
 
 
@@ -84,9 +113,7 @@ class Accounts:
         self._db = db
         self._clock = clock
         self._hasher = PasswordHasher()
-        self._lock = threading.Lock()
-        # Times of the failed logins since the last success.
-        self._failures: List[float] = []
+        self._attempts = Attempts(clock)
 
     def _now(self) -> datetime:
         return datetime.fromtimestamp(self._clock(), timezone.utc)
@@ -117,7 +144,7 @@ class Accounts:
             db.execute(
                 "INSERT INTO account (id, username, password_hash, created) "
                 "VALUES (1, ?, ?, ?)",
-                (username, password_hash, _iso(self._now())),
+                (username, password_hash, iso(self._now())),
             )
         logger.info("Account %s created", username)
 
@@ -148,7 +175,8 @@ class Accounts:
         SOK_RESET_PASSWORD=1: the way back from a forgotten password.
 
         SOK_USERNAME, when set, renames the account too. The open sessions
-        are closed. Nothing else changes: the settings, the history and the
+        are closed and the linked phones removed: someone else may have had
+        the password. Nothing else changes: the settings, the history and the
         analyses stay.
 
         Returns:
@@ -178,8 +206,8 @@ class Accounts:
                 (username, password_hash),
             )
             db.execute("DELETE FROM sessions")
-        with self._lock:
-            self._failures.clear()
+            db.execute("DELETE FROM phones")
+        self._attempts.clear()
         logger.warning(
             "Password of %s reset from SOK_PASSWORD: remove SOK_RESET_PASSWORD",
             username,
@@ -193,13 +221,7 @@ class Accounts:
             TooManyAttempts: After MAX_FAILURES failures, until WAIT_SECONDS
                 have passed since the last one.
         """
-        with self._lock:
-            now = self._clock()
-            if len(self._failures) >= MAX_FAILURES:
-                wait = self._failures[-1] + WAIT_SECONDS - now
-                if wait > 0:
-                    raise TooManyAttempts(int(wait) + 1)
-
+        self._attempts.check()
         with self._db.transaction() as db:
             row = db.execute(
                 "SELECT username, password_hash FROM account WHERE id = 1"
@@ -214,11 +236,10 @@ class Accounts:
                 row["username"].encode(), username.strip().encode()
             )
 
-        with self._lock:
-            if valid:
-                self._failures.clear()
-            else:
-                self._failures.append(self._clock())
+        if valid:
+            self._attempts.clear()
+        else:
+            self._attempts.failed()
         if valid and self._hasher.check_needs_rehash(row["password_hash"]):
             with self._db.transaction() as db:
                 db.execute(
@@ -232,13 +253,13 @@ class Accounts:
         token = secrets.token_urlsafe(32)
         now = self._now()
         with self._db.transaction() as db:
-            db.execute("DELETE FROM sessions WHERE expires <= ?", (_iso(now),))
+            db.execute("DELETE FROM sessions WHERE expires <= ?", (iso(now),))
             db.execute(
                 "INSERT INTO sessions (token_hash, created, expires) VALUES (?, ?, ?)",
                 (
-                    _token_hash(token),
-                    _iso(now),
-                    _iso(now + timedelta(days=SESSION_DAYS)),
+                    token_hash(token),
+                    iso(now),
+                    iso(now + timedelta(days=SESSION_DAYS)),
                 ),
             )
         return token
@@ -250,22 +271,22 @@ class Accounts:
         with self._db.transaction() as db:
             row = db.execute(
                 "SELECT expires FROM sessions WHERE token_hash = ?",
-                (_token_hash(token),),
+                (token_hash(token),),
             ).fetchone()
-        return row is not None and row["expires"] > _iso(self._now())
+        return row is not None and row["expires"] > iso(self._now())
 
     def close_session(self, token: Optional[str]) -> None:
         if not token:
             return
         with self._db.transaction() as db:
             db.execute(
-                "DELETE FROM sessions WHERE token_hash = ?", (_token_hash(token),)
+                "DELETE FROM sessions WHERE token_hash = ?", (token_hash(token),)
             )
 
     def make_sort_key(self) -> str:
         """A new sort key; the one before no longer works."""
         key = secrets.token_urlsafe(32)
-        value = {"hash": _token_hash(key), "created": _iso(self._now())}
+        value = {"hash": token_hash(key), "created": iso(self._now())}
         with self._db.transaction() as db:
             db.execute(
                 "INSERT OR REPLACE INTO options (key, value) VALUES (?, ?)",
@@ -291,4 +312,4 @@ class Accounts:
 
     def sort_key_valid(self, key: str) -> bool:
         kept = self._sort_key()
-        return kept is not None and hmac.compare_digest(kept["hash"], _token_hash(key))
+        return kept is not None and hmac.compare_digest(kept["hash"], token_hash(key))

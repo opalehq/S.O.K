@@ -25,7 +25,7 @@ from typing import Dict, List, Literal, Optional, Union
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
 
-from sok.server.api.auth import require_login
+from sok.server.api.auth import for_phones, require_login
 from sok.server.library import Library, LibraryError
 from sok.server.subtitles import AddError
 
@@ -99,6 +99,7 @@ def _error(exc: Union[LibraryError, AddError]) -> HTTPException:
 
 
 @router.get("/library")
+@for_phones
 def last_check(request: Request) -> dict:
     """The running check, the last report with its findings, the next
     automatic check."""
@@ -106,6 +107,7 @@ def last_check(request: Request) -> dict:
 
 
 @router.get("/library/items")
+@for_phones
 def items(
     request: Request, media_type: Literal["movies", "tv", "music", "books"]
 ) -> dict:
@@ -115,6 +117,7 @@ def items(
 
 
 @router.get("/library/items/{item_id}")
+@for_phones
 def item(item_id: str, request: Request) -> dict:
     """An item with its files, and the languages of a movie."""
     try:

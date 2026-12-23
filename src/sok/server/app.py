@@ -35,6 +35,7 @@ from sok.server.api import (
     events,
     health,
     library,
+    phones,
     renames,
     rows,
     scans,
@@ -53,6 +54,7 @@ from sok.server.history import History
 from sok.server.jobs import Jobs
 from sok.server.library import Library
 from sok.server.notify import Notifier
+from sok.server.phones import Phones
 from sok.server.renames import Renamer
 from sok.server.scans import Scans
 from sok.server.search import Searcher
@@ -80,6 +82,7 @@ def create_app(folder: Optional[Path] = None) -> FastAPI:
         # The PDF files the user said are comics, beside the database.
         use_comic_pdfs_folder(db.path.parent)
         app.state.accounts = Accounts(db)
+        app.state.phones = Phones(db)
         config = get_config_manager()
         if db.created:
             # The server links by default, so that torrents keep seeding.
@@ -182,6 +185,7 @@ def create_app(folder: Optional[Path] = None) -> FastAPI:
     )
     app.include_router(health.router)
     app.include_router(auth.router)
+    app.include_router(phones.router)
     app.include_router(settings.router)
     app.include_router(scans.router)
     app.include_router(rows.router)

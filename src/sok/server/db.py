@@ -226,6 +226,16 @@ MIGRATIONS: List[str] = [
         what TEXT NOT NULL
     );
     """,
+    # The phones linked to the server (server/phones.py).
+    """
+    CREATE TABLE phones (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        token_hash TEXT NOT NULL UNIQUE,
+        created TEXT NOT NULL,
+        last_seen TEXT NOT NULL
+    );
+    """,
 ]
 
 

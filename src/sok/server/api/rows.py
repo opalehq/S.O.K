@@ -22,7 +22,7 @@ from typing import Literal, Optional, Union
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
 
-from sok.server.api.auth import require_login
+from sok.server.api.auth import for_phones, require_login
 from sok.server.renames import RenameError
 from sok.server.search import (
     InvalidChange,
@@ -78,6 +78,7 @@ def _not_found() -> HTTPException:
 
 
 @router.get("")
+@for_phones
 def list_rows(type: str, request: Request) -> dict:
     """The rows of a tab: movies, tv, music, books or games."""
     if type not in MEDIA_TYPES:
@@ -86,6 +87,7 @@ def list_rows(type: str, request: Request) -> dict:
 
 
 @router.get("/{row_id}")
+@for_phones
 def read_row(row_id: int, request: Request) -> dict:
     try:
         return searcher(request).row(row_id)
@@ -117,6 +119,7 @@ async def read_tags(row_id: int, request: Request) -> dict:
 
 
 @router.patch("/{row_id}")
+@for_phones
 async def change_row(row_id: int, change: RowChange, request: Request) -> dict:
     """Pick a candidate, a destination, a folder, a track language, say
     what a PDF is, or whether a copy of the library is replaced; answers
@@ -159,6 +162,7 @@ def discard_row(row_id: int, request: Request) -> dict:
 
 
 @router.post("/{row_id}/search")
+@for_phones
 async def search_row(row_id: int, search: RowSearch, request: Request) -> dict:
     """Search a row again, with the text typed; answers the row."""
     try:

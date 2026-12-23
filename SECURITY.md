@@ -25,6 +25,9 @@ Only the latest released version receives security fixes.
   30 seconds.
 - **Sort key**: the key a download client uses only opens `POST /api/sort-now`. It is shown once, and
   the database only keeps its SHA-256.
+- **Phones**: each phone linked to S.O.K Server has its own token, removed on its own in the settings.
+  It only opens what the app shows: no settings, no keys, no other phone. The code that links a phone
+  works once, for 5 minutes. The database only keeps the SHA-256 of the token.
 - **Your files**: by default, a file whose new name is already taken stays where it is. If you
   choose to replace such files, the replaced one is kept next to it as `<name>.backup`, also by
   default. Every rename can be undone from the History, and an undo never overwrites a file. S.O.K

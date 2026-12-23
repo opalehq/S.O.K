@@ -99,6 +99,7 @@ pull it without logging in.
 | `server/db.py`                                | `Database`: `sok.db` and its migrations                                                     |
 | `server/auth.py`                              | `Accounts`: the account, the password check, the sessions; `auth_disabled()`                |
 | `server/api/auth.py`                          | The routes of the account and the session, and `require_login`                              |
+| `server/phones.py`, `server/api/phones.py`    | `Phones`: the phones linked to the server, their code and access; their routes (see [Phones](/server/phones/)) |
 | `server/disks.py`                             | The disks of the folders and the room left                                                  |
 | `server/api/seedbox.py`                       | The routes of the seedbox                                                                   |
 | `server/api/health.py`                        | `GET /api/health`                                                                           |
@@ -140,7 +141,7 @@ JSON under `/api`. FastAPI's own `/docs` page is turned off.
 
 | Route                                  | Login | Does                                                                                                                             |
 | -------------------------------------- | ----- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/health`                      | No    | `{"status": "ok", "version", "db"}`, for the health check of Docker                                                              |
+| `GET /api/health`                      | No    | `{"status": "ok", "version", "db", "app_api"}`, for the health check of Docker and the app                                                   |
 | `GET /api/session`                     | No    | `auth` (`login` or `none`), `account`, `logged_in`, `username`, `configured` (a source and a destination are set)                |
 | `POST /api/setup`                      | No    | Creates the account (`username`, `password`) and logs in; once only (`409`)                                                      |
 | `POST /api/login`                      | No    | Opens a session (`401` for a wrong login, `429` while waiting)                                                                   |
@@ -161,6 +162,8 @@ JSON under `/api`. FastAPI's own `/docs` page is turned off.
 | `GET /api/watch`                       | Yes   | The automatic sorting: on or off, last check, last run (see [Automatic sorting](#automatic-sorting))                             |
 | `POST /api/sort-now`                   | Key   | `{name}`: a download its client says finished (`202`); `401` `wrong_key`, `404` `not_found`, `409` `auto_sort_off`, `422` `no_name`               |
 | `/api/sort-key`                        | Yes   | `GET` when the key was made, `POST` a new one (given this once), `DELETE` (see [Automatic sorting](#automatic-sorting))          |
+| `/api/phones`                          | Yes   | `GET` the phones linked, `PATCH` or `DELETE` `/{id}` one, `POST /code` a code that links one (`DELETE` forgets it)               |
+| `/api/phone`, `POST /api/phone/link`   | Phone | What the app reads of its link, and its link with a code (see [Phones](/server/phones/))                                         |
 | `GET /api/rows?type=movies`            | Yes   | The rows of a tab (see [Rows](#rows))                                                                                            |
 | `GET /api/rows/{id}`                   | Yes   | One row                                                                                                                          |
 | `PATCH /api/rows/{id}`                 | Yes   | `{selected?, destination?, folder?, track_language?, languages_forced?, pdf_kind?, replace?}`: picks a candidate (the row is then Ready), a destination folder or the folder of a series, or answers what the row waits for (see [Rows](#rows)) |
@@ -269,6 +272,7 @@ interface at each change and sends the `/api` requests to the server.
 | `src/lib/settings.svelte.ts` | `loadSettings()`, `saveSettings(change)`, `testKey(service, key?, secret?)`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `src/lib/theme.svelte.ts`    | The theme of the browser (`dark`, the default, `light` or `system`, in `localStorage`; the old `orange` becomes `light`), set as `data-theme` on `<html>`; `startTheme()`, `chooseTheme()`                                                                                                                                                                                                                                                                                                                                                                                     |
 | `src/lib/watch.svelte.ts`    | The state of the automatic sorting (`GET /api/watch`), kept live by the `watch` events; `loadWatch()`                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `src/lib/phones.svelte.ts`   | The phones linked, kept live by the `phones` event, and the text of the QR code (see [Phones](/server/phones/))                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `src/lib/namePreview.ts`     | `previewPath()`: the path an example file gets with a name model, for the preview of the Settings (tested)                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `src/lib/pages.ts`           | The pages of the navigation                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `src/lib/icons.ts`           | The icons of the desktop app (`src/sok/resources/assets`), in the color of the text                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
@@ -573,8 +577,8 @@ interface at each change and sends the `/api` requests to the server.
   the parameters of Argon2 change. A forgotten password: start the server
   with `SOK_RESET_PASSWORD=1` and the new password in `SOK_PASSWORD`
   (`Accounts.reset_from_env`): the password is replaced (and the user name, with
-  `SOK_USERNAME`), the sessions are closed, and nothing else changes. Remove
-  the variable afterwards; the log reminds it.
+  `SOK_USERNAME`), the sessions are closed, the phones are removed, and nothing
+  else changes. Remove the variable afterwards; the log reminds it.
 - **The session**: a random token in the `sok_session` cookie, `HttpOnly`,
   `SameSite=Strict`, for 30 days; `Secure` when the request comes over HTTPS.
   The database only keeps the SHA-256 of the token, so a copy of `sok.db` opens
@@ -584,6 +588,8 @@ interface at each change and sends the `/api` requests to the server.
   again. The count is in memory: a restart clears it.
 - **`SOK_AUTH=none`**: every route answers without a session, and
   `GET /api/session` says `"auth": "none"` for the interface to show its warning.
+- **The phones**: each one has a token of its own, which opens only some of the
+  routes (see [Phones](/server/phones/)).
 
 ## Settings
 
@@ -1837,6 +1843,7 @@ new entry.
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `account`        | The account: `username`, `password_hash`, `created`                                                                                                                                                                                                                |
 | `sessions`       | The open sessions: `token_hash`, `created`, `expires`                                                                                                                                                                                                              |
+| `phones`         | The phones linked: `name`, `token_hash`, `created`, `last_seen`                                                                                                                                                                                                    |
 | `folders`        | The folders: `role` (`sources` or a media type), `position`, `path`                                                                                                                                                                                                |
 | `scans`          | The analyses: `started`, `finished`, `status`, `error`, `missing_sources`, `processed`, `auto`                                                                                                                                                                     |
 | `rows`           | The rows of the tabs: `key`, `media_type`, `kind`, `title`, `files`, then the search (`query`, `year`, `candidates`, `selected`, `status`), `destination`, `details`, `errors`, `series_folder`, `folder_pending`, `track_choices`, `language_pending`, `released`, `series`, `kind_pending`, `copies`, `replace_old`, `copies_pending`, `copies_left` |

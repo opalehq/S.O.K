@@ -16,12 +16,13 @@ The auto_sort and auto_sort_minutes settings turn it on and set its pace
 
 from fastapi import APIRouter, Depends, Request
 
-from sok.server.api.auth import require_login
+from sok.server.api.auth import for_phones, require_login
 
 router = APIRouter(prefix="/api", dependencies=[Depends(require_login)])
 
 
 @router.get("/watch")
+@for_phones
 def watch_status(request: Request) -> dict:
     """Whether the automatic sorting is on, its last check and last run."""
     return request.app.state.watcher.status()
