@@ -11,6 +11,7 @@
 """A better version replaces the copy of the library when it is sorted, and
 what the rows say of an item the library has."""
 
+import hashlib
 from pathlib import Path
 
 import pytest
@@ -50,9 +51,13 @@ def no_mkvmerge(monkeypatch):
     monkeypatch.setattr(video_operations, "read_tracks", lambda path: None)
 
 
-def touch(path: Path, size: int = 1) -> Path:
+def touch(path: Path, size: int = 64) -> Path:
+    """A file of this size, its bytes drawn from its path, so that two files
+    are never identical copies (better_version.same_content) by accident: one
+    byte would be the same once in 256."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(b"x" * size)
+    seed = hashlib.sha256(str(path).encode()).digest()
+    path.write_bytes((seed * (size // len(seed) + 1))[:size])
     return path
 
 

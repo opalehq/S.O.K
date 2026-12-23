@@ -19,13 +19,17 @@
       new Date(date),
     );
 
-  // The items still moving on the seedbox: their top folder, once each;
-  // never the one on its way here.
-  const moving = $derived(
-    [...new Set((last?.waiting ?? []).map((path) => path.split("/")[0]))].filter(
-      (name) => name !== status?.transfer?.path.split("/")[0],
-    ),
-  );
+  // The items that wait on the seedbox: their top folder, once each; never
+  // the one on its way here. An item with only new files is being checked
+  // (the next pass compares its size); one whose files changed still moves.
+  const top = (path: string) => path.split("/")[0];
+  const moving = $derived.by(() => {
+    const checking = new Set((last?.checking ?? []).map(top));
+    const here = status?.fetching ?? (status?.transfer ? top(status.transfer.path) : null);
+    return [...new Set((last?.waiting ?? []).map(top))]
+      .filter((name) => name !== here)
+      .map((name) => ({ name, checking: checking.has(name) }));
+  });
 
   const head = $derived.by(() => {
     if (!status) return "";
@@ -34,6 +38,7 @@
     }
     if (status.running) return t("web_seedbox_looking", "looking…");
     if (last?.error) return t("web_seedbox_stopped", "stopped");
+    if (status.to_choose?.asking) return t("web_seedbox_asks", "waits for your choice");
     if (last?.no_room.length)
       return tn(
         "web_seedbox_wait_room",
@@ -93,7 +98,9 @@
 
 {#if status?.enabled}
   <p class="label mt-[30px] mb-3">{t("web_seedbox", "Seedbox")}</p>
-  <div class="grid w-full gap-3 text-[14px] text-muted">
+  <!-- minmax(0, 1fr): a long release name is cut ("…"), it never widens the
+       column past the scene and pushes the percentage and totals out. -->
+  <div class="grid w-full grid-cols-[minmax(0,1fr)] gap-3 text-[14px] text-muted">
     <div class="flex [align-items:last_baseline] gap-2">
       <span class="max-w-[60%] shrink-0 truncate"
         >{status.host} · {status.protocol.toUpperCase()}</span
@@ -111,7 +118,7 @@
       <div>
         <div class="flex gap-2.5">
           <span class="min-w-0 flex-1 truncate text-ink">{status.transfer.path}</span>
-          <span class="font-mono text-[13px]">{percent} %</span>
+          <span class="shrink-0 font-mono text-[13px]">{percent} %</span>
         </div>
         <div class="mt-1.5 h-1 overflow-hidden rounded-sm bg-line-strong">
           <div class="h-full rounded-sm bg-ink" style:width="{percent}%"></div>
@@ -163,11 +170,13 @@
       </div>
     {/each}
 
-    {#each moving.slice(0, 2) as name (name)}
+    {#each moving.slice(0, 2) as item (item.name)}
       <div class="flex gap-2.5">
-        <span class="min-w-0 flex-1 truncate">{name}</span>
+        <span class="min-w-0 flex-1 truncate">{item.name}</span>
         <span class="shrink-0 text-[13px] text-faint">
-          {t("web_seedbox_still_there", "still downloading there")}
+          {item.checking
+            ? t("web_seedbox_checking", "being checked")
+            : t("web_seedbox_still_there", "still downloading there")}
         </span>
       </div>
     {/each}

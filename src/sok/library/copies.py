@@ -25,21 +25,26 @@ is in one of these states:
 
 With the fake FLAC check (setting find_suspect_flac), a lossless track that
 would be better waits as UNSURE while its sound is not read, or when it is
-suspect (flac_rule): a suspect FLAC never replaces anything on its own.
+suspect (flac_rule): a suspect FLAC never replaces anything on its own. Two
+lossless tracks are then compared by the resolution their sound really has.
 """
 
+from dataclasses import replace as replace_fields
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from sok.library.better_version import (
     BETTER,
     CHECKING,
+    IDENTICAL,
     MISSING_INFO,
     NOT_BETTER,
+    OLD_SUSPECT,
     SUSPECT,
     UNSURE,
     Quality,
     Verdict,
+    compare_real,
     find_existing,
     is_audio,
     judge,
@@ -55,7 +60,10 @@ __all__ = [
     "files_to_sort",
     "replacing",
     "compare_pairs",
+    "checking",
+    "outdated",
     "flac_rule",
+    "to_read",
     "needs_file",
     "sure",
     "verdict_to_dict",
@@ -81,6 +89,19 @@ def state(files: Sequence[Path], copies: Optional[Copies]) -> str:
     if len(found) == len(files):
         return LEFT
     return PARTIAL
+
+
+def checking(copies: Optional[Copies]) -> bool:
+    """Whether the sound of a track is still to be read: nothing is told of
+    the item, and it cannot be replaced yet."""
+    return any(v is not None and v.reason == CHECKING for v in (copies or []))
+
+
+def outdated(before: str, now: str, copies: Optional[Copies]) -> bool:
+    """Whether a "Replace" given before no longer holds: the sound is still
+    to be read, or the copies are now as good (that would be "Replace
+    anyway", which nobody asked)."""
+    return checking(copies) or (now == LEFT and before != LEFT)
 
 
 def waits(files: Sequence[Path], copies: Optional[Copies], replace: bool) -> bool:
@@ -138,31 +159,106 @@ def flac_rule(verdict: Verdict, source: Path, checks: Any) -> None:
 
     A lossless track read by the check gets its result in verdict.flac. One
     that would be better becomes UNSURE: SUSPECT when it is, CHECKING while
-    its sound is not read yet, MISSING_INFO when it cannot be read.
+    its sound is not read yet, MISSING_INFO when it cannot be read. Over
+    another lossless track, see _between_lossless.
 
     Args:
         verdict: The verdict of the track, changed in place.
         source: The new track.
         checks: The verdicts of the check (flac_check.FlacChecks).
     """
-    from sok.library.flac_check import clue, is_checked
+    from sok.library.flac_check import is_checked
     from trueflac import Status
 
     if not is_checked(source):
         return
     known = checks.get(source)
-    reason = CHECKING
     if known is not None:
-        verdict.flac = {"status": known.status.value}
-        if known.status == Status.SUSPECT:
-            verdict.flac.update(clue(known))
-            reason = SUSPECT
-        elif known.status == Status.UNREADABLE:
-            reason = MISSING_INFO
-        else:
-            return
-    if verdict.verdict == BETTER:
-        verdict.verdict, verdict.reason = UNSURE, reason
+        verdict.flac = _found(known)
+        verdict.new = _real(verdict.new, known)
+    if _both_checked(verdict, source):
+        _between_lossless(verdict, known, checks.get(Path(verdict.old_path)))
+        return
+    if verdict.verdict != BETTER:
+        return
+    if known is None:
+        verdict.verdict, verdict.reason = UNSURE, CHECKING
+    elif known.status == Status.SUSPECT:
+        verdict.verdict, verdict.reason = UNSURE, SUSPECT
+    elif known.status == Status.UNREADABLE:
+        verdict.verdict, verdict.reason = UNSURE, MISSING_INFO
+
+
+def _found(known: Any) -> Dict[str, Any]:
+    """What the screens say of a track read: its status, and the clue of a
+    suspect one."""
+    from sok.library.flac_check import clue
+    from trueflac import Status
+
+    found = {"status": known.status.value}
+    if known.status == Status.SUSPECT:
+        found.update(clue(known))
+    return found
+
+
+def _real(quality: Quality, known: Any) -> Quality:
+    from sok.library.flac_check import real_resolution
+
+    bits, rate = real_resolution(known)
+    return replace_fields(quality, real_bits=bits, real_rate=rate)
+
+
+def _both_checked(verdict: Verdict, source: Path) -> bool:
+    """Whether the sound of both copies says which is better: two lossless
+    tracks the check reads, that are not the same file."""
+    from sok.library.flac_check import is_checked
+
+    return (
+        verdict.reason != IDENTICAL
+        and is_checked(source)
+        and is_checked(Path(verdict.old_path))
+    )
+
+
+def _between_lossless(verdict: Verdict, new: Any, old: Any) -> None:
+    """The verdict of a lossless track over another one, by their sound.
+
+    Better only when its real resolution is higher (compare_real). A suspect
+    one never is, and a genuine one over a suspect one is the user's call:
+    suspect is not a proof. One that cannot be read changes nothing.
+    """
+    from trueflac import Status
+
+    if old is not None:
+        verdict.old_flac = _found(old)
+        verdict.old = _real(verdict.old, old)
+    if new is None or old is None:
+        verdict.verdict, verdict.reason = UNSURE, CHECKING
+        return
+    if Status.UNREADABLE in (new.status, old.status):
+        return
+    fake, old_fake = new.status == Status.SUSPECT, old.status == Status.SUSPECT
+    if fake and not old_fake:
+        verdict.verdict, verdict.reason = NOT_BETTER, SUSPECT
+    elif old_fake and not fake:
+        verdict.verdict, verdict.reason = UNSURE, OLD_SUSPECT
+    elif not fake:
+        verdict.verdict, verdict.reason = compare_real(verdict.new, verdict.old)
+
+
+def to_read(files: Sequence[Path], copies: Optional[Copies], checks: Any) -> List[Path]:
+    """The tracks of an item whose sound is not read yet: its own, then the
+    lossless copies of the library they are compared with. A file that is
+    gone is left out: it would be asked for again and again."""
+    from sok.library.flac_check import is_checked
+
+    wanted = [file for file in files if is_checked(file)]
+    wanted += [
+        Path(verdict.old_path)
+        for file, verdict in zip(files, copies or [])
+        if verdict is not None and _both_checked(verdict, file)
+    ]
+    return [p for p in wanted if checks.get(p) is None and p.exists()]
 
 
 def compare_pairs(
@@ -231,6 +327,8 @@ def _quality_to_dict(quality: Quality) -> Dict[str, Any]:
         "bitrate": quality.bitrate,
         "bits": quality.bits,
         "sample_rate": quality.sample_rate,
+        "real_bits": quality.real_bits,
+        "real_rate": quality.real_rate,
     }
 
 
@@ -246,6 +344,8 @@ def _quality_from_dict(data: Dict[str, Any]) -> Quality:
         bitrate=int(data.get("bitrate") or 0),
         bits=int(data.get("bits") or 0),
         sample_rate=int(data.get("sample_rate") or 0),
+        real_bits=int(data.get("real_bits") or 0),
+        real_rate=int(data.get("real_rate") or 0),
     )
 
 
@@ -263,6 +363,7 @@ def verdict_to_dict(verdict: Optional[Verdict]) -> Optional[Dict[str, Any]]:
         "old_size": verdict.old_size,
         "kept_subtitles": list(verdict.kept_subtitles),
         "flac": verdict.flac,
+        "old_flac": verdict.old_flac,
     }
 
 
@@ -280,4 +381,5 @@ def verdict_from_dict(data: Optional[Dict[str, Any]]) -> Optional[Verdict]:
         old_size=data.get("old_size"),
         kept_subtitles=list(data.get("kept_subtitles") or []),
         flac=data.get("flac"),
+        old_flac=data.get("old_flac"),
     )

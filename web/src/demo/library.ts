@@ -4,8 +4,11 @@
 // operation to the history of the demo.
 
 import { ApiError } from "../lib/api";
+import type { ItemDetails, ItemType } from "../lib/contents.svelte";
+import type { FoundSubtitles } from "../lib/addSubtitles";
 import type { Operation } from "../lib/history";
 import type { Candidate, Finding, LibrarySummary, Running } from "../lib/library.svelte";
+import { itemOf, listed, startContents, summed } from "./contents";
 
 /** What the demo server lends to the library. */
 export interface DemoContext {
@@ -15,6 +18,8 @@ export interface DemoContext {
   /** A date as the history writes it, and as the jobs write it. */
   local(date: Date): string;
   utc(date: Date): string;
+  /** Where a subtitle goes, as the settings of the demo say. */
+  place(): FoundSubtitles["place"];
 }
 
 const DAY = 86_400_000;
@@ -195,6 +200,7 @@ function startFindings(): Finding[] {
 export function createLibrary(context: DemoContext) {
   const checked = new Date(Date.now() - 2 * DAY);
   let findings = startFindings();
+  let items = startContents();
   let running: Running | null = null;
   let last = { date: context.utc(checked), finished: context.utc(checked), auto: true };
   let weekly = true;
@@ -206,15 +212,21 @@ export function createLibrary(context: DemoContext) {
     return context.local(date).slice(0, 16);
   };
 
+  const of = (type: ItemType) => items.filter((one) => one.media_type === type);
+  const files = (type: ItemType) => of(type).reduce((total, one) => total + one.files, 0);
   const COUNTS = {
-    movies: 412,
-    series: 38,
-    episodes: 1630,
-    tracks: 5210,
-    books: 290,
-    comics: 40,
+    movies: files("movies"),
+    series: of("tv").length,
+    episodes: files("tv"),
+    tracks: files("music"),
+    books: files("books"),
+    comics: 9,
     games: 54,
   };
+  const totals = (type: ItemType) => ({
+    items: of(type).length,
+    size: of(type).reduce((total, one) => total + one.size, 0),
+  });
   const status = () => ({
     running,
     error: null,
@@ -226,6 +238,12 @@ export function createLibrary(context: DemoContext) {
   function summary(): LibrarySummary {
     return {
       ...status(),
+      contents: {
+        movies: totals("movies"),
+        tv: totals("tv"),
+        music: totals("music"),
+        books: totals("books"),
+      },
       report: {
         roots: [
           "/media/Movies",
@@ -236,7 +254,7 @@ export function createLibrary(context: DemoContext) {
           "/media/Games",
         ].map((path) => ({ path, media_types: [], available: true, unreadable: [] })),
         counts: COUNTS,
-        findings,
+        findings: findings.map((one) => ({ ...one, item: itemOf(one, items) })),
         online: { tv: "done", music: "done" },
         complete: true,
       },
@@ -296,6 +314,15 @@ export function createLibrary(context: DemoContext) {
       }
       return f.target ? [[f.files[0].path, f.target]] : [];
     });
+    const moved = new Map(files.map(([source, target]) => [source, target]));
+    items = items.map((one) =>
+      summed({
+        ...one,
+        held: one.held
+          .map((held) => ({ ...held, path: moved.get(held.path) ?? held.path }))
+          .filter((held) => !held.path.includes("/.sok-trash/")),
+      }),
+    );
     const operation: Operation = {
       id: `library-${Date.now()}`,
       date: context.local(new Date()),
@@ -322,6 +349,39 @@ export function createLibrary(context: DemoContext) {
     return { fixed: fixed.map((f) => f.id), left: {}, operation: operation.id };
   }
 
+  function renameByHand(one: ItemDetails, names: Record<string, string>) {
+    const renamed = new Map(
+      Object.entries(names).map(([path, name]) => [
+        path,
+        path.replace(/[^/]+(\.[^./]+)$/, (_, extension) => name + extension),
+      ]),
+    );
+    const id = `by-hand-${Date.now()}`;
+    context.history.unshift({
+      id,
+      date: context.local(new Date()),
+      kind: "by_hand",
+      media_type: "",
+      undone: false,
+      partly_undone: false,
+      auto: false,
+      covers: [],
+      files: [...renamed].map(([source, target], index) => ({
+        index,
+        source,
+        target,
+        mode: "move",
+        undone: false,
+        follows: null,
+      })),
+    });
+    const held = one.held.map((file) => ({ ...file, path: renamed.get(file.path) ?? file.path }));
+    items = items.map((other) => (other === one ? { ...one, held } : other));
+    findings = findings.filter((f) => !f.files.some((file) => renamed.has(file.path)));
+    context.publish("library", status());
+    return { renamed: renamed.size, problems: {}, operation: id };
+  }
+
   function choose(id: string, candidate: number | null, searched = false): string {
     const found = findings.find((f) => f.id === id);
     if (!found) throw new ApiError(404, "unknown_finding");
@@ -329,7 +389,15 @@ export function createLibrary(context: DemoContext) {
     const list = searched ? found.details.searched : found.details.candidates;
     const picked = candidate === null ? null : list?.[candidate];
     if (candidate !== null && !picked) throw new ApiError(422, "unknown_candidate");
+    const about = itemOf(found, items);
     findings = findings.filter((f) => f !== found);
+    if (picked) {
+      items = items.map((one) =>
+        one.id === about
+          ? { ...one, poster: picked.poster ?? one.poster, known: one.media_type === "tv" }
+          : one,
+      );
+    }
     if (picked && picked.year === 2005) {
       findings.push(
         finding({
@@ -416,8 +484,107 @@ export function createLibrary(context: DemoContext) {
     return "done";
   }
 
+  /** The subtitles of a video: a sure one in French and in English, others in
+   * French only; none in the other languages. */
+  function subtitlesOf(id: string, path: string, language: string): FoundSubtitles {
+    const one = items.find((item) => item.id === id);
+    const held = one?.held.find((file) => file.path === path);
+    if (!one || !held) throw new ApiError(404, "unknown_file");
+    const code = held.numbers.length
+      ? `S${String(held.season).padStart(2, "0")}E${String(held.numbers[0]).padStart(2, "0")}`
+      : String(one.year ?? "");
+    const name = `${one.title} ${code}`.replace(/[^\p{L}\p{N}]+/gu, ".");
+    const known = ["en", "fr"].includes(language);
+    const all = [
+      { release: `${name}.1080p.BluRay.x264-SPARKS`, downloads: 24310, sure: true },
+      { release: `${name}.720p.BluRay.x264-REFiNED`, downloads: 18204, sure: false },
+      { release: `${name}.BDRip.XviD-iMBT`, downloads: 9870, sure: false },
+      { release: `${name}.1080p.WEB-DL.DD5.1.H264-FGT`, downloads: 3415, sure: false },
+    ];
+    // The old release of The Matrix is one nobody made subtitles for.
+    const sure = !path.includes("2160p");
+    return {
+      subtitles: known
+        ? all
+            .filter((each) => sure || !each.sure)
+            .map((each, i) => ({ ...each, file_id: i + 1, hearing_impaired: i === 2 }))
+        : [],
+      identified: true,
+      languages: one.languages ?? { audio: ["en"], subtitles: [] },
+      place: context.place(),
+    };
+  }
+
+  function addSubtitle(id: string, path: string, language: string) {
+    const place = subtitlesOf(id, path, language).place;
+    const target = path.replace(/\.\w+$/, `.${language}.srt`);
+    const operation: Operation = {
+      id: `subtitle${Date.now()}`,
+      date: context.local(new Date()),
+      kind: "subtitle",
+      media_type: "",
+      undone: false,
+      partly_undone: false,
+      auto: false,
+      covers: [],
+      files: [
+        {
+          index: 0,
+          source: target,
+          target,
+          mode: "copy",
+          undone: false,
+          downloaded: true,
+          embedded: place === "mkv",
+          follows: path,
+        },
+      ],
+    };
+    context.history.unshift(operation);
+    items = items.map((one) =>
+      one.id === id && one.languages
+        ? {
+            ...one,
+            languages: {
+              ...one.languages,
+              subtitles: [...new Set([...one.languages.subtitles, language])],
+            },
+          }
+        : one,
+    );
+    return { operation: operation.id, place };
+  }
+
   /** The answer of a route of /api/library, or undefined for another route. */
-  return function answer(method: string, path: string, body: Record<string, unknown>) {
+  return function answer(
+    method: string,
+    path: string,
+    body: Record<string, unknown>,
+    query = new URLSearchParams(),
+  ) {
+    if (path === "/api/library/items") {
+      const type = query.get("media_type") as ItemType;
+      return { items: of(type).map(listed) };
+    }
+    const naming = path.match(/^\/api\/library\/items\/([^/]+)\/names$/);
+    if (naming) {
+      const one = items.find(({ id }) => id === naming[1]);
+      if (!one) throw new ApiError(404, "unknown_item");
+      if (method === "POST") return renameByHand(one, body.names as Record<string, string>);
+      const { id, media_type, title, poster } = one;
+      const files = one.held.map((held) => ({ path: held.path, season: held.season, follow: 0 }));
+      return { id, media_type, title, poster, files };
+    }
+    const adding = path.match(/^\/api\/library\/items\/([^/]+)\/subtitles$/);
+    if (adding && method === "GET") {
+      return subtitlesOf(adding[1], query.get("path") ?? "", query.get("language") ?? "");
+    }
+    if (adding) return addSubtitle(adding[1], String(body.path), String(body.language));
+    if (path.startsWith("/api/library/items/")) {
+      const one = items.find(({ id }) => id === path.split("/").pop());
+      if (!one) throw new ApiError(404, "unknown_item");
+      return one;
+    }
     switch (`${method} ${path}`) {
       case "GET /api/library":
         return summary();
@@ -432,9 +599,10 @@ export function createLibrary(context: DemoContext) {
       case "POST /api/library/fix":
         return fix(body.ids as string[], (body.keep as Record<string, number>) ?? {});
       case "POST /api/library/leave": {
-        const one = findings.find((f) => f.id === body.id);
-        if (!one) throw new ApiError(404, "unknown_finding");
-        one.left = body.left !== false;
+        const ids = body.ids as string[];
+        const some = findings.filter((f) => ids.includes(f.id));
+        if (some.length !== ids.length) throw new ApiError(404, "unknown_finding");
+        for (const one of some) one.left = body.left !== false;
         return summary();
       }
       case "POST /api/library/choose": {

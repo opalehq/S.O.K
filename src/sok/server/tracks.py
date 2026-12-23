@@ -215,8 +215,7 @@ def choices_for(row: Any, path: str) -> Dict[Tuple[str, int], str]:
 
 
 def _final_name(path: str, to_mkv: bool) -> str:
-    name = os.path.basename(path)
-    return mkv_name(name) if to_mkv else name
+    return mkv_name(path) if to_mkv else os.path.basename(path)
 
 
 def describe_tracks(

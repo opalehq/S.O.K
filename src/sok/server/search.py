@@ -27,7 +27,18 @@ import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
+from typing import (
+    Any,
+    Callable,
+    Collection,
+    Dict,
+    Iterable,
+    List,
+    Optional,
+    Set,
+    Tuple,
+    Union,
+)
 
 from sok.config.config_manager import ConfigManager
 from sok.file_operations.mixins.parsing import FileParsingMixin
@@ -73,9 +84,10 @@ from sok.file_operations.comic_pdfs import (
 from sok.file_operations.game_operations import GameFileOperations
 from sok.file_operations.music_operations import MusicFileOperations
 from sok.file_operations.organize import FileListOrganizerMixin
-from sok.file_operations.remux import mkvmerge_path
+from sok.file_operations.remux import convertible, mkvmerge_path
 from sok.file_operations.tags_summary import describe as describe_tags
 from sok.file_operations.video_operations import VideoFileOperations
+from sok.library import copies as rules
 from sok.library.copies import verdict_to_dict
 from sok.media.factory import create_media_item
 from sok.media.video.series import Series
@@ -541,7 +553,9 @@ class Searcher:
             self._release(row_id, before)
             return
         if replace is not None:
-            if copies.describe(row, False) is None:
+            if copies.describe(row, False) is None or (
+                replace and rules.checking(copies.verdicts(row))
+            ):
                 raise InvalidChange("invalid_replace")
             with self._db.transaction() as conn:
                 conn.execute(
@@ -732,6 +746,8 @@ class Searcher:
         can_read = mkvmerge_path() is not None
         flac = self.flac_checks()
         updates = []
+        # Rows whose sound was still to be read at the last comparison.
+        heard: Set[int] = set()
         for row in rows:
             found: Optional[Dict[str, Any]] = None
             answer = row["replace_old"]
@@ -759,6 +775,17 @@ class Searcher:
                     or _old_paths(before) != _old_paths(found)
                 ):
                     answer = None
+                else:
+                    earlier = copies.verdicts(row)
+                    if rules.checking(earlier):
+                        heard.add(row["id"])
+                    paths = [Path(f) for f in files]
+                    if answer and rules.outdated(
+                        rules.state(paths, earlier),
+                        rules.state(paths, verdicts),
+                        verdicts,
+                    ):
+                        answer = None
             if found is not None and not any(found["verdicts"]):
                 found, answer = None, None
             updates.append((json.dumps(found) if found else None, answer, row["id"]))
@@ -766,15 +793,21 @@ class Searcher:
             conn.executemany(
                 "UPDATE rows SET copies = ?, replace_old = ? WHERE id = ?", updates
             )
-        self._set_copies_pending([u[-1] for u in updates], release)
+        self._set_copies_pending([u[-1] for u in updates], release, heard)
         if self.on_copies is not None:
             self.on_copies()
 
-    def _set_copies_pending(self, row_ids: List[int], release: bool = False) -> None:
+    def _set_copies_pending(
+        self,
+        row_ids: List[int],
+        release: bool = False,
+        heard: Collection[int] = (),
+    ) -> None:
         """Say again which rows wait for an answer about their copies.
 
         With release, a row that waited and no longer does is released for
-        the automatic sorting."""
+        the automatic sorting. The rows of heard waited only for their sound
+        to be read: what they wait for now is news."""
         if not row_ids:
             return
         auto = self.auto_replace()
@@ -786,13 +819,19 @@ class Searcher:
             waiting: Dict[str, List[Any]] = {}
             for row in rows:
                 waits = copies.pending(row, auto)
-                if waits and not row["copies_pending"]:
+                left = copies.left(row, auto)
+                # Only a copy that waits for an answer is news: a left row
+                # (already there as good, or the old copy kept) asks nothing.
+                # Nothing is told before the sound of the tracks is read.
+                known = row["copies_pending"] and row["id"] not in heard
+                reading = rules.checking(copies.verdicts(row))
+                if waits and not left and not known and not reading:
                     waiting.setdefault(row["media_type"], []).append(row)
                 freed = release and bool(row["copies_pending"]) and not waits
                 conn.execute(
-                    "UPDATE rows SET copies_pending = ?,"
+                    "UPDATE rows SET copies_pending = ?, copies_left = ?,"
                     " released = MAX(released, ?) WHERE id = ?",
-                    (int(waits), int(freed), row["id"]),
+                    (int(waits), int(left), int(freed), row["id"]),
                 )
         if self.on_better is not None:
             for media_type, found in waiting.items():
@@ -1054,6 +1093,9 @@ class Searcher:
             if row["media_type"] in self.copy_types()
             else None,
             "copies_pending": bool(row["copies_pending"]),
+            # Left in the downloads (copies.left): never sorted, and no
+            # longer "to pick"; "Replace anyway" still takes it.
+            "copies_left": bool(row["copies_left"]),
             # The fake FLAC check of the lossless tracks of a music row
             # (flac_check.summary): None without any, or with the setting off.
             "flac": self._flac_summary(row, files),
@@ -1134,7 +1176,9 @@ class Searcher:
         to_mkv = self._settings.to_mkv()
         if media_type == "movies":
             return [
-                self._video.generate_new_filename(item, Path(f).name, to_mkv)
+                self._video.generate_new_filename(
+                    item, Path(f).name, to_mkv and convertible(f)
+                )
                 for f in files
             ]
         if media_type == "tv":
@@ -1148,7 +1192,9 @@ class Searcher:
                 )
                 path = os.path.join(
                     os.path.relpath(folder, root) if root else folder,
-                    self._video.generate_new_filename(item, name, to_mkv),
+                    self._video.generate_new_filename(
+                        item, name, to_mkv and convertible(file)
+                    ),
                 )
                 names.append(Path(path).as_posix())
             return names

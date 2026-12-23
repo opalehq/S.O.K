@@ -37,7 +37,7 @@ from sok.core.batch import (
 )
 from sok.config import get_config_manager
 from sok.config.config_manager import data_dir
-from sok.core.history import LINK, MOVE
+from sok.core.history import LINK, MOVE, get_history
 from sok.core.interfaces import ContentType, MediaType
 from sok.file_operations import MusicFileOperations
 from sok.file_operations.album_tags import preview_tags
@@ -107,6 +107,8 @@ class MusicPage(BatchPage):
         self._flac_runner = WorkerRunner(self)
         # Asked while a reading runs: read again once it ends.
         self._flac_again = False
+        # Whether the last reading had tracks of the list.
+        self._flac_items = False
         # Set by stop_workers (the app closes): no reading starts again.
         self._flac_stopped = False
         # The tracks the library has, with the setting music_better_version.
@@ -124,6 +126,7 @@ class MusicPage(BatchPage):
             self.compares_copies = wanted
             for entry in self._list.entries():
                 entry.copies, entry.copies_for, entry.replace = None, (), False
+                entry.kept = False
             if self._phase != "running":
                 self._refresh_previews_and_action()
         elif self._phase != "running":
@@ -132,6 +135,9 @@ class MusicPage(BatchPage):
             if current is not None and self._list.entry(current) is not None:
                 self._show_scene(current)
         super().showEvent(event)
+        if get_history().flac_to_read():
+            # Left by a sort when the app closed.
+            self._read_flac()
 
     def stop_workers(self) -> None:
         super().stop_workers()
@@ -166,7 +172,9 @@ class MusicPage(BatchPage):
 
     def _read_flac(self) -> None:
         """Read the sound of the tracks of the Ready items not read yet,
-        in the background; the items are compared again after."""
+        and of the copies of the library they are compared with, in the
+        background; the items are compared again after. And that of the
+        tracks sorted before it was read, for the History."""
         if self._flac_runner.is_running():
             self._flac_again = True
             return
@@ -175,26 +183,55 @@ class MusicPage(BatchPage):
         checks = self.flac_checks()
         if checks is None:
             return
-        from sok.library.flac_check import is_checked
+        from sok.library.copies import to_read
+        from sok.library.flac_check import learn
 
         paths = [
             file
             for entry in self._list.entries()
-            if entry.status == STATUS_OK and entry.candidate
-            for file in entry.files
-            if is_checked(file) and checks.get(file) is None
+            # At the end of a sort, the items left are read once back in
+            # the list.
+            if self._phase == "idle" and entry.status == STATUS_OK and entry.candidate
+            for file in to_read(entry.files, entry.copies, checks)
         ]
+        paths += learn(get_history(), checks)
+        if not paths and self._phase == "idle":
+            self._compare_read(checks)
         if paths:
             self._flac_runner.run(
                 FlacWorker(paths, checks), self._on_flac, self._on_flac_error
             )
 
-    def _on_flac(self, paths: List[Path]) -> None:
-        read = set(paths)
+    def _compare_read(self, checks: Any) -> None:
+        """Compare again the items that waited for a sound the library check
+        read meanwhile."""
+        from sok.library.copies import checking
+
+        stale = False
         for entry in self._list.entries():
-            if read.intersection(entry.files):
+            every = entry.files + [Path(v.old_path) for v in copies_ui.verdicts(entry)]
+            # Once: without an answer (no destination…), not again.
+            asked = not entry.copies_for or not checking(entry.copies)
+            if not asked and all(path.exists() for path in every):
+                entry.copies_for = ()
+                stale = True
+        if stale:
+            QTimer.singleShot(0, self._refresh_previews_and_action)
+
+    def _on_flac(self, paths: List[Path]) -> None:
+        checks = self.flac_checks()
+        if checks is not None:
+            from sok.library.flac_check import learn
+
+            learn(get_history(), checks)
+        read = set(paths)
+        self._flac_items = False
+        for entry in self._list.entries():
+            old = {Path(v.old_path) for v in copies_ui.verdicts(entry)}
+            if read.intersection(entry.files) or read & old:
                 # Compared again with what the sound said.
                 entry.copies_for = ()
+                self._flac_items = True
         # The runner ends once this returns.
         QTimer.singleShot(0, self._after_flac)
 
@@ -210,13 +247,26 @@ class MusicPage(BatchPage):
             return
         if self._phase == "running":
             return
-        self._refresh_previews_and_action()
+        if self._flac_items:
+            self._refresh_previews_and_action()
         if self._flac_again:
             self._flac_again = False
             self._read_flac()
+        if not self._flac_items:
+            # Only tracks of the History.
+            return
         current = self._list.current()
         if current is not None and self._list.entry(current) is not None:
             self._show_scene(current)
+
+    def _back_to_idle(self) -> None:
+        super()._back_to_idle()
+        # The items left may wait for their sound, not read since the sort.
+        self._refresh_previews_and_action()
+
+    def _on_organize_done(self, report: Dict[str, Any]) -> None:
+        super()._on_organize_done(report)
+        self._read_flac()
 
     # ------------------------------------------------------------ Tags
 
@@ -387,6 +437,8 @@ class MusicPage(BatchPage):
             if waits
             else tr("flac_tile_ready", "Suspect FLAC · ready")
         )
+        if entry.kept or copies_ui.state(entry) == copies_ui.LEFT:
+            data.verdict = tr("flac_tile_left", "Suspect FLAC · left")
         data.verdict_ink, data.status_tone = "", "caution"
 
     def _suspect_list(self, entry: Entry) -> Optional[TrackList]:
@@ -434,7 +486,7 @@ class MusicPage(BatchPage):
         return TrackList(lines, limit=len(lines), rest=" · ".join(parts))
 
     def scene_note(self, entry: Entry) -> str:
-        """Why a suspect FLAC waits, or is sorted as it is."""
+        """Why a FLAC waits, is left, or is sorted though suspect."""
         if entry.status != STATUS_OK:
             return ""
         found = copies_ui.verdicts(entry)
@@ -444,10 +496,40 @@ class MusicPage(BatchPage):
                 "S.O.K reads the sound of these FLAC before it compares them: "
                 "a few seconds.",
             )
+        waits = copies_ui.waits(entry)
+        if waits and any(v.reason == "old_suspect" for v in found):
+            return tr(
+                "flac_note_old_suspect",
+                "The FLAC of your library was likely made from a compressed file "
+                "(MP3, AAC…). Nothing suspect in this one. <b>Your call.</b>",
+            )
+        if waits and any(v.reason == "mixed" for v in found):
+            return tr(
+                "flac_note_mixed",
+                "This FLAC has more bits or more kHz than yours, but less of the "
+                "other. <b>Your call.</b>",
+            )
         flac = self._flac_summary(entry)
         if not flac or not flac["suspect"]:
+            if all(v.verdict == copies_ui.NOT_BETTER for v in found) and any(
+                copies_ui.blown_up(v.new) for v in found
+            ):
+                return tr(
+                    "flac_note_blown_up",
+                    "This FLAC says more than its sound has: a CD saved in a "
+                    "bigger file. <b>It is no better than yours.</b>",
+                )
             return ""
-        if any(v.reason == "suspect" for v in found):
+        picks = any(
+            v.verdict == copies_ui.UNSURE and v.reason == "suspect" for v in found
+        )
+        if found and (entry.kept or not picks):
+            return tr(
+                "flac_note_left",
+                "This FLAC was likely made from a compressed file (MP3, AAC…). "
+                "<b>Your library keeps its own.</b>",
+            )
+        if picks:
             return tr(
                 "flac_note_pick",
                 "This FLAC was likely made from a compressed file (MP3, AAC…): "
@@ -463,11 +545,16 @@ class MusicPage(BatchPage):
     @staticmethod
     def _tile_verdict(entry: Entry, status: str) -> str:
         """The line of a tile for an album the library has, short enough for
-        its width: "MP3 → FLAC · to replace", "already there, FLAC"."""
+        its width: "MP3 → FLAC · to replace", "24/96 · to replace", "already there, FLAC"."""
         found = copies_ui.verdicts(entry)
         better = [v for v in found if v.verdict == copies_ui.BETTER]
         if better and len(better) == len(found):
-            change = copies_ui.change_text(better[0])
+            # As the web tile: "24/96", not "16/44.1 → 24/96".
+            change = (
+                copies_ui.new_resolution(better[0])
+                if better[0].reason == "real"
+                else copies_ui.change_text(better[0])
+            )
             return f"{change} · {status}" if status else change
         if len(found) == 1 or len({v.verdict for v in found}) == 1:
             return copies_ui.episode_verdict(found[0])[0]

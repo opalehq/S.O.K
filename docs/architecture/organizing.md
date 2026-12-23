@@ -5,14 +5,12 @@ description:
   renamed as is, and moves it into the library.
 ---
 
-Renaming happens on two kinds of pages:
+Renaming happens on **batch pages**, where every file (or group of files) gets
+its own online item: Movies, TV shows (a row per series), Music (a row per
+album or loose track), Books and Games.
 
-All of them are **batch pages**, where every file (or group of files) gets its
-own online item: Movies, TV shows (a row per series), Music (a row per album or
-loose track), Books and Games.
-
-The batch engine, `sok.core.batch`, has no Qt dependency: S.O.K Server will use
-it as it is.
+The batch engine, `sok.core.batch`, has no Qt dependency: S.O.K Server uses it
+too.
 
 ## Batch pages
 
@@ -276,7 +274,7 @@ not tell the resolution and MKVToolNix is there, `CopiesWorker` reads the
 files in the background and the verdicts are replaced. `Entry.copies` holds a
 `Verdict` per file (`None` for a file the library lacks), `Entry.copies_for`
 the destination and targets they were checked for: a new destination or a
-new result checks again and forgets `Entry.replace`.
+new result checks again and forgets `Entry.replace` and `Entry.kept`.
 
 | State (`copies.state`) | Row                                                    | Sorted                         |
 | ---------------------- | ------------------------------------------------------ | ------------------------------ |
@@ -284,6 +282,7 @@ new result checks again and forgets `Entry.replace`.
 | `better`               | "Better version · 1080p → 4K", "to replace"            | after Replace                  |
 | `unsure`               | "Already in your library · quality unknown", "to pick" | after Replace                  |
 | `left`                 | "Already in your library · in 4K", "left"              | never, unless "Replace anyway" |
+| `better` or `unsure`, old one kept | "left" (`Entry.kept`)                      | never, unless "Replace anyway" |
 | `partial` (a pack)     | "2 new · 1 already there"                              | the episodes the library lacks |
 
 The rules (`state`, `files_to_sort`, `replacing`, `compare_pairs`) live in
@@ -301,8 +300,11 @@ The scene shows the before / after (`CompareTable`: each criterion, the
 better side in the ink color, an unknown one in the caution color, the size
 for information, where each quality was read) or the episodes of a pack
 (`EpisodeVerdicts`), the trash path of the old copy and the subtitles kept,
-and a Replace key ("Replace anyway" for an item left, "Keep the old one" to
-take it back). The keys of a scene stay on one row while they fit; in a
+and its keys: Replace (primary) and "Keep the old one" side by side while a
+better or unsure copy waits; "Keep the old one" alone once replaced; "Replace
+anyway" for an item left, the old one kept included. Keeping the old one
+(`Entry.kept`) leaves the item: it no longer waits, is never sorted, and its
+scene says so (`copies_note_kept`). The keys of a scene stay on one row while they fit; in a
 narrow column a key added with `wraps_first` ("This is not it") goes to the
 row under first, then the last keys (`Scene.fit_keys`). In a column too low
 for the whole scene, `SceneScroll` pins the keys at its bottom, out of the
@@ -458,7 +460,7 @@ the tags with `mutagen` in MP3 (ID3), FLAC, M4A, OGG and Opus;
   details of an album are asked once while the server runs (up to 200 albums
   kept). The web shows it on the scene of the album (`TagsTable.svelte`,
   `lib/tags.ts`) instead of its tracks, has a Music block in its settings
-  (Replace an MP3 with a FLAC, the two switches of the tags, greyed with hard
+  (Replace with a better version, the two switches of the tags, greyed with hard
   links), and its history counts the tracks written.
 
 ## From the home page
@@ -520,6 +522,18 @@ The formats can be changed in the settings:
 | `comic_format` | `{series}/{series} - T{volume} - {title}`     |
 | `game_format`  | `{title} {tags}`                              |
 
+A movie whose name tells an edition after its year keeps it after the
+format: `The.Matrix.1999.Directors.Cut.1080p.mkv` is
+`The Matrix (1999) - Director's Cut.mkv` (`edition_of()` in
+`sok/core/editions.py`), a version of the same movie for Jellyfin, Plex and
+Kodi.
+
+A movie split into several files keeps the part of each one, last:
+`Dune.2021.DVDRip.CD1.avi` is `Dune (2021) - cd1.avi`, which Jellyfin and Plex
+play with the others as one movie (`part_of()`). "CD" and "Disc" are read
+anywhere in the name, "Part" only after the year: "Dune Part 2 (2024)" is a
+title.
+
 **Books and comics** (`BookFileOperations.batch_target`). A `/` in
 `book_format` makes a folder, as in `music_format`. Without one, a book gets
 its own folder, `Author/Author - Title (Year)/`. A new install gets
@@ -540,7 +554,9 @@ gives. A comic without
 a series is its own series (`Watchmen/Watchmen.cbz`), and without a number
 `T{volume}` is left out whole. The number has two digits (`volume_text`: `01`,
 `103`, `01.5`). `organize_items_batch` moves the comics to `comics_path`, by
-default the `default_comics_path` setting; empty, they go with the books.
+default the `default_comics_path` setting; empty, they go with the books. On
+the desktop, a folder picked on the Books page instead of the books folder of
+the settings takes the comics too (`BooksPage._comics_folder`).
 
 **The series in the files.** With `book_write_series` on (off by default;
 never in `link` mode, the file is the one of the torrent), a sort writes the
@@ -623,6 +639,11 @@ drive (and one Docker mount), on a disk that supports it (not FAT, exFAT or most
 network shares). When it fails, `move_file` raises `HardLinkError`: the file is
 an error of the report, never copied instead. A file already at its destination
 (the same file) is left as it is.
+
+Two files of one operation never get the same name: the first is sorted, the
+next stays where it is, `skipped` with `SAME_NAME_IN_BATCH`, even with
+`skip_duplicates` and the backup off (`names_given()` and `name_key()` in
+`sok/file_operations/organize.py`, case ignored).
 
 S.O.K Server can also convert the videos to MKV while renaming them, in
 `move` or `copy` mode only (`to_mkv` of the video batches, see
@@ -724,6 +745,49 @@ sorted").
 A rename can be undone: see [Rename history](#rename-history) below.
 :::
 
+**Missing subtitles** (`sok.file_operations.missing_subtitles`, no Qt and no
+network). `wanted()` gives the languages of the user a video lacks: neither an
+audio track, nor a subtitle track, nor a subtitle file has them. A forced
+subtitle (by its flag or its name) does not count, as it only has the foreign
+parts. `OpenSubtitlesApi`
+(`sok.apis.video.opensubtitles_api`) searches them with the TMDB id and the
+hash of the file (`movie_hash()`), and leaves out those made by a machine.
+`choose()` keeps a subtitle only when it was made for this very version, as
+another one is out of step with the picture:
+
+1. `hash`: it was linked to this very file;
+2. `name`: it has the release name the video had before it was sorted;
+3. `group`: same group, source and cut, no other definition, and the service
+   says it is this movie or episode.
+
+One said to be of another movie or episode is refused in every case. Among
+those that fit as well, one not for the hearing impaired comes first, then a
+trusted one, then the most downloaded. OpenSubtitles wants one key for the
+application, never one per user. The client sends it, and the account, to
+OpenSubtitles only: a redirection to another site is refused. Only S.O.K Server
+downloads them ([Missing subtitles](/server/overview/#missing-subtitles)).
+
+**Subtitles in the MKV** (`sok.file_operations.embed_subtitles`, used by S.O.K
+Server only). `embed_subtitles()` has mkvmerge write a new MKV next to the video
+(`<video>.sok-subs-…`): everything the video has, plus a track per subtitle, with
+its language and its forced and hearing impaired flags, never on by default. The
+new file must have the same tracks plus the new ones, the same chapters,
+attachments and duration; only then does it replace the video. It takes about the
+time of a copy and the room of the video. A video with a second hard link, or
+changed meanwhile, is left alone. `embeddable()` says beforehand which files
+cannot go in:
+
+- a format mkvmerge does not read (MicroDVD `.sub`; a VobSub `.idx` with its
+  `.sub` is fine);
+- a text whose encoding is unsure (UTF-8, UTF-16 and a clear Windows-1252 are
+  known): its letters would be wrong for good;
+- a text whose last line is after the end of the video: players would show a
+  longer video.
+
+`remove_track()` takes one out again, with the same checks. It knows the track
+by its UID, which mkvmerge keeps from one file to the next, unlike its number.
+One MKV is written at a time.
+
 ## Rename history
 
 Each rename can be undone, from its page once it is over ("Undo the
@@ -734,7 +798,9 @@ into one row each, the month of the last rename always shown) and shows the one
 selected on a scene: where from, where to, how (moved, hard links, copied), its
 size, and its files with what each one was and a key to put it back (the
 first four; "and N other files" lists them all in a list that scrolls past
-five, so any file can be put back alone). The
+five, so any file can be put back alone). An album with suspect FLAC says so
+on its row, and lists those tracks first with their clue (`Move.flac`, see
+[The fake FLAC check](/architecture/library-check/#the-fake-flac-check)). The
 shortened paths of where from and where to show whole under the mouse. The
 posters are read at the height they are drawn (`read_poster`, at most
 `POSTER_HEIGHT`) and kept, so a long history opens fast.
@@ -770,7 +836,12 @@ was with the `.mkv` extension (`back_path()`). A copy whose track languages
 were written (`Move.languages`, S.O.K Server), or a music track whose tags
 were (`Move.tags`), is deleted the same way, its size no longer being the
 original's; the languages of a moved file stay written, the old tags of a
-moved track are put back (`Move.tags_before`). A
+moved track are put back (`Move.tags_before`). A subtitle downloaded after
+the rename (`Move.downloaded`, S.O.K Server) goes next to its moved video, and is
+deleted when the video was linked or copied. A subtitle put into its MKV
+(`Move.embedded`, S.O.K Server) is no longer a file: the one that came with the
+video is made again at its source from its copy (`Move.kept`), the video goes
+back with its tracks, or is deleted as a copy whose size changed. A
 poster is deleted once all its files are back. The
 folders the rename created are removed when they are empty (or hold only
 `.DS_Store`, `Thumbs.db` or `desktop.ini`). The UI runs it in `UndoWorker`.

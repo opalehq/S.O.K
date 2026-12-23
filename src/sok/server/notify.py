@@ -716,7 +716,12 @@ class Notifier:
             if method != "sendMessage" or "reply_markup" in body:
                 _, plain = render.telegram(
                     render.Message(
-                        msg.title, msg.text, msg.fields, msg.names, msg.more
+                        msg.title,
+                        msg.text,
+                        msg.fields,
+                        msg.names,
+                        msg.more,
+                        line_format=msg.line_format,
                     ),
                     short,
                     values["telegram_chat"],

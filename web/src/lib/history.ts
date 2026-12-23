@@ -1,6 +1,7 @@
 // The history of the renames, its undo, and the files already processed.
 
 import { api } from "./api";
+import type { FlacClue } from "./flac";
 
 export interface HistoryFile {
   index: number;
@@ -18,6 +19,18 @@ export interface HistoryFile {
   /** The tags written into a music track (its fields), and why not, if so. */
   tags?: string[] | null;
   tags_error?: string | null;
+  /** What the fake FLAC check says of a lossless track; pending while its
+   * sound is not read. */
+  flac?: ({ status: "ok" | "suspect" | "unreadable" | "pending" } & Partial<FlacClue>) | null;
+  /** The subtitles a video lacked, by language. */
+  subtitles?: Record<string, "waiting" | "downloaded" | "not_found"> | null;
+  /** A subtitle S.O.K downloaded after the rename. */
+  downloaded?: boolean;
+  /** A subtitle put into the MKV of its video, or a video that got some. */
+  embedded?: boolean;
+  /** Of a subtitle added by hand (kind "subtitle") whose track is to leave
+   * the MKV: "waiting", or why it could not. */
+  removal?: "waiting" | "missing" | "failed" | null;
   undone: boolean;
   /** The day the S.O.K trash was emptied of it: it cannot be put back. */
   purged?: string | null;
@@ -57,6 +70,29 @@ export interface ProcessedFile {
   operation: string;
 }
 
+/** The sorted tracks that are suspect FLAC, but those put back. */
+export function suspectFiles(operation: Operation): HistoryFile[] {
+  return operation.files.filter((file) => file.flac?.status === "suspect" && !file.undone);
+}
+
+/** The languages of the missing subtitles of an operation, by what became of
+ * them, but for the videos put back. */
+export function subtitleLanguages(
+  operation: Operation,
+): Record<"downloaded" | "waiting" | "not_found", string[]> {
+  const found = { downloaded: [], waiting: [], not_found: [] } as Record<
+    "downloaded" | "waiting" | "not_found",
+    string[]
+  >;
+  for (const file of operation.files) {
+    if (file.undone) continue;
+    for (const [language, state] of Object.entries(file.subtitles ?? {})) {
+      if (!found[state].includes(language)) found[state].push(language);
+    }
+  }
+  return found;
+}
+
 export async function loadHistory(): Promise<Operation[]> {
   return (await api<{ operations: Operation[] }>("/api/history")).operations;
 }
@@ -73,4 +109,21 @@ export async function loadProcessed(): Promise<ProcessedFile[]> {
 /** The next analysis takes these files again. */
 export function forgetProcessed(paths: string[]): Promise<{ forgotten: number }> {
   return api("/api/processed/forget", { method: "POST", body: { paths } });
+}
+
+/** The last rename, which can be undone, of a media type or of any: not a
+ * fix of the library check, nor copies sent to the trash, nor a subtitle added
+ * by hand, nor one undone. */
+export function lastRename(operations: Operation[], mediaType?: string): Operation | null {
+  return (
+    operations.find(
+      (op) =>
+        !op.undone &&
+        op.kind !== "library" &&
+        op.kind !== "by_hand" &&
+        op.kind !== "discard" &&
+        op.kind !== "subtitle" &&
+        (mediaType === undefined || op.media_type === mediaType),
+    ) ?? null
+  );
 }

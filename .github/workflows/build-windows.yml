@@ -28,19 +28,19 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag || github.ref }}
 
       # Nuitka compiles against a regular CPython install with MSVC (on the
       # runner image).
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version-file: .python-version
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@v7
 
       - name: Install the build dependencies
         run: uv sync --frozen --extra build --python "$pythonLocation/python.exe"
@@ -69,7 +69,7 @@ jobs:
         run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" packaging\windows\installation.iss'
 
       - name: Upload the installer
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: SOK-Windows-Setup
           path: dist/SOK_Setup_v*.exe
@@ -85,7 +85,7 @@ jobs:
 
     steps:
       - name: Download the installer
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: SOK-Windows-Setup
 

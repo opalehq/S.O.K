@@ -14,11 +14,14 @@ The schema grows by steps (MIGRATIONS); PRAGMA user_version says how many
 are applied, so an older database is brought up to date when it opens.
 """
 
+import logging
 import sqlite3
 import threading
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator, List
+
+logger = logging.getLogger(__name__)
 
 # One entry per version of the schema, applied in order and never changed
 # once released: a change of the schema is a new entry.
@@ -171,6 +174,58 @@ MIGRATIONS: List[str] = [
         date TEXT NOT NULL
     );
     """,
+    """
+    ALTER TABLE rows ADD COLUMN copies_left INTEGER NOT NULL DEFAULT 0;
+    """,
+    """
+    ALTER TABLE seedbox_files ADD COLUMN gone TEXT;
+    """,
+    # A seedbox already in service is not asked what to fetch first.
+    """
+    INSERT OR IGNORE INTO options (key, value)
+    SELECT 'seedbox_place:main', json_object(
+        'host', coalesce(json_extract(value, '$.host'), ''),
+        'folder', coalesce(
+            nullif(rtrim(json_extract(value, '$.remote_folder'), '/'), ''), '/'
+        ),
+        'answered', json('true')
+    )
+    FROM options
+    WHERE key = 'seedbox' AND (
+        json_extract(value, '$.enabled') OR EXISTS (SELECT 1 FROM seedbox_files)
+    );
+    """,
+    """
+    CREATE TABLE library_items (
+        id TEXT PRIMARY KEY,
+        media_type TEXT NOT NULL,
+        folder TEXT,
+        data TEXT NOT NULL
+    );
+    CREATE TABLE library_files (
+        path TEXT PRIMARY KEY,
+        item TEXT NOT NULL,
+        place INTEGER NOT NULL,
+        size INTEGER NOT NULL,
+        data TEXT NOT NULL
+    );
+    CREATE INDEX library_files_item ON library_files (item);
+    CREATE TABLE library_quality (
+        path TEXT PRIMARY KEY,
+        size INTEGER NOT NULL,
+        mtime REAL NOT NULL,
+        quality TEXT NOT NULL
+    );
+    """,
+    # The sorted videos whose missing subtitles are still to look for.
+    """
+    CREATE TABLE subtitle_queue (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        operation_id TEXT NOT NULL,
+        target TEXT NOT NULL,
+        what TEXT NOT NULL
+    );
+    """,
 ]
 
 
@@ -208,6 +263,21 @@ class Database:
         with self._lock:
             with self._connection:
                 yield self._connection
+
+    def compact(self) -> bool:
+        """Write the file again without what was deleted or replaced: SQLite
+        leaves it there until the room is used.
+
+        Returns:
+            Whether it was done; a disk too full for it stops nothing.
+        """
+        with self._lock:
+            try:
+                self._connection.execute("VACUUM")
+            except sqlite3.OperationalError as exc:
+                logger.warning("The database could not be compacted: %s", exc)
+                return False
+        return True
 
     def close(self) -> None:
         with self._lock:

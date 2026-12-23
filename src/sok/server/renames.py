@@ -45,7 +45,7 @@ import tempfile
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from sok.config.config_manager import ConfigManager
 from sok.core.batch import STATUS_READY
@@ -64,11 +64,13 @@ from sok.file_operations.track_languages import TrackLanguageError, fill_languag
 from sok.server import copies
 from sok.server.db import Database
 from sok.server.events import EventBus
-from sok.server.history import History
+from sok.library.better_version import discard as discard_file
+from sok.server.history import DISCARD_KIND, History
 from sok.server.jobs import RENAME, Busy, Jobs
 from sok.server.metadata import poster_path, video_info
 from sok.server.notify import Notifier
 from sok.server.search import Searcher, poster_of
+from sok.server.subtitles import SubtitleFetcher
 from sok.server.settings import (
     DIFFERENT_DRIVES,
     MEDIA_TYPES,
@@ -118,6 +120,14 @@ class RenameError(Exception):
         return {"code": self.code, **self.details}
 
 
+def _inside(path: Path, folder: Path) -> bool:
+    try:
+        Path(os.path.abspath(path)).relative_to(folder)
+    except ValueError:
+        return False
+    return True
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -159,6 +169,10 @@ class Renamer:
         self._notifier = notifier
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._progress: Optional[Dict[str, int]] = None
+        # Called after a sort left tracks whose sound is not read yet.
+        self.on_unread: Optional[Callable[[], None]] = None
+        # Looks for the subtitles the sorted videos lack.
+        self.subtitles: Optional[SubtitleFetcher] = None
         with db.transaction() as conn:
             # The server stopped during a rename.
             conn.execute(
@@ -222,6 +236,63 @@ class Renamer:
         )
         self._publish()
         return rename_id
+
+    def discard(self, row_id: int) -> Optional[str]:
+        """Send the files of a left row (copies.left: the library already
+        has them, or the user kept the old copy) to the S.O.K trash of their
+        source, as one operation of the History that undoing puts back. The
+        row goes; with a hard link or a copy, the torrent stops seeding.
+
+        Returns:
+            The id of the History operation (None when no file moved).
+
+        Raises:
+            RenameError: unknown_row, not_left, scan_running or
+                already_running, missing_files (none of its files is still
+                in a source), discard_failed (none could move: the row stays).
+        """
+        with self._db.transaction() as conn:
+            row = conn.execute("SELECT * FROM rows WHERE id = ?", (row_id,)).fetchone()
+        if row is None:
+            raise RenameError("unknown_row")
+        if not row["copies_left"]:
+            raise RenameError("not_left")
+        try:
+            self._jobs.check(RENAME)
+        except Busy as exc:
+            raise RenameError(exc.code) from exc
+        sources = [
+            Path(os.path.abspath(s))
+            for s in (self._settings.sources() if self._settings is not None else [])
+        ]
+        files = [
+            Path(f)
+            for f in json.loads(row["files"])
+            if os.path.isfile(f) and any(_inside(Path(f), s) for s in sources)
+        ]
+        if not files:
+            raise RenameError("missing_files")
+        failed: List[str] = []
+        with record(DISCARD_KIND, store=self._history) as journal:
+            for file in files:
+                try:
+                    discard_file(file, sources, journal)
+                except OSError as exc:
+                    logger.warning("Not sent to the trash: %s: %s", file, exc)
+                    failed.append(str(file))
+        if len(failed) == len(files):
+            raise RenameError("discard_failed")
+        with self._db.transaction() as conn:
+            if failed:
+                # The files that could not move stay in the row.
+                conn.execute(
+                    "UPDATE rows SET files = ? WHERE id = ?",
+                    (json.dumps(failed), row_id),
+                )
+            else:
+                conn.execute("DELETE FROM rows WHERE id = ?", (row_id,))
+        self._publish()
+        return journal.operation_id
 
     def _ready_rows(self, media_type: str, row_ids: Optional[List[int]]) -> List[Any]:
         with self._db.transaction() as conn:
@@ -387,6 +458,15 @@ class Renamer:
             replaced = self._replaced_on_their_own(media_type, plans)
             details = await self._movie_details(media_type, plans)
             albums = await self._album_details(media_type, plans)
+            # Their hash and release name, before the files move.
+            prepared: Dict[str, Dict[str, Any]] = {}
+            if self.subtitles is not None:
+                try:
+                    prepared = await asyncio.to_thread(
+                        self.subtitles.prepare, media_type, plans
+                    )
+                except Exception as exc:  # noqa: BLE001 - the sort goes on
+                    logger.exception("Subtitles not prepared", exc_info=exc)
             result = await asyncio.to_thread(
                 self._rename, media_type, plans, details, albums
             )
@@ -394,6 +474,8 @@ class Renamer:
             if media_type == "tv":
                 self._remember_folders(plans, result)
             self._apply(plans, result)
+            if media_type == "music" and self.on_unread is not None:
+                self.on_unread()
             if media_type in self._searcher.copy_types():
                 # The library changed: the copies of the rows still there.
                 await asyncio.to_thread(self._searcher.refresh_copies)
@@ -404,6 +486,11 @@ class Renamer:
             )
             return
         self._finish(rename_id, DONE, None, result)
+        if self.subtitles is not None:
+            try:
+                self.subtitles.sorted(result, prepared)
+            except Exception as exc:  # noqa: BLE001 - the sort is done
+                logger.exception("Subtitles not queued", exc_info=exc)
         if self._notifier is not None and result["moved"]:
             with self._db.transaction() as conn:
                 auto = conn.execute(
@@ -514,6 +601,12 @@ class Renamer:
         row_of = {str(f): row for row, _, _, files in plans for f in files}
         # Read before the files move: a choice holds for an unchanged file.
         picked = {path: choices_for(row, path) for path, row in row_of.items()}
+        # What the fake FLAC check says of the tracks, for the history.
+        heard: Dict[str, Any] = {}
+        if media_type == "music":
+            from sok.library.flac_check import hear
+
+            heard = hear(map(Path, row_of), self._searcher.flac_checks())
         warnings: List[Dict[str, str]] = []
         # The information of the movies and episodes, with their posters
         # downloaded once into a folder that goes at the end.
@@ -547,6 +640,7 @@ class Renamer:
             sheets.prepare(m for found in mappings_by_dest.values() for m in found)
         try:
             with record(content_kind(first), store=self._history) as journal:
+                journal.flac = heard
                 for destination, mappings in mappings_by_dest.items():
                     start = len(reports)
                     if media_type == "movies":

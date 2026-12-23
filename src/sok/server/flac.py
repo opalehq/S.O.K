@@ -13,10 +13,14 @@
 Once the copies of the rows are compared (after an analysis, a search, a
 choice, a change of the settings), FlacReader reads the sound of the
 lossless tracks of the Ready music rows that were not read yet, with
-sok.library.flac_check (a second and a half a track, 4 at once). Then it
+sok.library.flac_check (about a second a track, 4 at once). Then it
 compares the copies of those rows again: a FLAC that would replace an MP3
 waited as "checking" and is now better, or suspect (never replaced on its
-own), and the rows say which tracks are suspect.
+own), and the rows say which tracks are suspect. A FLAC over another FLAC
+needs both read: the copy of the library is read too.
+
+A track sorted before its sound was read is read at its new place, and the
+History then says whether it is suspect (HistoryStore.flac_to_read).
 
 It runs beside the jobs of the server (analysis, renames): it never holds
 their slot. The events "flac" say when it starts and ends; the interface
@@ -31,6 +35,7 @@ from typing import Any, List, Optional, Set, Tuple
 
 from sok.server.db import Database
 from sok.server.events import EventBus
+from sok.server.history import History
 from sok.core.batch import STATUS_READY
 from sok.server.search import Searcher
 
@@ -40,8 +45,11 @@ logger = logging.getLogger(__name__)
 class FlacReader:
     """Read the sound of the new lossless tracks, one round at a time."""
 
-    def __init__(self, db: Database, searcher: Searcher, events: EventBus) -> None:
+    def __init__(
+        self, db: Database, searcher: Searcher, events: EventBus, history: History
+    ) -> None:
         self._db = db
+        self._history = history
         self._searcher = searcher
         self._events = events
         self._loop: Optional[asyncio.AbstractEventLoop] = None
@@ -51,9 +59,11 @@ class FlacReader:
         self.progress: Optional[Tuple[int, int]] = None
 
     def attach(self) -> None:
-        """Listen to the comparisons of the searcher (from the event loop)."""
+        """Listen to the comparisons of the searcher (from the event loop),
+        and read what the last run of the server left."""
         self._loop = asyncio.get_running_loop()
         self._searcher.on_copies = self.start
+        self.start()
 
     def start(self) -> None:
         """Read what is new, soon; from any thread."""
@@ -83,23 +93,28 @@ class FlacReader:
             await asyncio.shield(self._task)
 
     def _wanted(self, checks: Any) -> Tuple[List[int], List[Path]]:
-        """The Ready music rows with tracks not read, and those tracks."""
-        from sok.library.flac_check import is_checked
+        """The Ready music rows with tracks not read, and those tracks: their
+        own, and the copies of the library they are compared with. With them,
+        the rows that waited for a sound read meanwhile by the library check."""
+        from sok.library.copies import checking, to_read
+        from sok.server.copies import verdicts
 
         with self._db.transaction() as conn:
             rows = conn.execute(
-                "SELECT id, files FROM rows WHERE media_type = 'music' AND status = ?",
+                "SELECT id, files, copies FROM rows WHERE media_type = 'music' AND status = ?",
                 (STATUS_READY,),
             ).fetchall()
         ids: List[int] = []
         paths: List[Path] = []
         seen: Set[Path] = set()
         for row in rows:
-            todo = [
-                Path(f)
-                for f in json.loads(row["files"])
-                if is_checked(Path(f)) and checks.get(Path(f)) is None
-            ]
+            files = [Path(f) for f in json.loads(row["files"])]
+            found = verdicts(row)
+            todo = to_read(files, found, checks)
+            if not todo and checking(found):
+                every = files + [Path(v.old_path) for v in found or [] if v]
+                if all(path.exists() for path in every):
+                    ids.append(row["id"])
             if todo:
                 ids.append(row["id"])
                 for path in todo:
@@ -109,7 +124,7 @@ class FlacReader:
         return ids, paths
 
     async def _run(self) -> None:
-        from sok.library.flac_check import check_files
+        from sok.library.flac_check import check_files, learn
 
         while True:
             self._again = False
@@ -117,6 +132,8 @@ class FlacReader:
             if checks is None:
                 return
             ids, paths = await asyncio.to_thread(self._wanted, checks)
+            waiting = await asyncio.to_thread(self._history.flac_to_read)
+            paths += await asyncio.to_thread(learn, self._history, checks)
             if paths:
                 self._publish(0, len(paths))
                 try:
@@ -136,7 +153,15 @@ class FlacReader:
                     return
                 # The library changed nothing: only these rows, released for
                 # the automatic sorting if they no longer wait.
+                if ids:
+                    await asyncio.to_thread(self._compare, ids)
+                await asyncio.to_thread(learn, self._history, checks)
+                self._events.publish({"type": "flac", "running": False})
+            elif ids:
                 await asyncio.to_thread(self._compare, ids)
+                self._events.publish({"type": "flac", "running": False})
+            elif waiting:
+                # Read meanwhile by the library check: only the History learned.
                 self._events.publish({"type": "flac", "running": False})
             if not self._again:
                 return

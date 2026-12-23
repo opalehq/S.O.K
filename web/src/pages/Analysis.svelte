@@ -2,16 +2,19 @@
   // The Analysis, home of the server: what waits, by media type, the files
   // whose type is a guess, the last rename with its undo; on the scene, the
   // covers waiting, the source folders and the room on the disks.
+  import { foldersText } from "../lib/folders";
   import { onMount } from "svelte";
 
   import Split from "../components/layout/Split.svelte";
   import Facts, { type Fact } from "../components/scene/Facts.svelte";
   import Fan from "../components/scene/Fan.svelte";
+  import LastRename from "../components/scene/LastRename.svelte";
+  import SeedboxAsk from "../components/scene/SeedboxAsk.svelte";
   import SeedboxStatus from "../components/scene/SeedboxStatus.svelte";
   import { posterColor } from "../lib/color";
   import { loadDisks, sizeText, type Disks } from "../lib/disks";
   import { errorText, stopText, watchProblemText } from "../lib/errors";
-  import { loadHistory, undo, type Operation } from "../lib/history";
+  import { lastRename, loadHistory, type Operation } from "../lib/history";
   import { checkedWhen, countFacts, library, loadLibrary } from "../lib/library.svelte";
   import { i18n, t, tn } from "../lib/i18n.svelte";
   import { setLight } from "../lib/light.svelte";
@@ -29,8 +32,6 @@
   let confirming = $state("");
   let disks = $state<Disks | null>(null);
   let last = $state<Operation | null>(null);
-  let asking = $state(false);
-  let undoing = $state(false);
 
   const summary = $derived(analysis.summary);
   const scan = $derived(summary?.scan ?? null);
@@ -71,11 +72,7 @@
       .then((found) => (disks = found))
       .catch(() => {});
     loadHistory()
-      // The last rename: a fix of the library check is not one.
-      .then(
-        (operations) =>
-          (last = operations.find((op) => !op.undone && op.kind !== "library") ?? null),
-      )
+      .then((operations) => (last = lastRename(operations)))
       .catch(() => {});
   });
 
@@ -111,25 +108,19 @@
     }
   }
 
-  async function undoLast() {
-    if (!last) return;
-    undoing = true;
-    error = "";
-    try {
-      await undo(last.id);
-      last = null;
-      asking = false;
-    } catch (exc) {
-      error = errorText(exc);
-    } finally {
-      undoing = false;
-    }
-  }
-
   // "Your library": what the destination folders hold, and the last check.
   const libraryCounts = $derived(library.summary?.counts ?? null);
   const libraryFacts = $derived.by((): Fact[] => {
-    return libraryCounts ? countFacts(libraryCounts.counts, libraryCounts.unavailable) : [];
+    if (!libraryCounts) return [];
+    // Only the types with a destination folder: a type never set up says
+    // nothing here (the menu keeps every type). Comics count with the books.
+    const folders = settings.data?.folders;
+    const shown = folders
+      ? MEDIA_PAGES.map((page) => page.mediaType!).filter(
+          (type) => folders[type]?.length || (type === "books" && folders.comics?.length),
+        )
+      : undefined;
+    return countFacts(libraryCounts.counts, libraryCounts.unavailable, shown);
   });
   /** The line under the counts: a folder gone, points to look at, nothing
    * to report, or not checked yet. */
@@ -169,36 +160,6 @@
 
   function time(value: string): string {
     return new Intl.DateTimeFormat(i18n.language, { timeStyle: "short" }).format(new Date(value));
-  }
-
-  /** "Aujourd'hui à 09:30", "Hier à 21:42", "19 nov. à 03:15". */
-  function when(value: string): string {
-    const date = new Date(value);
-    const today = new Date();
-    const days = Math.round(
-      (new Date(today.toDateString()).getTime() - new Date(date.toDateString()).getTime()) /
-        86400000,
-    );
-    if (days === 0) return t("web_today_at", "Today at {time}", { time: time(value) });
-    if (days === 1) return t("web_yesterday_at", "Yesterday at {time}", { time: time(value) });
-    const day = new Intl.DateTimeFormat(i18n.language, { day: "numeric", month: "short" }).format(
-      date,
-    );
-    return t("web_day_at", "{day} at {time}", { day, time: time(value) });
-  }
-
-  /** The destination folder of an operation: the folder of its type. */
-  function destinationOf(operation: Operation): string {
-    const target = operation.files.find((file) => !file.follows)?.target ?? "";
-    const folders = settings.data?.folders[operation.media_type] ?? [];
-    return (
-      folders.find((folder) => target.startsWith(`${folder.replace(/\/$/, "")}/`)) ??
-      target.split("/").slice(0, -1).join("/")
-    );
-  }
-
-  function videos(operation: Operation): number {
-    return operation.files.filter((file) => !file.follows && !file.undone).length;
   }
 
   function fileName(path: string): string {
@@ -307,10 +268,11 @@
     );
   });
 
+  /** "In …": the sources listed while there are one or two, counted beyond. */
   const sourcesText = $derived(
-    sources.length
-      ? new Intl.ListFormat(i18n.language, { type: "conjunction" }).format(sources)
-      : "",
+    foldersText(sources, i18n.language, (n) =>
+      t("web_sources_count_in", "your {n} source folders", { n }),
+    ),
   );
 </script>
 
@@ -412,6 +374,8 @@
     </div>
   {/if}
 
+  <SeedboxAsk />
+
   {#if waiting.length}
     <div class="-mx-2.5 mt-[26px] grid gap-0.5">
       {#each waiting as page (page.path)}
@@ -485,50 +449,8 @@
   {/if}
 
   {#if last && !running}
-    <div
-      class="mt-[22px] flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl bg-surface px-4 py-3.5 text-[14px] text-muted shadow-[inset_0_1px_0_var(--color-hi),0_0_0_1px_var(--color-line)]"
-    >
-      {#if asking}
-        <span class="flex-1">
-          {tn(
-            "web_undo_ask",
-            videos(last),
-            "Put this file back where it was?",
-            "Put these {n} files back where they were?",
-          )}
-        </span>
-        <button type="button" class="key key-sm key-primary" disabled={undoing} onclick={undoLast}>
-          {t("web_undo_yes", "Yes, undo")}
-        </button>
-        <button type="button" class="key key-sm" onclick={() => (asking = false)}>
-          {t("web_keep", "Keep")}
-        </button>
-      {:else}
-        <span class="flex-1">
-          <b class="font-medium text-ink">
-            {last.auto
-              ? tn(
-                  "web_last_auto",
-                  videos(last),
-                  "{when}, the automatic sorting put away {n} file",
-                  "{when}, the automatic sorting put away {n} files",
-                  { when: when(last.date) },
-                )
-              : tn(
-                  "web_last_manual",
-                  videos(last),
-                  "{when}, you put away {n} file",
-                  "{when}, you put away {n} files",
-                  { when: when(last.date) },
-                )}
-          </b>
-          {t("web_last_to", "to")}
-          <code class="font-mono text-[13px] [overflow-wrap:anywhere]">{destinationOf(last)}</code>.
-        </span>
-        <button type="button" class="key key-sm" onclick={() => (asking = true)}>
-          {t("web_undo_this", "Undo this")}
-        </button>
-      {/if}
+    <div class="mt-[22px]">
+      <LastRename operation={last} onundone={() => (last = null)} />
     </div>
   {/if}
 

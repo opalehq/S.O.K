@@ -42,6 +42,21 @@ def movie():
     return item
 
 
+@pytest.mark.parametrize(
+    "source, name",
+    [
+        ("The.Matrix.1999.1080p.BluRay.mkv", "The Matrix (1999).mkv"),
+        (
+            "The.Matrix.1999.Directors.Cut.1080p.BluRay.mkv",
+            "The Matrix (1999) - Director's Cut.mkv",
+        ),
+        ("The Matrix (1999) IMAX.mkv", "The Matrix (1999) - IMAX.mkv"),
+    ],
+)
+def test_a_sorted_movie_keeps_its_edition(config, movie, source, name):
+    assert VideoFileOperations().generate_new_filename(movie, source) == name
+
+
 class TestOrganizeMoves:
     def test_move_across_devices(self, tmp_path, monkeypatch, config, movie):
         """Moving to another volume must fall back to copy + delete."""

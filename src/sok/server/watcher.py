@@ -26,14 +26,23 @@ match, a series folder, the languages of its tracks: rows.released) is
 renamed at the next check, even with no new file; it is tried once, and a
 failure leaves it on its row with why. The analyses and renames it starts are
 marked "auto"; the history can undo them like the others.
+
+A download client that says a download is finished (sort_now, by its name:
+server/api/sort_now.py) does not wait for two checks, nor does what comes
+from the seedbox (arrived): the files are sorted once they stay the same for SETTLE seconds, and only them. The others may
+still be written: a pause of a few seconds proves nothing.
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
 import time
+import unicodedata
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from pathlib import PurePosixPath
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from sok.server.db import Database
@@ -47,11 +56,26 @@ from sok.server.settings import MEDIA_TYPES, Settings
 logger = logging.getLogger(__name__)
 
 # The endings of the files that a download client is still writing.
-PARTIAL_SUFFIXES = (".part", ".partial", ".!qb", ".!ut", ".crdownload", ".download")
+PARTIAL_SUFFIXES = (
+    ".part",
+    ".partial",
+    ".!qb",
+    ".!ut",
+    ".crdownload",
+    ".download",
+    ".fret",
+)
 
 # Seconds between two looks at the clock: a change of auto_sort_minutes
 # applies within this time.
 TICK = 30
+
+# Seconds the files of a download said finished must stay the same.
+SETTLE = 5
+
+# Seconds after which such a download that still changes is left to the
+# checks: a move between two disks that never ends, a wrong name.
+GIVE_UP = 600
 
 # The key of the last automatic sorting in the options table.
 LAST_RUN = "auto_sort_last_run"
@@ -83,6 +107,56 @@ def snapshot(sources: List[str]) -> Dict[str, Signature]:
     return files
 
 
+def _plain(name: str) -> str:
+    """A name to compare: macOS writes the accents in two characters."""
+    return unicodedata.normalize("NFC", name)
+
+
+def find_named(sources: List[str], name: str) -> List[str]:
+    """The files and folders of the sources with this name, at any depth."""
+    wanted = _plain(name)
+    found: List[str] = []
+    for source in sources:
+        for root, folders, names in os.walk(source):
+            folders[:] = [f for f in folders if not f.startswith(".")]
+            inside = [f for f in folders if _plain(f) == wanted]
+            found.extend(os.path.join(root, f) for f in inside)
+            # A folder found is taken whole.
+            folders[:] = [f for f in folders if f not in inside]
+            found.extend(os.path.join(root, n) for n in names if _plain(n) == wanted)
+    return found
+
+
+def _files_of(roots: List[str]) -> Dict[str, Signature]:
+    """The files of a download, a file or a folder, with their signature."""
+    files = snapshot([root for root in roots if os.path.isdir(root)])
+    for root in roots:
+        with contextlib.suppress(OSError):
+            if os.path.isfile(root):
+                stat = os.stat(root)
+                files[root] = (stat.st_size, stat.st_mtime_ns)
+    return files
+
+
+class SortingOff(Exception):
+    """The automatic sorting is turned off."""
+
+
+class NotFound(Exception):
+    """No file or folder of this name in the source folders."""
+
+
+@dataclass
+class Finished:
+    """A download said finished, until its files are sorted."""
+
+    roots: List[str]
+    until: float
+    files: Dict[str, Signature] = field(default_factory=dict)
+    # Since when its files are the same.
+    since: float = 0.0
+
+
 class Watcher:
     """Check the source folders and sort the new files, when auto_sort is on."""
 
@@ -109,17 +183,26 @@ class Watcher:
         self._seen: Dict[str, Signature] = {}
         self._last_check: Optional[float] = None
         self._last_check_date: Optional[str] = None
+        # The downloads said finished, by name, and what wakes the task.
+        self._told: Dict[str, Finished] = {}
+        self._wake = asyncio.Event()
 
     async def run(self) -> None:
         """Check the folders forever, every auto_sort_minutes (the task of
         the server)."""
         while True:
             try:
+                if self._told:
+                    await self._sort_told()
                 if self._due():
                     await self.check()
             except Exception as exc:  # noqa: BLE001 - the watch must go on
                 logger.exception("Automatic sorting failed", exc_info=exc)
-            await asyncio.sleep(TICK)
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(
+                    self._wake.wait(), SETTLE if self._told else TICK
+                )
+            self._wake.clear()
 
     def _due(self) -> bool:
         if not self._settings.value("auto_sort"):
@@ -168,6 +251,70 @@ class Watcher:
         self._seen.update(finished)
         await self._sort(set(finished))
         return True
+
+    async def sort_now(self, name: str) -> None:
+        """Sort a download its client says finished, without waiting for the
+        checks. Called on the loop of the server.
+
+        Args:
+            name: The name of its file or folder; of a path, the last part
+                counts: the client may see the folders under other paths.
+
+        Raises:
+            SortingOff: auto_sort is off.
+            NotFound: Nothing has this name in the source folders.
+        """
+        if not self._settings.value("auto_sort"):
+            raise SortingOff
+        last = PurePosixPath(name.strip().replace("\\", "/")).name
+        sources = [s for s in self._settings.sources() if os.path.isdir(s)]
+        roots = await asyncio.to_thread(find_named, sources, last) if last else []
+        if not roots:
+            raise NotFound
+        self._told[last] = Finished(roots, self._clock() + GIVE_UP)
+        self._wake.set()
+
+    def arrived(self, files: List[str]) -> None:
+        """Sort the files S.O.K just fetched from the seedbox, whole, without
+        waiting for the checks. Called on the loop of the server."""
+        if files and self._settings.value("auto_sort"):
+            self._told[files[0]] = Finished(files, self._clock() + GIVE_UP)
+            self._wake.set()
+
+    async def _sort_told(self) -> None:
+        """Sort the downloads said finished whose files no longer change."""
+        if not self._settings.value("auto_sort"):
+            self._told = {}
+            return
+        if self._jobs.running():
+            return
+        ready: Dict[str, Signature] = {}
+        for name, told in list(self._told.items()):
+            files = await asyncio.to_thread(_files_of, told.roots)
+            now = self._clock()
+            same = bool(files) and files == told.files
+            if same and now - told.since >= SETTLE:
+                ready.update(files)
+                del self._told[name]
+            elif same:
+                continue  # another download woke the task: too early
+            elif now >= told.until:
+                logger.info("Automatic sorting: %s still changes", name)
+                del self._told[name]
+            else:
+                told.files, told.since = files, now
+        new = [
+            path
+            for path, signature in ready.items()
+            if self._seen.get(path) != signature and not self._processed(path)
+        ]
+        if not new or self._jobs.running():
+            # Sorted already; or a job just started: the checks take them.
+            return
+        logger.info("Automatic sorting: %d files said finished", len(new))
+        # Not marked as seen: a row may hold other files, still on their way,
+        # and the checks take it once they are all finished.
+        await self._sort(set(ready))
 
     def _processed(self, path: str) -> bool:
         """Whether the file was renamed before and has not changed since."""

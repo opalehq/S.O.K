@@ -22,6 +22,7 @@ rename saved are deleted once all their files are back, and the folders it
 created are removed when they are empty.
 """
 
+import hashlib
 import json
 import logging
 import os
@@ -33,7 +34,7 @@ from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Union
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +49,11 @@ COPY = "copy"
 FILE_MODES = (MOVE, LINK, COPY)
 
 # Why a file was not put back (UndoReport.skipped).
+# The kind of an operation that added a subtitle to a video of the library,
+# downloaded by hand (server/added_subtitles.py): its only move, whose source
+# is its target, follows the video.
+SUBTITLE_KIND = "subtitle"
+
 MISSING = "missing"
 OCCUPIED = "occupied"
 FAILED = "failed"
@@ -85,9 +91,37 @@ class Move:
     tags: Optional[List[str]] = None
     tags_before: Optional[Dict[str, Optional[str]]] = None
     tags_error: Optional[str] = None
+    # What the fake FLAC check says of a lossless track (flac_check.kept):
+    # {"status": "ok"}, "suspect" with its clue, "unreadable", or "pending"
+    # while its sound is not read. None: not checked.
+    flac: Optional[Dict[str, Any]] = None
     # The date the S.O.K trash was emptied of the target (library check): it
     # can no longer be put back.
     purged: Optional[str] = None
+    # The subtitles a video lacked, by language (server/subtitles.py):
+    # "waiting", "downloaded" or "not_found". None: not looked for.
+    subtitles: Optional[Dict[str, str]] = None
+    # A subtitle downloaded after the rename: it never was at its source.
+    downloaded: bool = False
+    # Subtitles put into their MKV after the rename (embed_subtitles.py). On
+    # the subtitle: it is a track of its video, no longer a file at target.
+    # On the video: it was written again, with tracks it did not have.
+    embedded: bool = False
+    # A copy of the file of an embedded subtitle that came with its video,
+    # which undoing puts back at its source.
+    kept: Optional[str] = None
+    # And the SHA-256 of that file: sorted again after an undo, the same file
+    # is known to be in the video already. On one added by hand, from the
+    # start: undoing never deletes another file.
+    digest: Optional[str] = None
+    # Of a subtitle added by hand (SUBTITLE_KIND) and embedded: the UID of its
+    # track, which undoing takes out of the video, and where that is:
+    # "waiting", or why it could not be (MISSING, FAILED).
+    track: Optional[int] = None
+    removal: Optional[str] = None
+    # Two files renamed by hand exchanged their names: this one stepped aside
+    # under this path meanwhile, and does so again when they are undone.
+    via: Optional[str] = None
 
 
 @dataclass
@@ -159,6 +193,9 @@ class Journal:
         self.folders: List[str] = []
         self.artwork: List[Artwork] = []
         self.removed_folders: List[str] = []
+        # What the fake FLAC check says of the tracks, by source
+        # (flac_check.hear): kept on their moves at the end of record().
+        self.flac: Dict[str, Any] = {}
         # Id of the Operation saved at the end of record(), if any.
         self.operation_id: Optional[str] = None
 
@@ -170,6 +207,7 @@ class Journal:
         follows: Optional[str] = None,
         mode: str = MOVE,
         converted: bool = False,
+        via: Optional[str] = None,
     ) -> None:
         self.moves.append(
             Move(
@@ -179,6 +217,7 @@ class Journal:
                 follows=follows and str(follows),
                 mode=mode,
                 converted=converted,
+                via=via,
             )
         )
 
@@ -223,6 +262,8 @@ def record(kind: str, store: Optional["HistoryStore"] = None) -> Iterator[Journa
         yield journal
     finally:
         _journal.reset(token)
+        for move in journal.moves:
+            move.flac = journal.flac.get(move.source)
         if journal.moves or journal.removed_folders:
             operation = Operation(
                 id=uuid.uuid4().hex,
@@ -283,6 +324,78 @@ class HistoryStore:
             del self._operations[MAX_OPERATIONS:]
             self._save()
 
+    def video(self, operation_id: str, target: str) -> Optional[Move]:
+        """The video an operation put at target, None once it was undone."""
+        with self._lock:
+            operation = self.get(operation_id)
+            return next(
+                (
+                    move
+                    for move in (operation.moves if operation else [])
+                    if move.target == target and not move.follows and not move.undone
+                ),
+                None,
+            )
+
+    def set_subtitles(
+        self, operation_id: str, target: str, found: Optional[Dict[str, str]]
+    ) -> None:
+        """Keep what became of the subtitles a video lacked."""
+        with self._lock:
+            move = self.video(operation_id, target)
+            if move is not None and move.subtitles != found:
+                move.subtitles = found
+                self._save()
+
+    def add_subtitle(self, operation_id: str, video: str, path: str) -> bool:
+        """Add a downloaded subtitle to the operation of its video, which it
+        then follows: undoing puts it next to the video, or deletes it with
+        a video that was linked or copied.
+
+        Returns:
+            False when the video was undone meanwhile: nothing is added.
+        """
+        with self._lock:
+            move = self.video(operation_id, video)
+            operation = self.get(operation_id)
+            if move is None or operation is None:
+                return False
+            ending = os.path.basename(path)[len(Path(video).stem) :]
+            operation.moves.append(
+                Move(
+                    os.path.splitext(back_path(move))[0] + ending,
+                    path,
+                    follows=video,
+                    mode=move.mode,
+                    downloaded=True,
+                )
+            )
+            self._save()
+            return True
+
+    def flac_to_read(self) -> List[str]:
+        """The sorted tracks whose sound was not read before the sort, at
+        their new place."""
+        with self._lock:
+            return [
+                move.target
+                for operation in self._operations
+                for move in operation.moves
+                if _to_read(move) and os.path.exists(move.target)
+            ]
+
+    def set_flac(self, found: Dict[str, Dict[str, Any]]) -> None:
+        """Keep what the fake FLAC check says of tracks of flac_to_read()."""
+        with self._lock:
+            changed = False
+            for operation in self._operations:
+                for move in operation.moves:
+                    if _to_read(move) and move.target in found:
+                        move.flac = found[move.target]
+                        changed = True
+            if changed:
+                self._save()
+
     def mark_purged(self, folder: str, date: str) -> None:
         """Note that the files moved into a folder (of the S.O.K trash) were
         deleted for good: they can no longer be put back.
@@ -331,15 +444,35 @@ class HistoryStore:
                 ]
             # Last moved, first put back: a later file may have taken the
             # place of an earlier one.
+            aside: List[Move] = []
             for move in reversed(moves):
                 if move.undone:
                     continue
-                reason = _put_back(move)
+                if index is None and move.via and _step_aside(move):
+                    aside.append(move)
+                    continue
+                original = os.path.exists(move.source)
+                if move.follows and move.embedded:
+                    reason = _give_back(move, _video_undone(operation, move))
+                else:
+                    reason = _put_back(move)
                 if reason:
                     report.skipped.append((move, reason))
                 else:
                     move.undone = True
                     report.restored.append(move)
+                    if not move.follows:
+                        gone = original and (move.mode != MOVE or move.converted)
+                        self._added_follow(move, gone)
+            for move in aside:
+                reason = _come_back(move)
+                if reason:
+                    report.skipped.append((move, reason))
+                    continue
+                move.undone = True
+                report.restored.append(move)
+                if not move.follows:
+                    self._added_follow(move, False)
             if index is None and operation.removed_folders:
                 for folder in operation.removed_folders:
                     try:
@@ -351,6 +484,62 @@ class HistoryStore:
             _remove_folders(operation)
             self._save()
         return report
+
+    def _added_follow(self, video: Move, gone: bool) -> None:
+        """The subtitles added by hand to a video go where undoing its rename
+        put it, or are deleted with it.
+
+        Args:
+            gone: The video was deleted: its original never moved.
+        """
+        ending = len(os.path.splitext(video.target)[0])
+        back = back_path(video)
+        for operation in self._operations:
+            if operation.kind != SUBTITLE_KIND:
+                continue
+            for move in operation.moves:
+                if move.undone or move.follows != video.target:
+                    continue
+                if gone:
+                    if not move.embedded and not _is_another(move):
+                        _delete(move.target)
+                    move.undone = True
+                    continue
+                path = os.path.splitext(back)[0] + move.target[ending:]
+                if not move.embedded:
+                    if not os.path.exists(move.target) or os.path.exists(path):
+                        continue
+                    try:
+                        shutil.move(move.target, path)
+                    except OSError as exc:
+                        logger.warning("Subtitle left at %s: %s", move.target, exc)
+                        continue
+                move.source = move.target = path
+                move.follows = back
+
+
+def file_digest(path: str) -> Optional[str]:
+    """The SHA-256 of a small file, None when it cannot be read."""
+    try:
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def _is_another(move: Move) -> bool:
+    """Whether another file took the place of a subtitle added by hand."""
+    return move.digest is not None and file_digest(move.target) != move.digest
+
+
+def _delete(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError as exc:
+        logger.warning("Could not delete %s: %s", path, exc)
+
+
+def _to_read(move: Move) -> bool:
+    return not move.undone and (move.flac or {}).get("status") == "pending"
 
 
 def _is_original(move: Move) -> bool:
@@ -371,6 +560,54 @@ def back_path(move: Move) -> str:
     return move.source
 
 
+def same_entry(path: Union[str, Path], other: Union[str, Path]) -> bool:
+    """Whether another path is this very file, on a disk that takes "heat" and
+    "Heat" for one name: renaming one into the other overwrites nothing."""
+    path, other = Path(path), Path(other)
+    if path == other or str(path).casefold() != str(other).casefold():
+        return False
+    try:
+        # Two hard links are one file too, but two names in the folder.
+        return os.path.samefile(path, other) and other.name not in os.listdir(
+            other.parent
+        )
+    except OSError:
+        return False
+
+
+def _step_aside(move: Move) -> bool:
+    """Free the place of a file that exchanged its name (Move.via), for the
+    one that goes back there."""
+    if not move.via or os.path.lexists(move.via) or not os.path.exists(move.source):
+        return False
+    try:
+        os.rename(move.target, move.via)
+    except OSError as exc:
+        logger.warning("Undo failed for %s: %s", move.target, exc)
+        return False
+    return True
+
+
+def _come_back(move: Move) -> Optional[str]:
+    """Put a file that stepped aside back at its source, or at its target
+    when the source is taken; return why, if so."""
+    assert move.via is not None
+    reason = OCCUPIED
+    for place in (move.source, move.target):
+        if os.path.lexists(place):
+            continue
+        try:
+            os.rename(move.via, place)
+        except OSError as exc:
+            logger.warning("Undo failed for %s: %s", move.via, exc)
+            reason = FAILED
+            continue
+        return None if place == move.source else reason
+    # Neither place is free: the history follows the file where it is.
+    move.target, move.via = move.via, None
+    return reason
+
+
 def _put_back(move: Move) -> Optional[str]:
     """Put a file back as it was; return why it could not be, if so.
 
@@ -383,16 +620,24 @@ def _put_back(move: Move) -> Optional[str]:
         return MISSING
     remove = False
     back = back_path(move)
-    if move.converted or (
-        move.mode == COPY and (move.languages or move.metadata or move.tags)
+    if move.downloaded and _is_another(move):
+        return OCCUPIED
+    if move.downloaded:
+        # Its video stays in the downloads: the subtitle never was there.
+        remove = move.mode != MOVE
+        if not remove and os.path.exists(back):
+            return OCCUPIED
+    elif move.converted or (
+        move.mode == COPY
+        and (move.languages or move.metadata or move.tags or move.embedded)
     ):
-        # A copy whose languages, information or tags were written is no
-        # longer the same size.
+        # A copy whose languages, information, tags or subtitles were written
+        # is no longer the same size.
         if os.path.exists(move.source):
             remove = True
         elif os.path.exists(back):
             return OCCUPIED
-    elif os.path.exists(move.source):
+    elif os.path.exists(move.source) and not same_entry(move.target, move.source):
         if move.mode == MOVE or not _is_original(move):
             return OCCUPIED
         remove = True
@@ -411,6 +656,49 @@ def _put_back(move: Move) -> Optional[str]:
             os.replace(move.backup, move.target)
     except OSError as exc:
         logger.warning("Undo failed for %s: %s", move.target, exc)
+        return FAILED
+    return None
+
+
+def _video_undone(operation: Operation, subtitle: Move) -> bool:
+    return any(
+        move.undone and not move.follows and move.target == subtitle.follows
+        for move in operation.moves
+    )
+
+
+def _give_back(move: Move, video_undone: bool) -> Optional[str]:
+    """Undo a subtitle put into its video: the video goes back with it inside,
+    and the file it came as is made again; return why not, if so.
+
+    Args:
+        video_undone: The video went back before, when the place of this file
+            was taken: only the file is left to make.
+    """
+    if not video_undone and not os.path.exists(move.follows or ""):
+        return MISSING
+    try:
+        if move.downloaded:
+            pass
+        elif os.path.exists(move.source):
+            if move.mode == MOVE:
+                return OCCUPIED
+            if move.kept and os.path.exists(move.kept):
+                os.remove(move.kept)
+        elif move.kept and os.path.exists(move.kept):
+            os.makedirs(os.path.dirname(move.source) or ".", exist_ok=True)
+            shutil.move(move.kept, move.source)
+        else:
+            return MISSING
+        # The place is free since then: another file may be there now.
+        if (
+            move.backup
+            and os.path.exists(move.backup)
+            and not os.path.lexists(move.target)
+        ):
+            os.replace(move.backup, move.target)
+    except OSError as exc:
+        logger.warning("Undo failed for %s: %s", move.source, exc)
         return FAILED
     return None
 

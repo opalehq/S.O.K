@@ -21,8 +21,10 @@ folder, the same episode in its season folder. It then compares the two
 3. the codec (H.264 < H.265 < AV1);
 4. the source (DVD < HDTV < WEB < WEB-DL < BluRay < Remux).
 
-The size is shown, never compared. A criterion unknown on one side is left
-out; a tie with such a gap, or an unknown resolution, is UNSURE: the user
+The size is shown, never compared alone. Two files of the same size whose
+bytes match at the start, the middle and the end are the same file
+(IDENTICAL): the new one is NOT_BETTER, whatever their names say. A
+criterion unknown on one side is left out; a tie with such a gap, or an unknown resolution, is UNSURE: the user
 picks. The quality of the old copy is read from its name, then from its
 original name in the History (S.O.K renamed it "Dune (2021).mkv"), then
 from the file itself through MKVToolNix (resolution and codec only).
@@ -35,11 +37,13 @@ new copy, when the new one has none in their language.
 A track (music, with the setting music_better_version) is found by its name
 in the album folder, whatever its format, else by its track number. Only the
 family of its format decides: lossless (FLAC, ALAC, WAV…) over lossy (MP3,
-AAC, OGG…). Within a family, nothing is better: the copy is left. Its bit
-rate, depth and sample rate are read (mutagen) for the screens only. A
+AAC, OGG…). Within a family, nothing is better here: the copy is left. Its
+bit rate, depth and sample rate are read (mutagen) for the screens only. A
 lossless track that would be better is UNSURE when the fake FLAC check
 (sok.library.copies.flac_rule) finds it SUSPECT, or has not read it yet
-(CHECKING): it never replaces a copy on its own.
+(CHECKING): it never replaces a copy on its own. Two lossless tracks that
+the check reads are compared there by the resolution their sound really
+has (compare_real), never by the one their header says.
 """
 
 import json
@@ -53,8 +57,9 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from sok.core.batch import normalize_title
+from sok.core.editions import edition_key, edition_of, split_edition
 from sok.core.history import HistoryStore, Journal, Move
-from sok.file_operations.remux import mkvmerge_path
+from sok.file_operations.remux import RemuxError, mkvmerge_path
 from sok.file_operations.subtitle_language import language_from_name
 from sok.file_operations.subtitles import SUBTITLE_EXTENSIONS
 from sok.library.checks import MOVIE_PART
@@ -75,6 +80,7 @@ __all__ = [
     "BETTER",
     "NOT_BETTER",
     "UNSURE",
+    "IDENTICAL",
     "FROM_NAME",
     "FROM_HISTORY",
     "FROM_FILE",
@@ -87,7 +93,9 @@ __all__ = [
     "read_quality",
     "compare",
     "judge",
+    "same_content",
     "retire",
+    "discard",
 ]
 
 # The verdict of a new copy against the old one.
@@ -107,12 +115,29 @@ CODEC = "codec"
 SOURCE = "source"
 FORMAT = "format"
 SAME = "same"
+# The same file: same size, same bytes where they are compared.
+IDENTICAL = "identical"
 UNKNOWN_RESOLUTION = "unknown_resolution"
 MISSING_INFO = "missing_info"
 # A lossless track that would be better: suspect (made from a lossy file,
 # sok.library.flac_check), or its sound not read yet.
 SUSPECT = "suspect"
 CHECKING = "checking"
+# Two lossless tracks: the resolution their sound really has decided; higher
+# on one side and lower on the other; or the copy of the library is suspect.
+REAL = "real"
+MIXED = "mixed"
+OLD_SUSPECT = "old_suspect"
+
+# The sample rates told apart between two lossless tracks. trueflac cannot
+# prove that a 48 kHz file was made from 44.1 kHz, nor a 192 kHz one from
+# 96 kHz: neither step counts as better.
+CD_RATE = 44100
+HIGH_RATE = 88200
+
+# The pieces of two files of the same size compared to call them identical:
+# one at the start, one in the middle, one at the end.
+SAMPLE_BYTES = 1024 * 1024
 
 # Moves of the History followed back to find a name that tells the quality.
 MAX_RENAMES = 5
@@ -144,7 +169,9 @@ class Quality:
     Of a video: resolution, codec and source are ranks of quality.py (the
     higher, the better); hdr is True for HDR or Dolby Vision, False for SDR.
     Of a track: format is its extension ("flac"), lossless its family, then
-    its bit rate (kbit/s), bit depth and sample rate (Hz) when read.
+    its bit rate (kbit/s), bit depth and sample rate (Hz) when read;
+    real_bits and real_rate are what its sound really has, once the fake FLAC
+    check read it.
     """
 
     resolution: int = 0
@@ -157,6 +184,8 @@ class Quality:
     bitrate: int = 0
     bits: int = 0
     sample_rate: int = 0
+    real_bits: int = 0
+    real_rate: int = 0
 
 
 @dataclass
@@ -176,6 +205,8 @@ class Verdict:
     # The fake FLAC check of a new lossless track: {"status": ok, suspect
     # or unreadable, and the clue of a suspect one}; None when not read.
     flac: Optional[Dict[str, Any]] = None
+    # The same of the old copy, read when both are lossless.
+    old_flac: Optional[Dict[str, Any]] = None
 
 
 # ----------------------------------------------------------------- reading
@@ -241,12 +272,12 @@ def _codec_rank(codec: str) -> int:
     return 0
 
 
-def quality_of_file(path: Path) -> Optional[Quality]:
-    """The resolution and codec of a video, read by mkvmerge; None when
-    MKVToolNix is missing or off, or cannot read it."""
-    program = mkvmerge_path()
-    if program is None:
-        return None
+def identify(program: str, path: Path, timeout: int) -> Dict[str, Any]:
+    """What mkvmerge reads of a file.
+
+    Raises:
+        RemuxError: It cannot be read, or not in time.
+    """
     try:
         result = subprocess.run(
             [program, "--identification-format", "json", "--identify", str(path)],
@@ -254,14 +285,29 @@ def quality_of_file(path: Path) -> Optional[Quality]:
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=READ_TIMEOUT,
+            timeout=timeout,
             check=False,
         )
         info = json.loads(result.stdout)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        logger.info("Better version: cannot read %s: %s", path, exc)
+        logger.info("Cannot read the quality of %s: %s", path, exc)
+        raise RemuxError(f"Cannot read {path}: {exc}") from exc
+    if not isinstance(info, dict):
+        raise RemuxError(f"Cannot read {path}")
+    return info
+
+
+def quality_of_file(path: Path) -> Optional[Quality]:
+    """The resolution and codec of a video, read by mkvmerge; None when
+    MKVToolNix is missing or off, or cannot read it."""
+    program = mkvmerge_path()
+    if program is None:
         return None
-    tracks = info.get("tracks") if isinstance(info, dict) else None
+    try:
+        info = identify(program, path, READ_TIMEOUT)
+    except RemuxError:
+        return None
+    tracks = info.get("tracks")
     for track in tracks or []:
         if not isinstance(track, dict) or track.get("type") != "video":
             continue
@@ -366,11 +412,56 @@ def _compare_audio(new: Quality, old: Quality) -> Tuple[str, str]:
     return NOT_BETTER, SAME
 
 
+def compare_real(new: Quality, old: Quality) -> Tuple[str, str]:
+    """(verdict, reason) of two lossless tracks whose sound was read, by
+    their real resolution. What is not known never helps the new one."""
+
+    def step(rate: int) -> int:
+        if rate >= HIGH_RATE:
+            return HIGH_RATE
+        return CD_RATE if rate >= CD_RATE else rate
+
+    if not new.real_rate or not old.real_rate:
+        return NOT_BETTER, SAME
+    # Bits not known (more than 16 said, not proven): a CD for the new one,
+    # the most for the old one; the same when neither is known.
+    mine = (step(new.real_rate), new.real_bits or 16)
+    theirs = (step(old.real_rate), old.real_bits or (24 if new.real_bits else 16))
+    if mine == theirs:
+        return NOT_BETTER, SAME
+    if mine[0] >= theirs[0] and mine[1] >= theirs[1]:
+        return BETTER, REAL
+    if mine[0] <= theirs[0] and mine[1] <= theirs[1]:
+        return NOT_BETTER, REAL
+    return UNSURE, MIXED
+
+
 def _size(path: Path) -> Optional[int]:
     try:
         return os.path.getsize(path)
     except OSError:
         return None
+
+
+def same_content(first: Path, second: Path, size: int) -> bool:
+    """Whether two files of this size hold the same bytes at the start, the
+    middle and the end (the whole file when it is small); False when one
+    cannot be read."""
+    if size <= 0:
+        return False
+    starts = sorted(
+        {0, max(0, size // 2 - SAMPLE_BYTES // 2), max(0, size - SAMPLE_BYTES)}
+    )
+    try:
+        with open(first, "rb") as one, open(second, "rb") as other:
+            for start in starts:
+                one.seek(start)
+                other.seek(start)
+                if one.read(SAMPLE_BYTES) != other.read(SAMPLE_BYTES):
+                    return False
+    except OSError:
+        return False
+    return True
 
 
 def judge(
@@ -380,18 +471,28 @@ def judge(
     read_file: bool = True,
 ) -> Verdict:
     """The verdict of a new copy (still under its release name) against the
-    copy the library has; read_file=False reads no file (names only)."""
+    copy the library has; read_file=False reads no media information (names
+    only). Two files of the same size are always compared byte by byte at a
+    few places (same_content): an identical copy is NOT_BETTER."""
     new = read_quality(new_file, None, read_file)
     old = read_quality(old_file, history, read_file)
-    verdict, reason = compare(new, old)
+    new_size, old_size = _size(new_file), _size(old_file)
+    if (
+        new_size is not None
+        and new_size == old_size
+        and same_content(new_file, old_file, new_size)
+    ):
+        verdict, reason = NOT_BETTER, IDENTICAL
+    else:
+        verdict, reason = compare(new, old)
     return Verdict(
         verdict,
         reason,
         new,
         old,
         str(old_file),
-        new_size=_size(new_file),
-        old_size=_size(old_file),
+        new_size=new_size,
+        old_size=old_size,
     )
 
 
@@ -410,9 +511,11 @@ def _videos(folder: Path) -> List[Path]:
     ]
 
 
-def _movie_key(stem: str) -> Tuple[str, Optional[str], Optional[str]]:
-    """(title, year, part) of a movie name: "Dune (2021)" and
-    "Dune.2021.1080p.BluRay" are the same movie."""
+def _movie_key(stem: str) -> Tuple[str, Optional[str], Optional[int], str]:
+    """(title, year, part, edition) of a movie name: "Dune (2021)" and
+    "Dune.2021.1080p.BluRay" are the same movie; "Heat (1995) - Director's
+    Cut" is another one than "Heat (1995)"."""
+    edition = edition_key(split_edition(stem)[1] or edition_of(stem))
     part = MOVIE_PART.search(stem)
     words = re.sub(r"[._]+", " ", stem)
     year = None
@@ -422,7 +525,8 @@ def _movie_key(stem: str) -> Tuple[str, Optional[str], Optional[str]]:
             year = found.group(1)
             words = words[: found.start()]
             break
-    return normalize_title(words.strip(" -[(")), year, part and part.group(1)
+    title = normalize_title(words.strip(" -[("))
+    return title, year, part and int(part.group(1)), edition
 
 
 def _tracks(folder: Path) -> List[Path]:
@@ -573,6 +677,26 @@ def _move(source: Path, target: Path, journal: Journal, follows=None) -> None:
     journal.created_folders([str(new) for new in created])
     os.rename(source, target)
     journal.moved(str(source), str(target), None, follows=follows and str(follows))
+
+
+def discard(
+    file: Path, roots: Sequence[Path], journal: Journal, day: Optional[date] = None
+) -> Path:
+    """Send a new copy the user does not keep to the S.O.K trash of the
+    folder that holds it (a source: <source>/.sok-trash/<date>/<its path>),
+    with its side files. The analyses skip the hidden trash; undoing the
+    operation puts them back.
+
+    Returns:
+        Where the file went.
+    """
+    sides = _side_files(file)
+    target = trash_path(file, roots, day)
+    _move(file, target, journal)
+    for side in sides:
+        ending = side.name[len(file.stem) :]
+        _move(side, _free(target.with_name(target.stem + ending)), journal, target)
+    return target
 
 
 def retire(

@@ -118,6 +118,9 @@ export interface Finding {
   ready: boolean;
   /** Left as it is by the user. */
   left: boolean;
+  /** The item of the library it is about (lib/contents.svelte.ts); null for
+   * an empty folder, a game… */
+  item?: string | null;
 }
 
 export interface LibraryRoot {
@@ -139,7 +142,7 @@ export interface LibraryReport {
 export interface Running {
   started: string;
   auto: boolean;
-  phase: "purge" | "read" | "flac" | "online";
+  phase: "purge" | "read" | "flac" | "online" | "quality";
   folder: string | null;
   folders: number;
   media_type: string | null;
@@ -168,8 +171,13 @@ export interface LibraryCounts {
 }
 
 /** What the library holds, one fact per media type; a media type whose
- * folder is not there reads "unavailable", never zero. */
-export function countFacts(counts: Record<string, number>, unavailable: string[] = []): Fact[] {
+ * folder is not there reads "unavailable", never zero. With `shown`, only
+ * those types (the home keeps the types that have a destination folder). */
+export function countFacts(
+  counts: Record<string, number>,
+  unavailable: string[] = [],
+  shown?: string[],
+): Fact[] {
   const n = (key: string) => new Intl.NumberFormat(i18n.language).format(counts[key] ?? 0);
   const values: Record<string, string> = {
     movies: n("movies"),
@@ -188,7 +196,8 @@ export function countFacts(counts: Record<string, number>, unavailable: string[]
       : n("books"),
     games: n("games"),
   };
-  return MEDIA_PAGES.map((page): Fact => {
+  const pages = shown ? MEDIA_PAGES.filter((page) => shown.includes(page.mediaType!)) : MEDIA_PAGES;
+  return pages.map((page): Fact => {
     const type = page.mediaType!;
     const label = t(page.key, page.english);
     return unavailable.includes(type)
@@ -212,6 +221,9 @@ export function checkedWhen(value: string): string {
 
 export interface LibrarySummary extends LibraryStatus {
   report: LibraryReport | null;
+  /** How many items of each media type and their size; null before the
+   * first check that lists the library. */
+  contents: Record<string, { items: number; size: number }> | null;
 }
 
 export interface FixResult {
@@ -220,7 +232,10 @@ export interface FixResult {
   operation: string | null;
 }
 
-const state = $state<{ summary: LibrarySummary | null }>({ summary: null });
+const state = $state<{ summary: LibrarySummary | null; version: number }>({
+  summary: null,
+  version: 0,
+});
 
 export const library = {
   get summary() {
@@ -229,16 +244,27 @@ export const library = {
   get running() {
     return state.summary?.running ?? null;
   },
+  /** Goes up each time the library was read again: what it holds changed. */
+  get version() {
+    return state.version;
+  },
 };
 
 export async function loadLibrary(): Promise<void> {
   state.summary = await api<LibrarySummary>("/api/library");
+  state.version += 1;
 }
 
 /** A "library" event: the status changed; the report is read again when a
  * check ends. */
 export function setLibraryStatus(status: LibraryStatus): void {
-  const ended = state.summary?.running && !status.running;
+  const before = state.summary;
+  // The report is kept before the last step of a check, which reads the
+  // quality; a count after a rename changes what the library holds.
+  const ended =
+    (before?.running && !status.running) ||
+    (before?.running?.phase !== "quality" && status.running?.phase === "quality") ||
+    before?.counts?.date !== status.counts?.date;
   if (state.summary) {
     state.summary = { ...state.summary, ...status };
   }
@@ -266,11 +292,11 @@ export async function fixFindings(ids: string[], keep: Record<string, number>): 
   return result;
 }
 
-/** Leave a finding as it is, or show it again. */
-export async function leaveFinding(id: string, left = true): Promise<void> {
+/** Leave findings as they are, or show them again. */
+export async function leaveFindings(ids: string[], left = true): Promise<void> {
   state.summary = await api<LibrarySummary>("/api/library/leave", {
     method: "POST",
-    body: { id, left },
+    body: { ids, left },
   });
 }
 
@@ -286,6 +312,7 @@ export async function chooseIdentity(
     { method: "POST", body: { id, candidate, searched } },
   );
   state.summary = summary;
+  state.version += 1;
   return lookup;
 }
 

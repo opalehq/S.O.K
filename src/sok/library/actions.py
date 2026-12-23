@@ -158,7 +158,7 @@ def _free(path: Path) -> Path:
     raise _Left(LEFT_OCCUPIED)
 
 
-def _side_files(path: Path) -> List[Path]:
+def side_files(path: Path) -> List[Path]:
     """The files that go with a media file: same name, another ending
     ("Heat (1995).fr.srt", "Heat (1995).nfo"), not another media file.
     """
@@ -170,6 +170,10 @@ def _side_files(path: Path) -> List[Path]:
     for name in names:
         other = path.parent / name
         if other == path or not name.startswith(path.stem + "."):
+            continue
+        # A new file S.O.K is still writing ("Heat (1995).mkv.sok-subs-1a2b"):
+        # it takes the place of the video or is deleted, where it is.
+        if ".sok-" in name[len(path.stem) :]:
             continue
         if other.is_file() and other.suffix.lower() != path.suffix.lower():
             found.append(other)
@@ -208,7 +212,7 @@ class _Fixer:
 
     def move_with_side_files(self, source: Path, target: Path) -> None:
         """Move a media file, then the files of the same name with it."""
-        sides = _side_files(source)
+        sides = side_files(source)
         self.move(source, target)
         for side in sides:
             ending = side.name[len(source.stem) :]

@@ -32,8 +32,8 @@ blocked.
 Built in code with PySide6; no Qt Designer file is loaded at run time.
 
 - `main_window.py`: the window, the navigation (`components/nav.py`: the
-  media types as words, "● S.O.K" for home, History and Settings icons) and
-  the page stack. On Windows and
+  media types as words, "● S.O.K" for home, Library, History and Settings
+  icons) and the page stack. On Windows and
   Linux the window is frameless, with no title row: its keys (minimize,
   maximize, close) sit in the top right corner on the line of the
   navigation, whose empty parts move the window (its words and icons take
@@ -49,8 +49,8 @@ Built in code with PySide6; no Qt Designer file is loaded at run time.
   converts the theme colors for each screen instead of showing them raw on a
   wide-gamut one.
 - `pages/`: home, the batch pages (`batch_page.py` and its movies, TV shows,
-  music, books and games subclasses), settings and the history of renames
-  (`history_page.py`).
+  music, books and games subclasses), settings, the history of renames
+  (`history_page.py`) and the check of the library (`library_page.py`).
 - `components/`: reusable widgets (search results, preview, settings sections…).
 - `controllers/`: logic shared by the pages (source scanning, preview, window
   chrome, `WorkerRunner`).
@@ -92,7 +92,7 @@ the HTTP session and the error handling:
 
 | Folder    | Services                                        |
 | --------- | ----------------------------------------------- |
-| `video/`  | TMDB, TVDB, OMDb (`imdb_api.py`)                |
+| `video/`  | TMDB, TVDB, OMDb (`imdb_api.py`), OpenSubtitles |
 | `music/`  | Last.fm, Spotify, Deezer, MusicBrainz           |
 | `books/`  | Google Books, Open Library, AniList, Comic Vine |
 | `games/`  | IGDB, RAWG                                      |

@@ -23,6 +23,8 @@ ui/
 │   ├── scene.py         # Scene: the selected item shown large, lit
 │   ├── thin_scroll_bar.py # Thin scroll bar, shown only while scrolling
 │   └── window.py        # Window keys of Windows and Linux (in the nav row)
+├── controllers/         # Logic of the window and the pages (undo, file mode…)
+├── dialogs/             # Dialogs (update)
 ├── pages/               # Main application pages
 │   ├── home_page.py     # Dashboard
 │   ├── batch_page.py    # Base of the media pages: list, scene, rename run
@@ -30,6 +32,7 @@ ui/
 │   ├── series_page.py   # TV shows, several series at once
 │   ├── music_page.py    # Music: albums and loose tracks, as a grid
 │   ├── history_page.py  # History of the renames, with undo
+│   ├── library_page.py  # Check of the library (its texts: library_texts.py)
 │   └── settings_page.py # Settings: sections on the left, live preview on the right
 ├── workers/             # Asynchronous tasks (QThreads)
 ├── i18n.py              # Translation system

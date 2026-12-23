@@ -314,3 +314,31 @@ def test_a_moved_file_is_not_kept_as_processed(client):
     rename(client, "movies")
 
     assert client.get("/api/processed").json()["files"] == []
+
+
+def test_the_parts_of_a_movie_are_all_sorted(client, downloads, folders):
+    # Neither "Skip duplicates" nor the backup: nothing else protects them.
+    client.patch(
+        "/api/settings",
+        json={
+            "settings": {
+                "file_mode": "move",
+                "skip_duplicates": False,
+                "backup_before_rename": False,
+            }
+        },
+    )
+    (downloads / "Dune.2021.1080p.mkv").unlink()
+    (downloads / "Dune.2021.1080p.fr.srt").unlink()
+    for part in (1, 2, 3):
+        (downloads / f"Dune.2021.DVDRip.XviD.CD{part}.avi").write_text(str(part))
+    client.post("/api/scans")
+    wait(client, "/api/scans/current", "scan")
+
+    assert rename(client, "movies")["result"]["renamed"] == 3
+
+    assert {p.name: p.read_text() for p in folders["movies"].iterdir()} == {
+        "Dune (2021) - cd1.avi": "1",
+        "Dune (2021) - cd2.avi": "2",
+        "Dune (2021) - cd3.avi": "3",
+    }

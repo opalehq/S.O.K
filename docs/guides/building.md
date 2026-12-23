@@ -135,12 +135,15 @@ Without the secrets, this step does nothing.
 whose journal lists the releases of the family as GitHub gives them when it is
 built. It calls the Vercel deploy hook of that website, kept in the
 `OPALE_SITE_DEPLOY_HOOK` secret; without it, or if the call fails, the release
-goes on and the journal shows the version at its next build. Write the summary
-of the notes while the release is still a draft: the journal shows its first
-line.
+goes on and the journal shows the version at its next build. The text of the
+version in the journal is a short note in the eight languages, kept in
+[opalehq/opale-site](https://github.com/opalehq/opale-site) (`journal.notes`):
+write it before the release. Without it, the English journal shows the first
+line of the release notes and the other languages show no text.
 
 The desktop workflows write `.env` from the `SOK_ENV` repository secret, which
 holds the contents of that file: without it the builds stop. The image never
-gets it. Each workflow can also be run
+gets it, only the `OPENSUBTITLES_API_KEY` secret
+([Docker image](/server/overview/#docker-image)). Each workflow can also be run
 by hand from the Actions tab, on any branch: the package is then kept as an
 artifact of the run instead of being attached to a release.

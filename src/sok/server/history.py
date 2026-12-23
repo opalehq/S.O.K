@@ -28,19 +28,38 @@ rename adds its files, an undo removes them.
 """
 
 import json
+import logging
 import os
+import shutil
 import sqlite3
+import uuid
+from contextlib import contextmanager
 from dataclasses import asdict
-from typing import Any, Dict, Iterable, List, Optional, Set
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Set
 
 from sok.core.history import (
+    COPY,
     MAX_OPERATIONS,
+    MISSING,
+    SUBTITLE_KIND,
     HistoryStore,
+    Move,
     Operation,
     UndoReport,
     back_path,
+    file_digest,
 )
+from sok.file_operations.embed_subtitles import EmbedError
+from sok.file_operations.subtitles import SUBTITLE_EXTENSIONS
 from sok.server.db import Database
+
+logger = logging.getLogger(__name__)
+
+# The folder, next to sok.db, of the subtitle files put into their video, by
+# operation: undoing puts them back.
+KEPT_FOLDER = "kept_subtitles"
 
 # The media type (tab) of the kind of an operation, a ContentType value.
 MEDIA_TYPE_OF_KIND = {
@@ -53,6 +72,14 @@ MEDIA_TYPE_OF_KIND = {
     "game": "games",
 }
 
+# The kind of an operation that sent new copies the user did not keep to
+# the S.O.K trash of their source (Renamer.discard): no tab, no rename.
+DISCARD_KIND = "discard"
+
+
+# Move.removal of a track to take out of its video.
+WAITING = "waiting"
+
 
 class UnknownOperation(LookupError):
     """No operation of the history has this id, or no file this index."""
@@ -63,6 +90,7 @@ class History(HistoryStore):
 
     def __init__(self, db: Database) -> None:
         self._db = db
+        self._kept = db.path.parent / KEPT_FOLDER
         super().__init__(db.path)
 
     def _load(self) -> List[Operation]:
@@ -75,6 +103,196 @@ class History(HistoryStore):
     def _save(self) -> None:
         with self._db.transaction() as conn:
             self._write(conn)
+        self._drop_kept()
+
+    def _drop_kept(self) -> None:
+        """Delete the subtitle files kept for operations that no longer need
+        them: undone, or out of the history."""
+        if not self._kept.is_dir():
+            return
+        needed = {
+            op.id
+            for op in self._operations
+            if any(move.kept and not move.undone for move in op.moves)
+        }
+        for folder in self._kept.iterdir():
+            if folder.name not in needed:
+                shutil.rmtree(folder, ignore_errors=True)
+
+    def subtitles_beside(self, operation_id: str, video: str) -> List[str]:
+        """The subtitle files an operation put next to a video, those that
+        came with it and those downloaded, still there."""
+        with self._lock:
+            operation = self.get(operation_id)
+            return [
+                move.target
+                for move in (operation.moves if operation else [])
+                if move.follows == video
+                and not move.undone
+                and not move.embedded
+                and Path(move.target).suffix.lower() in SUBTITLE_EXTENSIONS
+                and os.path.exists(move.target)
+            ]
+
+    def put_in_before(self, operation_id: str, video: str) -> Set[str]:
+        """The files of subtitles_beside() that a sort put into this very
+        video before it was undone: the same bytes, whatever their name."""
+        beside = self.subtitles_beside(operation_id, video)
+        with self._lock:
+            move = self.video(operation_id, video)
+            if move is None:
+                return set()
+            known = {
+                subtitle.digest
+                for operation in self._operations
+                for old in operation.moves
+                if old.embedded
+                and old.undone
+                and not old.follows
+                and back_path(old) == move.source
+                for subtitle in operation.moves
+                if subtitle.follows == old.target and subtitle.digest
+            }
+        return {file for file in beside if known and file_digest(file) in known}
+
+    @contextmanager
+    def embedding(
+        self,
+        operation_id: str,
+        video: str,
+        files: Sequence[str],
+        uids: Sequence[int] = (),
+    ) -> Iterator[None]:
+        """Around the moment a video gets these subtitle files inside
+        (embed_subtitles): no undo comes in between. Then the files next to
+        the video are deleted; a copy of those that came with it is kept.
+
+        Args:
+            uids: The UIDs of the new tracks, there at the end: one added by
+                hand is taken out by its own.
+
+        Raises:
+            EmbedError: The video or one of the files was undone meanwhile,
+                or a file cannot be copied.
+        """
+        with self._lock:
+            operation, move = self.get(operation_id), self.video(operation_id, video)
+            subtitles = [
+                m
+                for m in (operation.moves if operation else [])
+                if m.follows == video and m.target in files and not m.undone
+            ]
+            added = operation is not None and operation.kind == SUBTITLE_KIND
+            if (
+                operation is None
+                or (move is None and not added)
+                or len(subtitles) != len(files)
+            ):
+                raise EmbedError(f"{video} was undone meanwhile")
+            folder = self._kept / operation.id
+            copies: Dict[str, str] = {}
+            digests: Dict[str, Optional[str]] = {}
+            try:
+                for subtitle in subtitles:
+                    digests[subtitle.target] = file_digest(subtitle.target)
+                    if subtitle.downloaded:
+                        continue
+                    copy = folder / (uuid.uuid4().hex + Path(subtitle.target).suffix)
+                    copies[subtitle.target] = str(copy)
+                    try:
+                        folder.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(subtitle.target, copy)
+                    except OSError as exc:
+                        raise EmbedError(
+                            f"Cannot keep a copy of {subtitle.target}: {exc}"
+                        ) from exc
+                yield
+            except BaseException:
+                for path in copies.values():
+                    Path(path).unlink(missing_ok=True)
+                raise
+            # The video is no longer the file its rename copied.
+            for video_move in [move] if move else self._videos(video):
+                video_move.embedded = True
+            for subtitle in subtitles:
+                subtitle.track = uids[0] if added and len(uids) == 1 else None
+                subtitle.embedded = True
+                subtitle.kept = copies.get(subtitle.target)
+                subtitle.digest = digests[subtitle.target]
+            self._save()
+            for subtitle in subtitles:
+                try:
+                    os.remove(subtitle.target)
+                except OSError as exc:
+                    logger.warning("Subtitle left at %s: %s", subtitle.target, exc)
+
+    def _videos(self, path: str) -> List[Move]:
+        """The moves that put this video where it is, the latest first: a fix
+        of the library may have moved it after its sort."""
+        found: List[Move] = []
+        for operation in self._operations:
+            for move in operation.moves:
+                if move.target == path and not move.follows and not move.undone:
+                    found.append(move)
+                    path = move.source
+                    break
+        return found
+
+    # ----------------------------------------------------- Added by hand
+
+    def subtitle_added(self, video: str, path: str) -> str:
+        """Add a subtitle downloaded by hand, next to its video, as an
+        operation of its own; returns its id."""
+        operation = Operation(
+            id=uuid.uuid4().hex,
+            date=datetime.now().isoformat(timespec="seconds"),
+            kind=SUBTITLE_KIND,
+            moves=[
+                Move(
+                    path,
+                    path,
+                    follows=video,
+                    mode=COPY,
+                    downloaded=True,
+                    digest=file_digest(path),
+                )
+            ],
+        )
+        self.add(operation)
+        return operation.id
+
+    def added(self, operation_id: str) -> Optional[Move]:
+        """A subtitle added by hand and still there, else None."""
+        with self._lock:
+            operation = self.get(operation_id)
+            if operation is None or operation.kind != SUBTITLE_KIND:
+                return None
+            return next((move for move in operation.moves if not move.undone), None)
+
+    def set_removal(self, operation_id: str, state: str) -> None:
+        """Note that the track of a subtitle added by hand waits to be taken
+        out, or why it could not be."""
+        with self._lock:
+            move = self.added(operation_id)
+            if move is not None:
+                move.removal = state
+                self._save()
+
+    @contextmanager
+    def removing(self, operation_id: str) -> Iterator[None]:
+        """Around the moment a video loses the track of a subtitle added by
+        hand: it is undone then.
+
+        Raises:
+            EmbedError: It was undone meanwhile.
+        """
+        with self._lock:
+            move = self.added(operation_id)
+            if move is None:
+                raise EmbedError("undone meanwhile")
+            yield
+            move.undone, move.removal = True, None
+            self._save()
 
     def _write(self, conn: sqlite3.Connection) -> None:
         """Save the operations; the files undone are no longer processed."""
@@ -118,6 +336,7 @@ class History(HistoryStore):
                     " VALUES (?, ?, ?, ?, ?, ?)",
                     _processed(operation),
                 )
+            self._drop_kept()
 
     def covers(self) -> Dict[str, List[str]]:
         """The posters of each operation, as its rename kept them."""
@@ -155,7 +374,12 @@ class History(HistoryStore):
             raise UnknownOperation(operation_id)
         if index is not None and not 0 <= index < len(operation.moves):
             raise UnknownOperation(index)
-        return self.undo(operation_id, index)
+        with self._lock:
+            move = self.added(operation_id)
+            if move is not None and move.embedded:
+                # Its track is taken out by SubtitleFetcher.remove().
+                return UndoReport(skipped=[(move, MISSING)])
+            return self.undo(operation_id, index)
 
 
 def _processed(operation: Operation) -> Iterable[tuple]:
@@ -223,10 +447,22 @@ def describe(
                 # puts the old ones back.
                 "tags": move.tags,
                 "tags_error": move.tags_error,
+                # What the fake FLAC check says of a lossless track.
+                "flac": move.flac,
                 "undone": move.undone,
                 # The day the S.O.K trash was emptied of it: it can no
                 # longer be put back.
                 "purged": move.purged,
+                # The subtitles a video lacked, by language, and whether this
+                # file is one of them, downloaded after the rename.
+                "subtitles": move.subtitles,
+                "downloaded": move.downloaded,
+                # Whether this subtitle is inside its video; on a video,
+                # whether it got some.
+                "embedded": move.embedded,
+                # Of a subtitle added by hand, whose track is to leave the
+                # video: "waiting", or why it could not (missing, failed).
+                "removal": move.removal,
                 # The new path of the video a subtitle goes with.
                 "follows": move.follows,
             }
@@ -238,7 +474,12 @@ def describe(
 def undo_report(report: UndoReport) -> Dict[str, Any]:
     """What an undo did, for the answer of the request."""
     return {
-        "restored": [back_path(move) for move in report.restored],
+        # A subtitle downloaded into its video is no file of its own.
+        "restored": [
+            back_path(move)
+            for move in report.restored
+            if not (move.embedded and move.downloaded)
+        ],
         "skipped": [
             {"source": move.source, "target": move.target, "reason": reason}
             for move, reason in report.skipped

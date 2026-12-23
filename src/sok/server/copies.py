@@ -18,7 +18,10 @@ auto_replace replaces a better version that is sure (no copy unsure).
 
 rows.copies_pending is 1 while a rename takes no file of the row: a better
 or unsure copy without Replace, every file already there as good. The row
-is then "to pick" in the counts and never sorted, by hand or automatically.
+is never sorted then, by hand or automatically. rows.copies_left says which
+of them are left (left()): every file already there as good, or the user
+kept the old copy. A left row is "left" in the counts, not "to pick": it
+asks nothing more.
 """
 
 import json
@@ -62,6 +65,18 @@ def files_to_sort(row: Any, auto_replace: bool) -> List[Path]:
 def pending(row: Any, auto_replace: bool) -> bool:
     """Whether the row waits: a rename would take none of its files."""
     return verdicts(row) is not None and not files_to_sort(row, auto_replace)
+
+
+def left(row: Any, auto_replace: bool) -> bool:
+    """Whether the row is left in the downloads: it waits (pending), and
+    either the library has every file as good or better (rules.LEFT) or
+    the user kept the old copy (replace_old 0)."""
+    if not pending(row, auto_replace):
+        return False
+    if row["replace_old"] is not None and not row["replace_old"]:
+        return True
+    files = [Path(f) for f in json.loads(row["files"])]
+    return rules.state(files, verdicts(row)) == rules.LEFT
 
 
 def replacing(row: Any, files: List[Path], auto_replace: bool) -> Dict[str, str]:

@@ -42,11 +42,33 @@ export interface SeedboxPass {
   error: string | null;
   detail: string;
   fetched: string[];
+  /** Files of the items that wait: still moving there, or new. */
   waiting: string[];
+  /** Those of waiting whose item only has new files: the next pass checks
+   * their size, nothing shows they still move. */
+  checking: string[];
   no_room: { path: string; left: number; free: number }[];
   remote_count: number;
   to_fetch: number;
   to_fetch_bytes: number;
+}
+
+/** A download on the seedbox: its top folder, or a file on its own. */
+export interface SeedboxItem {
+  name: string;
+  files: number;
+  size: number;
+}
+
+/** What waits for a choice: all that is there at the first connection
+ * (asking: nothing is fetched before the answer), then what was left. */
+export interface SeedboxToChoose {
+  asking: boolean;
+  items: number;
+  files: number;
+  size: number;
+  /** Bytes free for the arrival, the margin kept; null when unknown. */
+  free: number | null;
 }
 
 export interface SeedboxStatus {
@@ -55,6 +77,9 @@ export interface SeedboxStatus {
   protocol: SeedboxProtocol;
   running: boolean;
   transfer: SeedboxTransfer | null;
+  /** The top folder of the item being fetched, between its files too. */
+  fetching: string | null;
+  to_choose: SeedboxToChoose | null;
   last: SeedboxPass | null;
   next: string | null;
   today: { files: number; bytes: number };
@@ -121,6 +146,33 @@ export async function saveSeedbox(fields: SeedboxFields): Promise<void> {
 /** Connect with these fields over the saved ones, without saving them. */
 export function testSeedbox(fields: SeedboxFields): Promise<SeedboxTest> {
   return api<SeedboxTest>("/api/seedbox/test", { method: "POST", body: { fields } });
+}
+
+// Whether the list to choose from is asked for, on the scene of the settings:
+// by the Analysis page, or by a key of the Seedbox block.
+export const choice = $state({ open: false });
+
+/** What can be chosen, the most recent first. */
+export async function loadSeedboxItems(): Promise<SeedboxItem[]> {
+  return (await api<{ items: SeedboxItem[] }>("/api/seedbox/items")).items;
+}
+
+/** The items chosen, and those shown that are not: one that arrived after
+ * the list was read is in neither, so the server fetches it. */
+export function splitItems(
+  items: SeedboxItem[],
+  chosen: string[],
+): { fetch: string[]; leave: string[] } {
+  const names = items.map((item) => item.name);
+  return {
+    fetch: names.filter((name) => chosen.includes(name)),
+    leave: names.filter((name) => !chosen.includes(name)),
+  };
+}
+
+/** Fetch these items, leave those; a pass starts. */
+export async function chooseItems(fetch: string[], leave: string[]): Promise<void> {
+  keep(await api<SeedboxAnswer>("/api/seedbox/choice", { method: "POST", body: { fetch, leave } }));
 }
 
 export async function passNow(): Promise<void> {

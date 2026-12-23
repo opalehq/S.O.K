@@ -12,7 +12,13 @@ import type { Cell, Sheet, TagRow, Tags } from "../lib/tags";
 import type { Counts, Scan, Source, Summary, ToCheck } from "../lib/scan.svelte";
 import type { SettingsChange, SettingsData } from "../lib/settings.svelte";
 import type { WatchStatus } from "../lib/watch.svelte";
-import type { SeedboxFields, SeedboxSettings, SeedboxStatus } from "../lib/seedbox.svelte";
+import type {
+  SeedboxFields,
+  SeedboxItem,
+  SeedboxSettings,
+  SeedboxStatus,
+} from "../lib/seedbox.svelte";
+import type { SubtitlesAnswer, SubtitlesFields, SubtitlesSettings } from "../lib/subtitles.svelte";
 import data from "./data.json";
 import { createLibrary, LIBRARY_SETTINGS } from "./library";
 import VERSION_FILE from "../../../src/sok/__version__.py?raw";
@@ -96,6 +102,22 @@ settings.about = {
 };
 
 // The seedbox of the demo: off, as on a new server; Test always connects.
+// Turned on, it asks what to fetch of these, then keeps what is left.
+let seedboxItems: SeedboxItem[] = [
+  { name: "Night.Harbor.2024.MULTi.2160p.WEB.H265-DEMO", files: 2, size: 18.4e9 },
+  { name: "The.Long.Orbit.S02.MULTi.1080p.WEB.H264-DEMO", files: 10, size: 24.8e9 },
+  { name: "Aurora Lane - Paper Boats (2019) [FLAC]", files: 12, size: 412e6 },
+  { name: "Salt.and.Cedar.2023.FRENCH.1080p.BluRay.x264-DEMO", files: 2, size: 11.9e9 },
+  { name: "The.Long.Orbit.S01.MULTi.1080p.WEB.H264-DEMO", files: 10, size: 23.1e9 },
+  { name: "The Glass Archive - Complete [EPUB]", files: 6, size: 38e6 },
+  { name: "Low.Tide.2022.VOSTFR.1080p.WEB.H264-DEMO", files: 1, size: 7.6e9 },
+  { name: "Clockwork.Meadow.2160p.UHD.BluRay.x265-DEMO", files: 2, size: 62.7e9 },
+  { name: "North.of.Winter.2021.MULTi.1080p.WEB.H264-DEMO", files: 1, size: 5.2e9 },
+];
+let seedboxAsks = true;
+
+let sortKeyCreated: string | null = null;
+
 const seedboxSettings: SeedboxSettings = {
   enabled: false,
   protocol: "sftp",
@@ -112,6 +134,42 @@ const seedboxSettings: SeedboxSettings = {
   minutes: 5,
 };
 
+// The missing subtitles of the demo: off, as on a new server; any account
+// is accepted, and nothing is downloaded.
+const SUBTITLE_LANGUAGES =
+  "ar bg ca cs da de el en es et fa fi fr he hr hu id is it ja ko lt lv ms nl no pl pt pt-BR ro ru sk sl sr sv th tr uk vi zh".split(
+    " ",
+  );
+const subtitlesSettings: SubtitlesSettings = {
+  enabled: false,
+  place: "beside",
+  languages: [],
+  username: "",
+  password_set: false,
+};
+
+function subtitlesAnswer(): SubtitlesAnswer {
+  return {
+    settings: clone(subtitlesSettings),
+    languages: SUBTITLE_LANGUAGES,
+    status: {
+      available: true,
+      working: false,
+      waiting: 0,
+      error: null,
+      remaining: subtitlesSettings.password_set ? 19 : null,
+      allowed: subtitlesSettings.password_set ? 20 : null,
+      reset: null,
+    },
+  };
+}
+
+function changeSubtitles({ password, ...rest }: SubtitlesFields): SubtitlesAnswer {
+  Object.assign(subtitlesSettings, rest);
+  if (password !== undefined) subtitlesSettings.password_set = Boolean(password);
+  return subtitlesAnswer();
+}
+
 function seedboxStatus(): SeedboxStatus {
   return {
     enabled: seedboxSettings.enabled,
@@ -119,6 +177,17 @@ function seedboxStatus(): SeedboxStatus {
     protocol: seedboxSettings.protocol,
     running: false,
     transfer: null,
+    fetching: null,
+    to_choose:
+      seedboxSettings.enabled && seedboxItems.length
+        ? {
+            asking: seedboxAsks,
+            items: seedboxItems.length,
+            files: seedboxItems.reduce((sum, item) => sum + item.files, 0),
+            size: seedboxItems.reduce((sum, item) => sum + item.size, 0),
+            free: 412e9,
+          }
+        : null,
     last: null,
     next: null,
     today: { files: 0, bytes: 0 },
@@ -273,6 +342,8 @@ function counts(): Record<string, Counts> {
       ok: own.filter((row) => row.status === "ok").length,
       ambiguous: own.filter((row) => row.status === "ambiguous").length,
       missing: own.filter((row) => row.status === "missing").length,
+      // The demo has no copy of the library: nothing is left.
+      left: 0,
       total: own.length,
     };
   }
@@ -357,7 +428,15 @@ export function demoEvents(): Events {
 const busy = () => scan.status === "running" || rename?.status === "running";
 
 /** The routes of /api/library. */
-const libraryAnswer = createLibrary({ publish, history, busy, local, utc });
+const libraryAnswer = createLibrary({
+  publish,
+  history,
+  busy,
+  local,
+  utc,
+  place: () =>
+    subtitlesSettings.place === "mkv" && settings.settings.file_mode !== "link" ? "mkv" : "beside",
+});
 
 /** An analysis of the downloads folder: detect, then search, as the server. */
 async function runScan(auto: boolean, find: () => void): Promise<void> {
@@ -403,6 +482,7 @@ function subtitlesOf(path: string): string[] {
 /** Rename rows: an operation of the history, the files processed. */
 async function runRename(mediaType: string, chosen: Row[], auto: boolean): Promise<void> {
   const mode = settings.settings.file_mode as Operation["files"][number]["mode"];
+  const inMkv = subtitlesSettings.place === "mkv" && mode !== "link";
   const moves: { source: string; target: string; follows: string | null }[] = [];
   for (const row of chosen) {
     const root = destinationOf(row);
@@ -448,7 +528,13 @@ async function runRename(mediaType: string, chosen: Row[], auto: boolean): Promi
       .map((row) => (row.selected === null ? null : row.candidates[row.selected]?.poster))
       .filter((poster): poster is string => Boolean(poster))
       .slice(0, 3),
-    files: moves.map((move, index) => ({ index, ...move, mode, undone: false })),
+    files: moves.map((move, index) => ({
+      index,
+      ...move,
+      mode,
+      undone: false,
+      embedded: Boolean(move.follows?.endsWith(".mkv")) && inMkv,
+    })),
   };
   history.unshift(operation);
   for (const move of moves) {
@@ -739,7 +825,7 @@ async function texts(wanted: string | null): Promise<object> {
 async function answer(method: string, path: string, query: URLSearchParams, body: Body) {
   const route = `${method} ${path}`;
   if (path.startsWith("/api/library")) {
-    const answered = libraryAnswer(method, path, body as Record<string, unknown>);
+    const answered = libraryAnswer(method, path, body as Record<string, unknown>, query);
     if (answered !== undefined) return answered;
   }
   switch (route) {
@@ -835,8 +921,30 @@ async function answer(method: string, path: string, query: URLSearchParams, body
       return { chats: [], error: settings.notifications.telegram.token_set ? null : "not_set" };
     case "POST /api/settings/test-link":
       return { ...(body as object), ok: true, problem: null, tested: true };
+    case "GET /api/sort-key":
+      return { created: sortKeyCreated };
+    case "POST /api/sort-key":
+      sortKeyCreated = new Date().toISOString();
+      return { key: "demo-key-of-s-o-k-server-that-opens-nothing", created: sortKeyCreated };
+    case "DELETE /api/sort-key":
+      sortKeyCreated = null;
+      return { created: null };
     case "GET /api/watch":
       return clone(watch);
+    case "GET /api/subtitles":
+      return subtitlesAnswer();
+    case "PATCH /api/subtitles":
+      return changeSubtitles((body as { fields: SubtitlesFields }).fields);
+    case "POST /api/subtitles/test": {
+      await wait(600);
+      const { username, password } = (body as { fields: SubtitlesFields }).fields;
+      const ok =
+        Boolean(username ?? subtitlesSettings.username) &&
+        Boolean(password ?? subtitlesSettings.password_set);
+      return ok
+        ? { ok, error: null, allowed: 20, remaining: 19 }
+        : { ok, error: "account_needed", allowed: null, remaining: null };
+    }
     case "GET /api/seedbox":
       return { settings: clone(seedboxSettings), status: seedboxStatus() };
     case "PATCH /api/seedbox":
@@ -852,6 +960,14 @@ async function answer(method: string, path: string, query: URLSearchParams, body
         to_fetch_bytes: 18.4e9,
         free: 412e9,
       };
+    case "GET /api/seedbox/items":
+      return { items: clone(seedboxItems) };
+    case "POST /api/seedbox/choice": {
+      const { fetch } = body as { fetch: string[] };
+      seedboxItems = seedboxItems.filter((item) => !fetch.includes(item.name));
+      seedboxAsks = false;
+      return { settings: clone(seedboxSettings), status: seedboxStatus() };
+    }
     case "POST /api/seedbox/pass":
       throw new ApiError(409, { code: "seedbox_off" });
   }

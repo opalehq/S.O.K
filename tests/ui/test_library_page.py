@@ -11,6 +11,7 @@
 """The library screen of the desktop app, and its words."""
 
 import asyncio
+import json
 import sys
 from pathlib import Path
 
@@ -19,13 +20,15 @@ import pytest
 from sok.core import name_patterns
 from sok.core.history import Move, Operation
 from sok.library.store import LibraryStore
+from sok.ui.pages import history_page, library_page
 from sok.ui.pages import library_texts as texts
-from sok.ui.pages import history_page
 from sok.ui.pages.history_page import operation_title
 from sok.ui.pages.library_page import LibraryPage
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "unit"))
 from test_library_store import Fake  # noqa: E402
+
+RESOURCES = Path(library_page.__file__).parents[2] / "resources"
 
 
 @pytest.fixture(autouse=True)
@@ -314,6 +317,32 @@ def test_the_page_shows_the_report_and_fixes(qtbot, store, tmp_path):
     (operation,) = store._history.operations()
     assert operation.kind == "library"
     assert page._history_btn.isVisibleTo(page)
+
+
+@pytest.mark.parametrize(("language", "colon"), [("fr", " : "), ("en", ": ")])
+def test_an_item_left_reads_in_the_language(
+    qtbot, store, tmp_path, monkeypatch, language, colon
+):
+    """French puts a space before the colon, English does not."""
+    words = json.loads(
+        (RESOURCES / "i18n" / f"{language}.json").read_text(encoding="utf-8")
+    )
+    for module in (texts, library_page):
+        monkeypatch.setattr(
+            module, "tr", lambda key, default=None: words.get(key, default)
+        )
+    asyncio.run(store.check(lambda **v: None))
+    page = LibraryPage(store)
+    qtbot.addWidget(page)
+    # Another file takes the name in the meantime.
+    (tmp_path / "Movies" / "Arrival (2016).mkv").write_text("other")
+
+    page.fix()
+    qtbot.waitUntil(lambda: page._done is not None, timeout=5000)
+
+    assert page._done["left"]
+    reason = words["web_library_left_occupied"]
+    assert f"{colon}{reason}." in page._lead.text()
 
 
 def test_the_history_names_a_fix_of_the_library():

@@ -12,6 +12,10 @@ on:
         description: Release tag (vX.Y.Z) to build and push the image of.
         type: string
         required: true
+    secrets:
+      OPENSUBTITLES_API_KEY:
+        description: Key of S.O.K for OpenSubtitles; without it, the image cannot download subtitles.
+        required: false
 
 permissions:
   contents: read
@@ -29,20 +33,20 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag || github.ref }}
 
       # arm64 is built through QEMU on the amd64 runner.
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@v4
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Log in to GHCR
         if: inputs.tag != ''
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -50,7 +54,7 @@ jobs:
 
       - name: Tags of the image
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ${{ env.IMAGE }}
           # X.Y.Z, X.Y and latest for a release; a manual run gets the commit.
@@ -61,12 +65,16 @@ jobs:
             type=sha,enable=${{ inputs.tag == '' }}
 
       - name: Build and push
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           platforms: linux/amd64,linux/arm64
           push: ${{ inputs.tag != '' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            KEY_BUILD=${{ github.run_id }}-${{ github.run_attempt }}
+          secrets: |
+            opensubtitles_key=${{ secrets.OPENSUBTITLES_API_KEY }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

@@ -17,7 +17,12 @@ puts what it renames, and lists what to look at. It is the core of the
 | `sok/library/choices.py`        | `LibraryChoices`: the series and albums the user identified                          |
 | `sok/library/actions.py`        | `fix_findings()`, `purge_trash()`, `remember_choice()`: what the user validates      |
 | `sok/library/better_version.py` | `find_existing()`, `judge()`, `retire()`: a new copy against the one the library has |
+| `sok/library/by_hand.py`        | `rename_by_hand()`: the names the user writes                                        |
 | `sok/library/checks.py`         | `check_library()`: the inventory of each folder, then the checks                     |
+| `sok/library/contents.py`       | `list_contents()`: every movie, series, album and book held, with its quality        |
+| `sok/library/copies.py`         | The rules of a copy the library already has: its state, what a sort takes            |
+| `sok/library/counts.py`         | `count_library()`: what the library holds, for the home pages                        |
+| `sok/library/episodes.py`       | Which episode a file without `S02E05` in its name is                                 |
 | `sok/library/flac_check.py`     | `check_files()`, `FlacChecks`: the fake FLAC check with trueflac, and its cache      |
 | `sok/library/inventory.py`      | `take_inventory()`: the files and folders of one destination folder                  |
 | `sok/library/names.py`          | `follows_format()`: whether a name follows the name format of the settings           |
@@ -52,6 +57,7 @@ report = check_library(
     settings,  # the name formats: movie_format, video_format…
     progress=on_folder,  # called with each folder; may raise to stop
     flac=checker(data_folder, on_track),  # optional: the fake FLAC check
+    held=on_files,  # optional: given the files by media type, to list them
 )
 await check_online(report, progress=on_item)  # (media type, done, total)
 ```
@@ -66,6 +72,28 @@ The media types are the folder roles of S.O.K Server: `movies`, `tv`,
 is set): a video there is an episode when its name has an episode number
 (`S01E02`, `1x02`) or when it lies in a season folder. A destination folder
 inside another one is checked on its own, once.
+
+## What the library holds
+
+`list_contents()` turns the files of the inventory (`held` above) into one
+`Content` per movie, series, album and book; the volumes of a series of
+books make one. It also reads names only. Each content has its files
+(`HeldFile`: size, season, numbers, title) and a stable id, so its poster and
+the findings about it (`Shelves.items_of()` of the server) follow it from
+one check to the next. A file S.O.K renamed takes what its name does not
+tell any more from the name it had before (`names_before()`).
+
+The quality comes from the names first (`quality_from_name()`). What they do
+not tell is only in the file: `needs_reading()` says which ones, and
+`read_details()` **opens the file**, a video with MKVToolNix (`identify()`) and
+a track with its tags. This is a step of its own, after the check; without
+MKVToolNix a video keeps what its name says and is asked again at the next
+check.
+
+`add_posters()` (`online.py`) looks up the posters of contents, through the same
+cache as the online part.
+
+Only S.O.K Server lists the contents; the desktop app shows the findings.
 
 ## The inventory
 
@@ -111,13 +139,13 @@ the same in the next check while the same files are concerned.
 **Duplicates.** The items are compared by what their names say, with
 `normalize_title`:
 
-| Media type | Same item when                                                                                                                    | Kept apart                     |
-| ---------- | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
-| Movies     | Same title and year                                                                                                               | Parts: `CD1`, `Part 2`         |
-| TV shows   | Same series (the folder under the destination, without its year) and same season and episode                                      |                                |
-| Music      | Same album folder (above a `CD1` folder), disc, number and title: `01 - Song.mp3` and `.flac`                                     | The same song on another album |
-| Books      | Same author, title and volume; all in different formats gives `formats` instead                                                   |                                |
-| Games      | Same platform folder, title, region, revision, languages and tags; the `.cue` and `.bin` of one game, and its discs, are one item | Another region or revision     |
+| Media type | Same item when                                                                                                                    | Kept apart                                                                |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| Movies     | Same title, year and edition                                                                                                      | Parts: `CD1`, `Part 2`; editions: `Director's Cut`, `Theatrical`, `IMAX`… |
+| TV shows   | Same series (the folder under the destination, without its year) and same season and episode                                      | Two series of one title: `Doctor Who (1963)` and `Doctor Who (2005)`      |
+| Music      | Same album folder (above a `CD1` folder), disc, number and title: `01 - Song.mp3` and `.flac`                                     | The same song on another album                                            |
+| Books      | Same author, title and volume; all in different formats gives `formats` instead                                                   |                                                                           |
+| Games      | Same platform folder, title, region, revision, languages and tags; the `.cue` and `.bin` of one game, and its discs, are one item | Another region or revision                                                |
 
 **The copy kept.** `details.keep` is the copy a duplicate keeps by default,
 the best one by what its name says (`best_copy()`): definition first
@@ -148,6 +176,56 @@ named `Author - Title`. A title all in small letters gets capitals. No
 name is proposed when a value the format needs is unknown, when the name
 of a book does not tell which part is the author, or when another file
 already has the name (the other copy of a duplicate). Games get none yet.
+
+The edition of a movie (`sok/core/editions.py`) is read after the year of
+its name only, so a title word stays a title word ("The Final Cut (2004)"):
+Director's Cut and its spellings, Theatrical, Extended, Unrated, Uncut,
+IMAX, Remastered, and any "<word> Cut" or "<word> Edition" ("Coda Cut",
+"Special Edition"). Two editions are two movies, not a duplicate; the same
+edition spelled two ways is one (`edition_key()`). A proposed name keeps the
+edition after the format, `Heat (1995) - Director's Cut.mkv`, and a name
+written so follows the format (`split_edition()`).
+The part of a movie in several files is kept the same way, after the edition:
+`Heat (1995) - Director's Cut - cd1.avi` (`part_of()`, `split_part()`).
+
+The words after the episode number lose the release words: those never in
+a title (`RELEASE_WORD`: MULTi, VOSTFR, PROPER, REPACK…) end the title where
+they are; those that can be title words (`TRAILING_RELEASE_WORD`: FINAL,
+FRENCH, EXTENDED…) are dropped only at the end of the title and when not
+written like a title word ("FiNAL" goes, "The Final Problem" stays). The
+series title of an episode in a series folder is the one most episodes of
+the folder use (`_series_titles()`: "Beautés désespérées" in a "Desperate
+Housewives" folder), the folder name on a tie or when no episode tells one,
+so a rename never gives a series two titles.
+
+**Episodes without a code.** `Season 2/05 - The Title.mkv` has no `S02E05`:
+the offline check reports its name without a `target`, and keeps it in
+`SeriesItem.unnumbered`. The online check then asks TMDB for the season
+(one request per season, the same one as for the missing episodes, cached
+per language) and `sok/library/episodes.py` says which episode each file is:
+the season of the folder, the number of the name (`05`, `Episode 5`, `E05`,
+`2x05`, `Series - 05`), the title of TMDB, or the one of the file when TMDB
+has none ("Episode 5"). A number that counts over the whole series is
+converted with the episode counts of the seasons before. Such a finding has
+`details.named_by` = `tmdb`, and its episode counts as held.
+
+A wrong name is worse than none, so nothing is proposed for a whole folder
+when:
+
+- the series is not identified without a doubt;
+- a number is not in the season of the folder, or appears twice;
+- the numbers can be read both ways (in the season, over the series) and
+  the titles do not settle it;
+- a file has the title of another episode, or fewer than one title in three
+  is the one of TMDB. File titles in another language than the app fall in
+  this case.
+
+A folder that is not a season and nothing else (`Season 4 Part 2`,
+`Season 1 - Extras`) is left as it is. A file with no number, two numbers, a
+year, two episodes (`01-02`, `E05E06`) or a word such as OVA, Special or
+Trailer before its number is left out, as is an episode another file already
+is. When a file stays unknown, a season without any coded episode is not
+compared: the file may be the episode that seems to be missing.
 
 **Season folders.** An episode whose season (`S02E01`) is not the one of its
 folder (`Season 1`) gets the folder of its season next to it as `target`, or
@@ -299,8 +377,29 @@ links: a file of the library that is also the file of a torrent stays the
 torrent's, and a linked copy in the trash frees no space until it is
 emptied.
 
-**The trash.** `.sok-trash/<date>/` in the destination folder of the file,
-on the same disk: going there is a rename, and the file keeps its place
+## Names by hand
+
+`rename_by_hand()` gives files the names the user wrote (S.O.K Server), as one
+operation of the history (kind `by_hand`). A file keeps its folder and its
+extension; the files of the same name (`.srt`, `.nfo`) follow it, but never
+another video, nor when two videos share the name.
+
+- Every name is checked first, the ones of the files that follow too. With one
+  problem, nothing is renamed. The signs Windows refuses are refused on every
+  system, and two names that differ only by their capitals are one name: the
+  library may move to another disk.
+- Files can exchange their names, or shift their numbers by one: a file waits
+  until its place is free. In a circle, one file steps aside under another name,
+  which its move keeps (`Move.via`): undoing the operation steps aside the same
+  way. One file of an exchange cannot be undone alone, its place is taken.
+- Nothing is overwritten. When the system refuses a file, it stays, and so does
+  the one that waited for its place; the others are renamed.
+
+## The trash and the choices
+
+**The trash.** `.sok-trash/<date>/` in the destination folder of the file
+(or, for a new copy the user sent there, in its source folder), on the same
+disk: going there is a rename, and the file keeps its place
 inside it (`.sok-trash/2026-12-02/Old/heat.1995.mkv`). The check leaves it
 out (hidden folder). `purge_trash()` deletes the days older than the retention
 period of the settings (`library_trash_days`, 30 days by default); the
@@ -333,8 +432,8 @@ of the desktop app use it: see
 `find_existing(target, source)` finds that copy, in this order: the file at
 the target; for an episode (`S01E02` in the target name), a video of the same
 season and episode in the target folder; for a movie, a video of the same
-title, year and part in the target folder. A hard link of the source is no
-copy.
+title, year, part and edition in the target folder (another edition is no
+copy). A hard link of the source is no copy.
 
 `read_quality(path, history)` reads what is known of a video (`Quality`:
 resolution, HDR, codec and source ranks of `quality.py`, 0 or `None` when
@@ -356,7 +455,15 @@ A name that gives the resolution is SDR unless it says HDR or DV.
 unknown on one side is left out, but a tie with such a gap is `unsure`
 (`missing_info`), and so is an unknown resolution on either side
 (`unknown_resolution`): the user picks. `judge(new_file, old_file, history)`
-reads both and adds their sizes, for the screens.
+reads both and adds their sizes, for the screens. Two files of the same size
+whose bytes match at the start, the middle and the end (1 MB each,
+`same_content()`, the whole file when smaller) are the same file:
+`not_better` with the reason `identical`, before any quality is compared.
+
+`discard(file, roots, journal)` sends a new copy the user does not keep to
+the trash of the source folder that holds it (`<source>/.sok-trash/<date>/`,
+same disk), with its side files; S.O.K Server uses it for a left row (see
+[A copy the library has](/server/overview/#a-copy-the-library-has)).
 
 `retire(old, new_target, roots, journal, new_languages)` makes room for the
 new copy, inside the journal of the rename, before the new copy is put in
@@ -373,9 +480,43 @@ any audio format, else for the only track of the same number (`01 - …`,
 `1-01 …` with the disc). `quality_of_audio(path)` gives its `format`
 (`flac`), its family (`lossless`) and, from its header read by mutagen (quick,
 done whatever `read_file` says), its `bitrate` (kbit/s), `bits` and
-`sample_rate` for the screens. Only the family decides: lossless over lossy is
+`sample_rate` for the screens. The family decides first: lossless over lossy is
 `better` on `format`, the reverse `not_better` on `format`, the same family
 `not_better` and `same`. An album is judged per track, as a season pack.
+
+**A FLAC over a FLAC.** With the fake FLAC check on (`find_suspect_flac`), two
+lossless tracks it reads (FLAC, WAV, AIFF) are compared by the resolution
+their sound really has, never by the one their header says: a CD blown up to
+24 bits or 96 kHz is no better than the CD. `flac_rule()`
+(`sok/library/copies.py`) decides, from the verdicts of trueflac for both
+files. Until both are read, the track waits (`unsure`, `checking`);
+`to_read()` lists what is left to read, the copy of the library included.
+
+| The new track              | The copy of the library | Verdict, reason             |
+| -------------------------- | ----------------------- | --------------------------- |
+| higher real resolution     | lower                   | `better`, `real`            |
+| the same, or a CD blown up | the same                | `not_better`, `same`        |
+| lower real resolution      | higher                  | `not_better`, `real`        |
+| higher on one side only    | higher on the other     | `unsure`, `mixed`           |
+| suspect                    | nothing suspect         | `not_better`, `suspect`     |
+| nothing suspect            | suspect                 | `unsure`, `old_suspect`     |
+| suspect or not readable    | the same                | `not_better`, `same`        |
+
+`compare_real()` (`better_version.py`) compares the bits and the sample rate.
+What trueflac cannot prove never helps the new track:
+
+- 48 kHz is no gain over 44.1 kHz, nor 192 kHz over 96 kHz: trueflac cannot
+  tell that one was made from the other;
+- a file blown up to 96 kHz that still says 24 bits counts as 16
+  (`real_resolution()` gives 0, unknown).
+
+While a track is `checking`, "Replace" is not offered. An answer given before
+is dropped (`outdated()`) when the sound is still to be read, or when the
+copies turn out as good: it would mean "Replace anyway", which nobody asked.
+
+With the check off, or against a format trueflac does not read (ALAC, APE),
+the copy is left (`same`).
+
 `organize_items_batch(..., replacing=)` (`file_operations/organize.py`) sends
 the old track to the trash through `retire()` before the new one takes its
 place, even with `skip_duplicates`.
@@ -398,7 +539,7 @@ can look the same, so a suspect track is only flagged.
 
 - **What is read.** `is_checked()`: FLAC, WAV and AIFF (`CHECKED_EXTENSIONS`).
   ALAC, APE, WavPack and DSD stay unchecked: trueflac does not read them.
-- **The cache.** An analysis takes about 1.5 s for a genuine track, so
+- **The cache.** An analysis takes about a second for a genuine track, so
   `FlacChecks` keeps the verdicts in `flac-checks.json` in the data folder,
   by path, with the size and `st_mtime_ns` of the file: a file that did not
   change is not read again. The file holds the trueflac version
@@ -447,6 +588,11 @@ can look the same, so a suspect track is only flagged.
   (see [S.O.K Server](../server/overview.md#a-copy-the-library-has)),
   `FlacWorker` on the Music page of the app (`_read_flac()`, after each
   comparison, for the Ready items with tracks not read).
+- **Sorted tracks.** The history keeps the verdict of each track sorted
+  (`Move.flac`): `hear()` takes it before the file moves and gets its tags. A
+  track sorted before it was read is `pending`; the same readers read it at
+  its new place, then `learn()` tells the history. The History page (app and
+  server) points out the suspect ones.
 
 ## In the desktop app
 

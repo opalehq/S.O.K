@@ -11,6 +11,7 @@
 """Page for batch-renaming books, each with its own online book."""
 
 import logging
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -139,6 +140,9 @@ class BooksPage(BatchPage):
         return BookFileOperations()
 
     def organize_method(self) -> Callable[..., Dict[str, Any]]:
+        if self._dest_picked:
+            # Everything goes to the folder picked on the page, comics too.
+            return partial(self._ops.organize_items_batch, comics_path="")
         return self._ops.organize_items_batch
 
     def preview_name(self, item: Any, file: Path) -> str:
@@ -182,9 +186,16 @@ class BooksPage(BatchPage):
             return f"{series} · {volume}"
         return volume
 
+    def _comics_folder(self) -> str:
+        """The comics folder of the settings, or "" when there is none or when
+        another destination was picked on the page."""
+        if self._dest_picked:
+            return ""
+        return get_config_manager().get("default_comics_path", "") or ""
+
     def scene_destination(self, entry: Entry) -> str:
         """A comic goes to the comics folder when one is set."""
-        comics = get_config_manager().get("default_comics_path", "") or ""
+        comics = self._comics_folder()
         if comics and entry.new_name and is_comic(entry.files[0]):
             return str(Path(comics) / entry.new_name)
         return super().scene_destination(entry)
@@ -192,7 +203,7 @@ class BooksPage(BatchPage):
     def comics_destination(self) -> Optional[Path]:
         """The comics folder, when it is set, is not the books destination,
         and the list has comics."""
-        comics = get_config_manager().get("default_comics_path", "") or ""
+        comics = self._comics_folder()
         dest = self._dest_drop.get_path()
         if not comics or (dest and Path(comics) == dest):
             return None

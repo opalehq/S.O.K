@@ -24,7 +24,11 @@
     type LastSorting,
   } from "../lib/notifyPreview";
   import OpenBox from "../components/settings/OpenBox.svelte";
+  import SeedboxAnswer from "../components/settings/SeedboxAnswer.svelte";
   import SeedboxForm from "../components/settings/SeedboxForm.svelte";
+  import SubtitlesForm from "../components/settings/SubtitlesForm.svelte";
+  import SubtitlesPreview from "../components/scene/SubtitlesPreview.svelte";
+  import { loadSubtitles, subtitles, type SubtitlesTest } from "../lib/subtitles.svelte";
   import SortDial from "../components/settings/SortDial.svelte";
   import Switch from "../components/settings/Switch.svelte";
   import { errorText, linkFixText, linkProblemText } from "../lib/errors";
@@ -58,9 +62,10 @@
   } from "../lib/settings.svelte";
   import { chooseTheme, theme, THEME_CHOICES, type ThemeChoice } from "../lib/theme.svelte";
   import { loadWatch, watch } from "../lib/watch.svelte";
-  import { loadSeedbox, seedbox, type SeedboxTest } from "../lib/seedbox.svelte";
-  import { sizeText } from "../lib/disks";
-  import { seedboxProblemText } from "../lib/errors";
+  import { choice, loadSeedbox, seedbox, type SeedboxTest } from "../lib/seedbox.svelte";
+  import SortKey from "../components/settings/SortKey.svelte";
+  import SeedboxChoice from "../components/scene/SeedboxChoice.svelte";
+  import { screen } from "../lib/screen.svelte";
 
   const DOCS_URL = "https://opalehq.github.io/S.O.K/";
 
@@ -83,11 +88,15 @@
   // The answer of Test in the Seedbox block, for the scene.
   let seedboxTest = $state<SeedboxTest | "testing" | null>(null);
 
+  // And in the Subtitles block.
+  let subtitlesTest = $state<SubtitlesTest | "testing" | null>(null);
+
   const data = $derived(settings.data);
 
   onMount(() => {
     loadSettings().catch((exc) => (error = errorText(exc)));
     if (!watch.status) loadWatch().catch(() => {});
+    if (!subtitles.settings) loadSubtitles().catch(() => {});
     if (!seedbox.settings) loadSeedbox().catch(() => {});
     if (!library.summary) loadLibrary().catch(() => {});
     loadHistory()
@@ -97,6 +106,7 @@
     return () => {
       clearInterval(clock);
       setLight(null);
+      choice.open = false;
     };
   });
 
@@ -122,6 +132,7 @@
   type Block =
     | "folders"
     | "behavior"
+    | "subtitles"
     | "music"
     | "books"
     | "seedbox"
@@ -137,6 +148,7 @@
   const BLOCKS: Block[] = [
     "folders",
     "behavior",
+    "subtitles",
     "music",
     "books",
     "seedbox",
@@ -334,7 +346,7 @@
           )
         : t(
             "web_convert_mkv_hint",
-            "MP4, M4V, MOV and TS videos get an MKV file, without losing quality. When moving, the original is deleted only once the MKV is checked.",
+            "MP4, M4V, MOV, TS and AVI videos get an MKV file, without losing quality. When moving, the original is deleted only once the MKV is checked. An AVI whose sound could go out of sync stays an AVI.",
           ),
   );
 
@@ -841,8 +853,18 @@
 
   // ------------------------------------------------------------ The scene
 
-  type Scene = "browse" | "file" | "seedbox" | "auto" | "library" | "notify" | "account";
+  type Scene =
+    | "browse"
+    | "choice"
+    | "file"
+    | "subtitles"
+    | "seedbox"
+    | "auto"
+    | "library"
+    | "notify"
+    | "account";
   const SCENES: Partial<Record<Block, Scene>> = {
+    subtitles: "subtitles",
     seedbox: "seedbox",
     auto: "auto",
     library: "library",
@@ -850,7 +872,30 @@
     account: "account",
     about: "account",
   };
-  const view = $derived<Scene>(browsing ? "browse" : (SCENES[block] ?? "file"));
+  // What to fetch from the seedbox: when asked for, and by itself beside its
+  // block at the first connection.
+  const waits = $derived(seedbox.status?.enabled ? seedbox.status.to_choose : null);
+  const choosing = $derived(
+    Boolean(waits) &&
+      (screen.narrow
+        ? choice.open
+        : block === "seedbox" && (choice.open || (Boolean(waits?.asking) && !seedboxTest))),
+  );
+  const view = $derived<Scene>(
+    browsing ? "browse" : choosing ? "choice" : (SCENES[block] ?? "file"),
+  );
+
+  // The question comes while the settings are open (the seedbox was just
+  // saved): the sheet rises by itself.
+  let asked = false;
+  let sawStatus = false;
+  $effect(() => {
+    if (!seedbox.status) return;
+    const asks = Boolean(waits?.asking);
+    if (asks && !asked && sawStatus) choice.open = true;
+    asked = asks;
+    sawStatus = true;
+  });
 
   // The example of the preview: the type whose model or folders are open.
   const example = $derived.by(() => {
@@ -1031,7 +1076,16 @@
   <p class="mt-0.5 mb-2 max-w-[600px] text-[13px] leading-[1.5] text-faint">{text}</p>
 {/snippet}
 
-<Split bind:pane onscroll={follow} open={browsing !== null} onclose={() => (browsing = null)} sheet>
+<Split
+  bind:pane
+  onscroll={follow}
+  open={browsing !== null || choosing}
+  onclose={() => {
+    browsing = null;
+    choice.open = false;
+  }}
+  sheet
+>
   <h1 class="m-0 mb-[18px] text-[50px] leading-[1.04] font-[650] tracking-[-0.04em]">
     {t("settings", "Settings")}<span class="text-muted">.</span>
   </h1>
@@ -1208,6 +1262,19 @@
         </div>
       </section>
 
+      <!-- Subtitles -->
+      <section
+        data-block="subtitles"
+        class="grid grid-cols-[200px_minmax(0,1fr)] gap-x-6 border-t border-line py-6 max-[699px]:grid-cols-1 max-[699px]:gap-y-3 max-[699px]:py-[18px]"
+      >
+        {@render head(t("web_tracks_subtitles", "Subtitles"))}
+        <div>
+          {#if subtitles.settings}
+            <SubtitlesForm ontest={(result) => (subtitlesTest = result)} />
+          {/if}
+        </div>
+      </section>
+
       <!-- Music -->
       <section
         data-block="music"
@@ -1218,16 +1285,16 @@
           t("web_music_short", "The albums: their format and their information."),
         )}
         <div>
-          <!-- A FLAC replaces the same track in MP3. -->
+          <!-- A FLAC replaces the same track in MP3, or in a lesser FLAC. -->
           <Switch
-            label={t("music_better_version", "Replace an MP3 with a FLAC")}
+            label={t("music_better_version", "Replace with a better version")}
             checked={Boolean(data.settings.music_better_version)}
             onchange={(checked) => save({ settings: { music_better_version: checked } })}
           />
           {@render hint(
             t(
               "web_music_better_version_hint",
-              "An album in FLAC replaces the same tracks in MP3 in your library; the old ones go to the S.O.K trash. Off: both stay.",
+              "An album in FLAC replaces the same tracks in MP3 in your library, or in FLAC of a lower real quality; the old ones go to the S.O.K trash. Off: both stay.",
             ),
           )}
           <!-- trueflac reads the sound of the FLAC at the library check. -->
@@ -1239,7 +1306,7 @@
           {@render hint(
             t(
               "find_suspect_flac_hint",
-              "S.O.K reads the sound of each FLAC, WAV and AIFF, at the analysis and at the library check. The first time takes a while, about a second and a half per track; then only new tracks are read. A suspect FLAC never replaces anything on its own.",
+              "S.O.K reads the sound of each FLAC, WAV and AIFF, at the analysis and at the library check. The first time takes a while, about a second per track; then only new tracks are read. A suspect FLAC never replaces anything on its own.",
             ),
           )}
           <!-- Written into the tracks: never with hard links. -->
@@ -1373,6 +1440,11 @@
               min
             </label>
           </Line>
+          <SortKey
+            open={openLine === "sortkey"}
+            ontoggle={() => toggle("sortkey")}
+            address={String(data.settings.public_url || location.origin)}
+          />
           <!-- A better version for sure: no Replace to wait for. -->
           <div class="mt-3">
             <Switch
@@ -1801,6 +1873,8 @@
         onpick={pickFolder}
         oncancel={() => (browsing = null)}
       />
+    {:else if view === "choice"}
+      <SeedboxChoice />
     {:else if view === "file"}
       <NamePreview
         label={t("web_live_preview", "Live preview")}
@@ -1810,11 +1884,12 @@
         source={data.folders.sources[0] ?? ""}
         {mode}
       />
+    {:else if view === "subtitles"}
+      <SubtitlesPreview test={subtitlesTest} />
     {:else if view === "seedbox"}
       {@const box = seedbox.settings}
       {@const last = seedbox.status?.last}
       {@const tested = seedboxTest !== "testing" ? seedboxTest : null}
-      {@const problem = tested ? tested.error : (last?.error ?? null)}
       <p class="label mb-[22px] self-stretch">
         {t("web_live_preview", "Live preview")} · {t("web_seedbox", "Seedbox")}
       </p>
@@ -1824,53 +1899,14 @@
       >
         {#if seedboxTest === "testing"}
           <p class="text-muted">{t("testing", "Testing...")}</p>
-        {:else if !tested && !last}
+        {:else if tested || last}
+          <SeedboxAnswer answer={tested ?? last!} protocol={box?.protocol ?? "sftp"} />
+        {:else}
           <p class="text-muted">
             {box?.enabled
               ? t("web_seedbox_first_pass", "The first pass comes in a moment.")
               : t("web_seedbox_try", "Fill in the fields, then Test the connection.")}
           </p>
-        {:else if problem}
-          <p class="font-semibold text-caution">
-            {t("web_seedbox_refused_title", "Connection failed")}
-          </p>
-          <p class="leading-[1.5] text-muted">
-            {seedboxProblemText(problem, tested?.detail ?? last?.detail ?? "")}
-          </p>
-        {:else}
-          <p class="flex items-center gap-2 font-semibold">
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2.4"
-              aria-hidden="true"><path d="m5 12 5 5 9-10" /></svg
-            >
-            {t("web_seedbox_connected", "Connected in {protocol}", {
-              protocol: (box?.protocol ?? "sftp").toUpperCase(),
-            })}
-          </p>
-          <Line
-            label={t("web_seedbox_on_box", "On the seedbox")}
-            value={tn(
-              "web_n_files",
-              tested?.remote_count ?? last?.remote_count ?? 0,
-              "{n} file",
-              "{n} files",
-            )}
-          />
-          <Line
-            label={t("web_seedbox_not_fetched", "Not fetched yet")}
-            value={`${tested?.to_fetch ?? last?.to_fetch ?? 0} · ${sizeText(tested?.to_fetch_bytes ?? last?.to_fetch_bytes ?? 0, i18n.language)}`}
-          />
-          {#if tested?.free !== null && tested?.free !== undefined}
-            <Line
-              label={t("web_seedbox_free", "Free for the arrival")}
-              value={sizeText(tested.free, i18n.language)}
-            />
-          {/if}
         {/if}
       </div>
       <p class="mt-[22px] self-stretch text-[13px] leading-[1.5] text-faint">

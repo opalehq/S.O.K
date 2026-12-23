@@ -59,6 +59,7 @@ from sok.ui.controllers.worker_runner import WorkerRunner
 from sok.ui.i18n import tr, trn
 from sok.ui.pages.batch_page import KIND_TEXTS, display_path, human_size
 from sok.ui.pages.home_page import when_text
+from sok.ui.pages.library_texts import clue_text
 from sok.ui.responsive import SidePanel, fit_display, side_width
 from sok.ui.theme import Theme, ui_font
 
@@ -172,6 +173,19 @@ def tags_fields(moves: List[Move]) -> List[Tuple[str, str]]:
             )
         )
     return fields
+
+
+def suspect_moves(operation: Operation) -> List[Move]:
+    """The sorted tracks that are suspect FLAC, but those put back."""
+    return [
+        move
+        for move in operation.moves
+        if (move.flac or {}).get("status") == "suspect" and not move.undone
+    ]
+
+
+def suspect_text() -> str:
+    return tr("history_suspect_flac", "Suspect FLAC")
 
 
 def operation_state(operation: Operation) -> Tuple[str, str]:
@@ -306,6 +320,7 @@ class OperationRow(QWidget):
         if target is not None:
             parts.append(tr("history_to", "to {0}").format(display_path(target, 36)))
         self._where = " · ".join(parts)
+        self._suspect = bool(suspect_moves(operation))
         self.setFixedHeight(self.HEIGHT)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
@@ -400,6 +415,15 @@ class OperationRow(QWidget):
         )
         small = ui_font(13)
         p.setFont(small)
+        if self._suspect:
+            p.setPen(parse_color(c["caution"]))
+            p.drawText(left, int(self.height() / 2 + 16), suspect_text())
+            shift = QFontMetrics(small).horizontalAdvance(suspect_text())
+            p.setPen(parse_color(c["ink-muted"]))
+            p.drawText(left + shift, int(self.height() / 2 + 16), " · ")
+            shift += QFontMetrics(small).horizontalAdvance(" · ")
+            left += shift
+            width -= shift
         p.setPen(parse_color(c["ink-muted"]))
         p.drawText(
             left,
@@ -484,8 +508,9 @@ class _FileLine(QWidget):
     """A file of the rename: its new path, what it was, and a key to put it
     back."""
 
-    def __init__(self, new: str, was: str, done: bool):
+    def __init__(self, new: str, was: str, done: bool, caution: bool = False):
         super().__init__()
+        self._caution = caution
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 8, 0, 8)
@@ -516,7 +541,9 @@ class _FileLine(QWidget):
         self.new.setStyleSheet(
             f"color: {c['ink-faint' if self._done else 'ink']}; {mono}"
         )
-        self.was.setStyleSheet(f"color: {c['ink-faint']}; {mono}")
+        self.was.setStyleSheet(
+            f"color: {c['caution' if self._caution else 'ink-faint']}; {mono}"
+        )
 
 
 # Files listed before "and N other files", and how many lines the list shows
@@ -744,11 +771,24 @@ class HistoryScene(QWidget):
         if size:
             fields.append((tr("batch_size", "Size"), human_size(size)))
         fields += tags_fields(moves)
-        self._sheet.set_fields(fields, tips=tips)
+        suspect = suspect_moves(op)
+        tones = {}
+        if suspect:
+            fields.append(
+                (
+                    suspect_text(),
+                    trn("history_tags_tracks", len(suspect), "{n} track", "{n} tracks"),
+                )
+            )
+            tones[suspect_text()] = "caution"
+        self._sheet.set_fields(fields, tones, tips)
         # A single file left over is listed rather than "and 1 other file".
         listed = 0
         cut = not self._all_files and len(moves) > SHOWN_FILES + 1
-        for index, move in enumerate(op.moves):
+        # The suspect FLAC of an album before its other tracks.
+        for index, move in sorted(
+            enumerate(op.moves), key=lambda found: found[1] not in suspect
+        ):
             if move.follows is not None:
                 continue
             if cut and listed == SHOWN_FILES:
@@ -769,9 +809,15 @@ class HistoryScene(QWidget):
             elif in_trash(move.target):
                 new = Path(move.target).name
                 was = tr("web_put_in_trash", "put in the S.O.K trash")
+            elif move in suspect:
+                was = tr("web_library_suspect_copy", "suspect: {clue}").format(
+                    clue=clue_text(move.flac or {})
+                )
             else:
                 was = f"{tr('batch_was', 'was')} {Path(move.source).name}"
-            line = _FileLine(new, was, move.undone or bool(move.purged))
+            line = _FileLine(
+                new, was, move.undone or bool(move.purged), move in suspect
+            )
             line.button.clicked.connect(lambda _=False, i=index: self.undo_file.emit(i))
             self._files.addWidget(line)
             self._lines.append(line)
@@ -982,8 +1028,8 @@ class HistoryPage(QWidget):
                 trn(
                     "history_lead",
                     len(operations),
-                    "{n} rename since {date}, {files} files. Each one can be undone, file by file.",
-                    "{n} renames since {date}, {files} files. Each one can be undone, file by file.",
+                    "{n} rename since {date}, {files}. Each one can be undone, file by file.",
+                    "{n} renames since {date}, {files}. Each one can be undone, file by file.",
                 )
                 .replace(
                     "{date}",
@@ -991,7 +1037,10 @@ class HistoryPage(QWidget):
                         QDate(since.year, since.month, since.day), "d MMMM yyyy"
                     ),
                 )
-                .replace("{files}", str(files))
+                .replace(
+                    "{files}",
+                    trn("history_lead_files", files, "{n} file", "{n} files"),
+                )
             )
         else:
             self._lead.setText(tr("history_empty", "No renames yet."))

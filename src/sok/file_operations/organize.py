@@ -18,8 +18,9 @@ season folders.
 
 import os
 import logging
+import unicodedata
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from sok.config.config_manager import get_config_manager
 from sok.core.history import MOVE, Journal, current_journal
@@ -27,6 +28,22 @@ from sok.core.interfaces import MediaItem
 from sok.file_operations.base_operations import make_folders, move_file
 
 logger = logging.getLogger(__name__)
+
+# Why a file of a batch stays: another one of the batch took its new name.
+SAME_NAME_IN_BATCH = "Another file already took this name"
+
+
+def name_key(path: str) -> str:
+    """What two paths compare by: a macOS or Windows disk holds one file for
+    "Dune.mkv" and "dune.mkv"."""
+    return unicodedata.normalize("NFC", path).casefold()
+
+
+def names_given() -> Set[str]:
+    """The names (name_key) the operation in progress already gave, in its
+    earlier batches: two files of one operation never get the same one."""
+    journal = current_journal()
+    return {name_key(move.target) for move in journal.moves} if journal else set()
 
 
 def _retire(old_copy: str, dest_file: str, dest_path: str) -> None:
@@ -126,6 +143,8 @@ class FileListOrganizerMixin:
             "total_files": len(mappings),
             "total_moved": 0,
         }
+        # Two files of one operation never get the same name.
+        placed: Set[str] = names_given()
 
         files_per_item: Dict[int, int] = {}
         for _, media_item in mappings:
@@ -141,6 +160,13 @@ class FileListOrganizerMixin:
             )
             dest_folder = os.path.join(dest_path, *folders)
             dest_file = os.path.join(dest_folder, new_filename)
+            if name_key(dest_file) in placed:
+                report["skipped"].append(
+                    {"file": source_file, "reason": SAME_NAME_IN_BATCH}
+                )
+                logger.warning("Same new name in one batch: %s", source_file)
+                continue
+
             old_copy = (replacing or {}).get(source_file)
 
             if not old_copy and skip_duplicates and os.path.exists(dest_file):
@@ -151,6 +177,7 @@ class FileListOrganizerMixin:
 
             if dry_run:
                 report["moved"].append({"from": source_file, "to": dest_file})
+                placed.add(name_key(dest_file))
                 report["total_moved"] += 1
                 continue
 
@@ -176,6 +203,7 @@ class FileListOrganizerMixin:
                 if backup_path and log_operations:
                     logger.info("Backup created: %s", backup_path)
                 report["moved"].append({"from": source_file, "to": dest_file})
+                placed.add(name_key(dest_file))
                 report["total_moved"] += 1
                 if log_operations:
                     logger.info("Moved: %s -> %s", source_file, dest_file)
@@ -234,6 +262,8 @@ class FileListOrganizerMixin:
             "total_files": len(files),
             "total_moved": 0,
         }
+        # Two files of one operation never get the same name.
+        placed: Set[str] = names_given()
 
         dest_folder = os.path.join(dest_path, *self.get_destination_folders(media_item))
 
@@ -258,6 +288,13 @@ class FileListOrganizerMixin:
             new_filename = self.generate_new_filename(media_item, file)  # type: ignore[attr-defined]
             dest_file = os.path.join(dest_folder, new_filename)
 
+            if name_key(dest_file) in placed:
+                report["skipped"].append(
+                    {"file": source_file, "reason": SAME_NAME_IN_BATCH}
+                )
+                logger.warning("Same new name in one batch: %s", source_file)
+                continue
+
             if skip_duplicates and os.path.exists(dest_file):
                 report["skipped"].append(
                     {"file": source_file, "reason": "File already exists"}
@@ -268,6 +305,7 @@ class FileListOrganizerMixin:
 
             if dry_run:
                 report["moved"].append({"from": source_file, "to": dest_file})
+                placed.add(name_key(dest_file))
                 report["total_moved"] += 1
                 continue
 
@@ -281,6 +319,7 @@ class FileListOrganizerMixin:
                 if backup_path and log_operations:
                     logger.info("Backup created: %s", backup_path)
                 report["moved"].append({"from": source_file, "to": dest_file})
+                placed.add(name_key(dest_file))
                 report["total_moved"] += 1
                 if log_operations:
                     logger.info("Moved: %s -> %s", source_file, dest_file)

@@ -2,10 +2,14 @@
   import Choice from "./Choice.svelte";
   import Line from "./Line.svelte";
   import OpenBox from "./OpenBox.svelte";
+  import SeedboxAnswer from "./SeedboxAnswer.svelte";
   import Switch from "./Switch.svelte";
   import { errorText } from "../../lib/errors";
   import { t } from "../../lib/i18n.svelte";
+  import { screen } from "../../lib/screen.svelte";
   import {
+    choice,
+    passNow,
     portOf,
     saveSeedbox,
     seedbox,
@@ -18,7 +22,8 @@
   // The Seedbox block of the settings: a switch, then its fields on a panel
   // (protocol, address, login, folders, rate, pace), Test and Save. The
   // password and the key never come back: a field left empty keeps them.
-  // The answer of Test shows on the scene (ontest).
+  // The answer of Test shows on the scene (ontest), and under the keys where
+  // the scene is closed (under 1000px).
   let {
     onbrowse,
     ontest,
@@ -35,6 +40,10 @@
   let busy = $state(false);
   let error = $state("");
   let done = $state(false);
+  // The answer of Test took the scene: the first choice needs its key again.
+  let tested = $state(false);
+  // The answer of Test, until a field changes.
+  let answer = $state<SeedboxTest | "testing" | null>(null);
 
   const value = <K extends keyof SeedboxFields>(key: K): SeedboxFields[K] =>
     key in typed ? typed[key] : (saved?.[key as keyof typeof saved] as SeedboxFields[K]);
@@ -42,11 +51,15 @@
   const protocol = $derived((value("protocol") ?? "sftp") as SeedboxProtocol);
   const auth = $derived(protocol === "sftp" ? (value("auth") ?? "password") : "password");
   const changed = $derived(Object.keys(typed).length > 0);
+  // The choice of what to fetch: the scene shows the first one by itself,
+  // but it is over the list, closed, under 1000px.
+  const waits = $derived(saved?.enabled ? (seedbox.status?.to_choose ?? null) : null);
   const shown = $derived(open || Boolean(saved?.enabled));
 
   function set<K extends keyof SeedboxFields>(key: K, input: SeedboxFields[K]) {
     typed = { ...typed, [key]: input };
     done = false;
+    answer = null;
   }
 
   /** The typed fields as the server takes them: numbers for the numbers. */
@@ -67,7 +80,11 @@
     busy = true;
     error = "";
     try {
+      const place = ["host", "remote_folder"].some((key) => key in typed);
+      const starts = Boolean(extra.enabled) && !saved?.enabled;
       await saveSeedbox({ ...fields(), ...extra });
+      // Another place: look at once, it may have files to choose from.
+      if ((place || starts) && seedbox.settings?.enabled) passNow().catch(() => {});
       typed = {};
       done = true;
     } catch (exc) {
@@ -79,11 +96,20 @@
 
   async function test() {
     error = "";
-    ontest("testing");
+    choice.open = false;
+    tested = true;
+    answer = "testing";
+    ontest(answer);
     try {
-      ontest(await testSeedbox(fields()));
+      const sent = typed;
+      const said = await testSeedbox(fields());
+      ontest(said);
+      // A field changed meanwhile: the answer is not about what is typed.
+      if (typed === sent) answer = said;
     } catch (exc) {
+      answer = null;
       ontest(null);
+      tested = false;
       error = errorText(exc);
     }
   }
@@ -309,6 +335,28 @@
       {#if error}
         <span class="ml-1.5 text-[13px] text-caution" role="alert">{error}</span>
       {/if}
+      {#if waits && (!waits.asking || screen.narrow || tested)}
+        <button
+          type="button"
+          class="key key-sm ml-auto max-[699px]:ml-0"
+          aria-pressed={choice.open}
+          onclick={() => (choice.open = !choice.open)}
+        >
+          {waits.asking
+            ? t("web_seedbox_choose", "Choose")
+            : t("web_seedbox_choose_left", "Choose among the rest")}
+          <span class="legend">{waits.items}</span>
+        </button>
+      {/if}
     </div>
+    {#if screen.narrow && answer}
+      <div class="mt-4 grid gap-2.5 text-[14px]" role="status">
+        {#if answer === "testing"}
+          <p class="text-muted">{t("testing", "Testing...")}</p>
+        {:else}
+          <SeedboxAnswer {answer} {protocol} />
+        {/if}
+      </div>
+    {/if}
   </OpenBox>
 {/if}

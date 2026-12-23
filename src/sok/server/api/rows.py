@@ -23,6 +23,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
 
 from sok.server.api.auth import require_login
+from sok.server.renames import RenameError
 from sok.server.search import (
     InvalidChange,
     Searcher,
@@ -141,6 +142,20 @@ async def change_row(row_id: int, change: RowChange, request: Request) -> dict:
     except SearchStopped as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, search_error(exc))
     return searcher(request).row(row_id)
+
+
+@router.post("/{row_id}/discard")
+def discard_row(row_id: int, request: Request) -> dict:
+    """Send the files of a left row (the library already has them, or the
+    old copy was kept) to the S.O.K trash of their source; the History
+    puts them back. Answers {"operation": its id}."""
+    try:
+        operation = request.app.state.renamer.discard(row_id)
+    except RenameError as exc:
+        if exc.code == "unknown_row":
+            raise _not_found()
+        raise HTTPException(status.HTTP_409_CONFLICT, exc.code)
+    return {"operation": operation}
 
 
 @router.post("/{row_id}/search")

@@ -312,6 +312,19 @@ def for_the_demo(data: dict) -> dict:
     ago = {"movies": 20 * HOUR, "tv": 20 * HOUR, "music": 2 * DAY + 3 * HOUR}
     for operation in data["history"]:
         operation["date"] = ago.get(operation["media_type"], 2 * DAY + 2 * HOUR)
+        if operation["media_type"] == "music":
+            # The demo tracks hold no sound: one is said suspect, to show it.
+            for file in operation["files"]:
+                file["flac"] = (
+                    {"status": "suspect", "clue": "cut", "cutoff_hz": 16000}
+                    if file["index"] == 1
+                    else {"status": "ok"}
+                )
+        for file in operation["files"]:
+            # The server had no OpenSubtitles key: one subtitle is said
+            # downloaded, to show it.
+            if "Interstellar" in file["source"]:
+                file["subtitles"] = {"fr": "downloaded"}
     dates = {operation["id"]: operation["date"] for operation in data["history"]}
     for file in data["processed"]:
         file["date"] = dates[file["operation"]]

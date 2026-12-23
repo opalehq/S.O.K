@@ -9,6 +9,7 @@
 #
 # ===----------------------------------------------------------------------=== #
 import threading
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -167,6 +168,74 @@ def test_a_flac_waits_to_be_read_then_is_better(qtbot, tmp_path, monkeypatch):
     assert (tmp_path / "data" / "flac-checks.json").exists()
 
 
+def test_the_tracks_sorted_before_they_are_read_are_read_for_the_history(
+    qtbot, tmp_path, monkeypatch, rename_history
+):
+    from sok.core.history import Move, Operation
+
+    page, entry = _album_page(qtbot, tmp_path, monkeypatch, sound=16000)
+    _read(qtbot, page, entry)
+    qtbot.waitUntil(lambda: not page._flac_runner.is_running(), timeout=30000)
+    target = tmp_path / "Music" / "04 - Harder.flac"
+    target.write_bytes(entry.files[0].read_bytes())
+    move = Move("/dl/04.flac", str(target), flac={"status": "pending"})
+    rename_history.add(Operation("a", "2026-12-21T10:00:00", "album", [move]))
+
+    page._phase = "end"
+    page._read_flac()
+
+    qtbot.waitUntil(lambda: move.flac["status"] == "suspect", timeout=30000)
+    assert move.flac["cutoff_hz"] == 16000
+    assert not rename_history.flac_to_read()
+
+
+def test_a_sort_keeps_what_the_sound_said(qtbot, tmp_path, monkeypatch, rename_history):
+    from sok.core.history import current_journal
+    from sok.ui.workers.batch_worker import BatchOrganizeWorker
+
+    page, entry = _album_page(qtbot, tmp_path, monkeypatch, sound=16000)
+    _read(qtbot, page, entry)
+    unread = tmp_path / "dl" / "new.flac"
+    unread.write_bytes(entry.files[0].read_bytes())
+    album = page._media_item(entry.candidate, entry.files)
+
+    def organize(mappings, dest_path, **_options):
+        for file, _item in mappings:
+            current_journal().moved(str(file), f"{dest_path}/{file.name}", None)
+        return {"moved": []}
+
+    BatchOrganizeWorker(
+        [(entry.files[0], album), (unread, album)],
+        str(tmp_path / "out"),
+        organize,
+        flac=page.flac_checks(),
+    ).execute()
+
+    first, second = rename_history.operations()[0].moves
+    assert (first.flac["status"], first.flac["clue"]) == ("suspect", "cut")
+    assert second.flac == {"status": "pending"}
+
+
+def test_an_album_matched_at_the_end_of_a_sort_is_read_back_in_the_list(
+    qtbot, tmp_path, monkeypatch
+):
+    gate = threading.Event()
+    page, entry = _album_page(qtbot, tmp_path, monkeypatch, sound="genuine", gate=gate)
+    # The album is matched at the end of a sort: only the sorted tracks are
+    # read there.
+    page._flac_runner.stop(cancel=True)
+    page._set_phase("end")
+    gate.set()
+    qtbot.wait(100)
+    page._refresh_previews_and_action()
+    assert not page._flac_runner.is_running()
+
+    page._back_to_idle()
+
+    _read(qtbot, page, entry)
+    assert [v and v.verdict for v in entry.copies] == ["better", "better", None]
+
+
 def test_a_suspect_flac_waits_for_the_user(qtbot, tmp_path, monkeypatch):
     page, entry = _album_page(qtbot, tmp_path, monkeypatch, sound=16000)
     _read(qtbot, page, entry)
@@ -232,3 +301,107 @@ def test_no_reading_starts_once_stopped(qtbot, tmp_path, monkeypatch):
     page._refresh_previews_and_action()
 
     assert not page._flac_runner.is_running()
+
+
+# ------------------------------------------------- a FLAC over another FLAC
+
+
+def _two_flac(reason, verdict="better", **sides):
+    """The verdict of a 24-bit, 96 kHz FLAC over the CD the library has."""
+    from sok.library.better_version import Quality, Verdict
+
+    new = Quality(
+        format="flac", lossless=True, bits=24, sample_rate=96000, read_from="file"
+    )
+    old = replace(new, bits=16, sample_rate=44100, real_bits=16, real_rate=44100)
+    real = sides.pop("real", (24, 96000))
+    new = replace(new, real_bits=real[0], real_rate=real[1])
+    return Verdict(verdict, reason, new, old, "/music/01.flac", **sides)
+
+
+def test_the_scene_compares_two_flac_by_their_real_resolution(qtbot, tmp_path):
+    from sok.ui.components.organize.copies import CompareTable, change_text
+
+    ok = {"status": "ok"}
+    better = _two_flac("real", flac=ok, old_flac=ok)
+    assert change_text(better) == "16/44.1 → 24/96"
+    table = CompareTable(better, str)
+    qtbot.addWidget(table)
+    labels = [row[0] for row in table._rows()]
+    assert labels == ["Format", "Quality", "Checked", "Size"]
+    assert [row[3] for row in table._rows()] == ["", "new", "new", ""]
+
+    # A CD blown up: one more line, what its sound really has.
+    fake = _two_flac("same", "not_better", real=(0, 44100), flac=ok, old_flac=ok)
+    table = CompareTable(fake, str)
+    qtbot.addWidget(table)
+    assert table._rows()[2] == ("In reality", "16 bits · 44.1 kHz", "44.1 kHz", "")
+
+    suspect = {"status": "suspect", "clue": "cut", "cutoff_hz": 16000}
+    waits = _two_flac("old_suspect", "unsure", flac=ok, old_flac=suspect)
+    table = CompareTable(waits, str)
+    qtbot.addWidget(table)
+    assert table._rows()[2][1:] == (
+        "highs cut at 16.0 kHz",
+        "nothing suspect",
+        "caution-old",
+    )
+
+
+def test_the_scene_says_why_two_flac_wait_or_stay(qtbot, tmp_path, monkeypatch):
+    page, entry = _album_page(qtbot, tmp_path, monkeypatch, sound="genuine")
+    qtbot.waitUntil(lambda: not page._flac_runner.is_running(), timeout=5000)
+    for verdict, said in (
+        (_two_flac("old_suspect", "unsure"), "The FLAC of your library was likely"),
+        (_two_flac("mixed", "unsure"), "This FLAC has more bits or more kHz"),
+        (_two_flac("same", "not_better", real=(16, 44100)), "a CD saved in a bigger"),
+        (_two_flac("real"), ""),
+    ):
+        entry.copies = [verdict, None, None]
+        note = page.scene_note(entry)
+        assert said in note if said else note == ""
+
+
+def test_the_copy_of_the_library_is_read_too(qtbot, tmp_path, monkeypatch):
+    """Two FLAC: both are read, then compared again."""
+    page, entry = _album_page(qtbot, tmp_path, monkeypatch, sound="genuine")
+    qtbot.waitUntil(lambda: not page._flac_runner.is_running(), timeout=5000)
+    old = Path(entry.copies[0].old_path)
+    flac = old.with_suffix(".flac")
+    flac.write_bytes(entry.files[0].read_bytes() + b"x")
+    old.unlink()
+    entry.copies_for = ()
+    page._refresh_previews_and_action()
+
+    qtbot.waitUntil(lambda: bool(entry.copies[0].old_flac), timeout=5000)
+
+    assert entry.copies[0].old_path == str(flac)
+    assert entry.copies[0].reason == "same"
+
+
+def test_replace_waits_for_the_sound_and_keep_stays(qtbot, tmp_path, monkeypatch):
+    gate = threading.Event()
+    page, entry = _album_page(qtbot, tmp_path, monkeypatch, sound="genuine", gate=gate)
+    page._list.set_current(entry.key)
+    page._show_scene(entry.key)
+    assert entry.copies[0].reason == "checking"
+    assert page._replace_btn.isHidden()
+    page._keep_old()
+
+    gate.set()
+    qtbot.waitUntil(lambda: entry.copies[0].reason == "format", timeout=5000)
+
+    assert entry.kept
+    assert not page._replace_btn.isHidden()
+
+
+def test_a_replace_never_becomes_a_replace_anyway():
+    from sok.library import copies as rules
+
+    better = _two_flac("real")
+    left = _two_flac("same", "not_better")
+    assert rules.outdated("unsure", rules.LEFT, [left])
+    assert rules.outdated("better", "unsure", [_two_flac("checking", "unsure")])
+    assert not rules.outdated("better", "better", [better])
+    # Replace anyway, asked of a copy left, stays.
+    assert not rules.outdated(rules.LEFT, rules.LEFT, [left])

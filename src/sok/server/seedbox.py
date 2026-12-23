@@ -13,7 +13,14 @@
 A seedbox is reached in SFTP (asyncssh), FTPS or FTP (ftplib, in a thread).
 Each pass (Fetcher.run_pass) lists its remote folder, subfolders included,
 and takes a file only when it is finished: the same size and date as at the
-pass before, and not fetched before (the table seedbox_files).
+pass before, and not fetched before (the table seedbox_files). A file fetched
+whose date alone changed, or that moved to another folder there, is still the
+same file: it is not fetched again. One gone from the list is remembered for
+REMEMBER_DAYS, for a disk of the seedbox that comes back or a slow move.
+
+The first time a place (host and folder) is listed, if it has files, nothing
+is fetched: the user is asked what to fetch of what is there (Place, choose()).
+What they leave stays LEFT; what arrives later is always fetched.
 
 Files arrive by item: a file at the top of the remote folder, or a top
 folder (an album, a season) with all its files. An item waits while one of
@@ -44,7 +51,7 @@ import posixpath
 import shutil
 import ssl
 import time
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, List, Optional, Protocol, Tuple, cast
@@ -69,6 +76,14 @@ CHUNK = 64 * 1024
 # Seconds to wait for the seedbox to answer.
 TIMEOUT = 30
 
+# Days a fetched file gone from the seedbox is remembered.
+REMEMBER_DAYS = 30
+
+# The states of a file (seedbox_files.fetched). A file just left is LEAVING
+# until the next pass: one that changed meanwhile was still downloading there,
+# so it is to fetch like what arrives later.
+TO_FETCH, FETCHED, LEFT, LEAVING = 0, 1, 2, 3
+
 # Files a client leaves while it downloads, on the seedbox itself: never
 # taken.
 _PARTIAL = (".part", ".partial", ".!qb", ".!ut", ".crdownload", ".download")
@@ -77,7 +92,8 @@ _PARTIAL = (".part", ".partial", ".!qb", ".!ut", ".crdownload", ".download")
 class SeedboxError(Exception):
     """The seedbox cannot be used: `code` says why, for the screens.
 
-    Codes: unreachable, refused (user, password or key), host_key_changed,
+    Codes: unreachable, sftp_port (FTP asked on a port that speaks SFTP),
+    refused (user, password or key), host_key_changed,
     no_folder, certificate, arrival (the arrival folder cannot be written),
     cut (the connection dropped during a transfer).
     """
@@ -136,6 +152,164 @@ class Client(Protocol):
         ...
 
     async def close(self) -> None: ...
+
+
+def seen_files(db: Database, seedbox: str) -> Dict[str, Tuple[int, int, int]]:
+    """path → (size, mtime, fetched) as at the last pass, with the fetched
+    files gone since."""
+    with db.transaction() as conn:
+        rows = conn.execute(
+            "SELECT path, size, mtime, fetched FROM seedbox_files WHERE seedbox = ?",
+            (seedbox,),
+        ).fetchall()
+    return {row["path"]: (row["size"], row["mtime"], row["fetched"]) for row in rows}
+
+
+def already_fetched(
+    files: List[RemoteFile], seen: Dict[str, Tuple[int, int, int]]
+) -> Dict[str, str]:
+    """The files listed that were fetched before, or left there by the user,
+    whatever their date.
+
+    A file fetched whose path is gone from the list moved: the file of the
+    same name and size found elsewhere is that one, once. While the first is
+    still there, the other is a copy, and is to fetch.
+
+    Args:
+        files: The files on the seedbox now.
+        seen: path → (size, mtime, fetched), as seen_files() gives them.
+
+    Returns:
+        path → the path it was fetched under (the same one, unless it moved).
+    """
+    listed = {file.path for file in files}
+    gone: Dict[Tuple[str, int], List[str]] = {}
+    for path, (size, _mtime, fetched) in seen.items():
+        if fetched and path not in listed:
+            gone.setdefault((PurePosixPath(path).name, size), []).append(path)
+    found: Dict[str, str] = {}
+    for file in files:
+        before = seen.get(file.path)
+        if before is not None and before[2] and before[0] == file.size:
+            found[file.path] = file.path
+            continue
+        paths = gone.get((PurePosixPath(file.path).name, file.size))
+        if paths:
+            found[file.path] = paths.pop()
+    return found
+
+
+def settle_leaving(
+    files: List[RemoteFile], seen: Dict[str, Tuple[int, int, int]]
+) -> Dict[str, Tuple[int, int, int]]:
+    """`seen` with each LEAVING file LEFT, or to fetch if it still moved."""
+    now = {file.path: (file.size, file.mtime) for file in files}
+    settled = dict(seen)
+    for path, (size, mtime, state) in seen.items():
+        if state == LEAVING:
+            same = now.get(path, (size, mtime)) == (size, mtime)
+            settled[path] = (size, mtime, LEFT if same else TO_FETCH)
+    return settled
+
+
+@dataclass
+class Place:
+    """The place last listed, and whether the user said what to fetch of what
+    was there first."""
+
+    host: str
+    folder: str
+    answered: bool
+
+    @classmethod
+    def of(cls, box: "Seedbox", answered: bool = False) -> "Place":
+        return cls(box.host, box.remote_folder.rstrip("/") or "/", answered)
+
+    def same(self, box: "Seedbox") -> bool:
+        other = Place.of(box)
+        return (self.host, self.folder) == (other.host, other.folder)
+
+
+def read_place(db: Database, seedbox: str) -> Optional[Place]:
+    with db.transaction() as conn:
+        row = conn.execute(
+            "SELECT value FROM options WHERE key = ?", (f"seedbox_place:{seedbox}",)
+        ).fetchone()
+    return Place(**json.loads(row["value"])) if row else None
+
+
+def write_place(db: Database, seedbox: str, place: Place) -> None:
+    with db.transaction() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO options (key, value) VALUES (?, ?)",
+            (f"seedbox_place:{seedbox}", json.dumps(asdict(place))),
+        )
+
+
+def is_asking(db: Database, box: "Seedbox") -> bool:
+    """Whether this place was listed and waits for the user's choice."""
+    place = read_place(db, box.id)
+    return place is not None and place.same(box) and not place.answered
+
+
+def items_to_choose(db: Database, box: "Seedbox") -> List[Dict[str, Any]]:
+    """What the user can choose to fetch, the most recent first: all that was
+    never fetched while the place asks, then what they left. Nothing while a
+    new place is not listed yet: the files known are those of the old one.
+
+    Returns:
+        [{"name" (the top folder, or the file), "files", "size"}].
+    """
+    place = read_place(db, box.id)
+    if place is None or not place.same(box):
+        return []
+    states = (LEFT, LEAVING) if place.answered else (TO_FETCH, LEFT, LEAVING)
+    with db.transaction() as conn:
+        rows = conn.execute(
+            "SELECT path, size, mtime, fetched FROM seedbox_files"
+            " WHERE seedbox = ? AND gone IS NULL",
+            (box.id,),
+        ).fetchall()
+    items: Dict[str, Dict[str, Any]] = {}
+    for row in rows:
+        if row["fetched"] not in states:
+            continue
+        name = PurePosixPath(row["path"]).parts[0]
+        item = items.setdefault(name, {"name": name, "files": 0, "size": 0, "at": 0})
+        item["files"] += 1
+        item["size"] += row["size"]
+        item["at"] = max(item["at"], row["mtime"])
+    ordered = sorted(items.values(), key=lambda item: (-item["at"], item["name"]))
+    return [{k: item[k] for k in ("name", "files", "size")} for item in ordered]
+
+
+def choose(db: Database, box: "Seedbox", fetch: List[str], leave: List[str]) -> None:
+    """Keep the choice of the user, by item: `fetch` is to fetch, `leave`
+    stays on the seedbox. An item in neither is as it was: one that arrived
+    after the list was shown is fetched. Ignored when the place changed since:
+    the new one must be listed, and ask, first."""
+    place = read_place(db, box.id)
+    if place is None or not place.same(box):
+        return
+    fetching, leaving = set(fetch), set(leave) - set(fetch)
+    with db.transaction() as conn:
+        rows = conn.execute(
+            "SELECT path, fetched FROM seedbox_files WHERE seedbox = ?", (box.id,)
+        ).fetchall()
+        for row in rows:
+            name = PurePosixPath(row["path"]).parts[0]
+            state = row["fetched"]
+            if name in fetching and state in (LEFT, LEAVING):
+                state = TO_FETCH
+            elif name in leaving and state == TO_FETCH:
+                state = LEAVING
+            else:
+                continue
+            conn.execute(
+                "UPDATE seedbox_files SET fetched = ? WHERE seedbox = ? AND path = ?",
+                (state, box.id, row["path"]),
+            )
+        write_place(db, box.id, Place.of(box, answered=True))
 
 
 def _skipped(name: str) -> bool:
@@ -248,6 +422,24 @@ class SftpClient:
 # ----------------------------------------------------------------- FTP(S)
 
 
+class _Ftp(ftplib.FTP):
+    """An FTP connection that recognizes an SFTP server at its greeting.
+
+    An SFTP server says "SSH-2.0-…" first. ftplib takes the dash for an
+    answer in several lines and waits for the rest until the timeout.
+    """
+
+    def getline(self) -> str:
+        line = super().getline()
+        if line.startswith("SSH-"):
+            raise SeedboxError("sftp_port", line)
+        return line
+
+
+class _Ftps(_Ftp, ftplib.FTP_TLS):
+    """The same in FTPS: the greeting comes before the encryption."""
+
+
 class FtpClient:
     """A seedbox in FTP or FTPS, with ftplib in a thread."""
 
@@ -264,13 +456,16 @@ class FtpClient:
         def connect() -> ftplib.FTP:
             ftp: ftplib.FTP
             if box.protocol == "ftps":
-                ftp = ftplib.FTP_TLS(
+                ftp = _Ftps(
                     context=context or ssl.create_default_context(), timeout=TIMEOUT
                 )
             else:
-                ftp = ftplib.FTP(timeout=TIMEOUT)
+                ftp = _Ftp(timeout=TIMEOUT)
             try:
                 ftp.connect(box.host, box.real_port)
+            except SeedboxError:
+                ftp.close()
+                raise
             except ssl.SSLCertVerificationError as exc:
                 raise SeedboxError("certificate", str(exc)) from exc
             except (OSError, EOFError, ftplib.Error) as exc:
@@ -416,6 +611,11 @@ class PassReport:
     fetched: List[str] = field(default_factory=list)
     # Files the seedbox is still writing, or seen for the first time.
     waiting: List[str] = field(default_factory=list)
+    # Those of `waiting` whose item only has files seen for the first time:
+    # nothing shows they still move, the next pass checks their size.
+    checking: List[str] = field(default_factory=list)
+    # The user is asked what to fetch first: nothing was fetched.
+    asking: bool = False
     # (path, bytes left, bytes free) of the files without room.
     no_room: List[Tuple[str, int, int]] = field(default_factory=list)
     # Why the pass stopped, if it did (SeedboxError.code).
@@ -430,8 +630,12 @@ class PassReport:
     files: List[RemoteFile] = field(default_factory=list)
 
 
+def _utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return _utc().isoformat(timespec="seconds")
 
 
 class Fetcher:
@@ -457,6 +661,11 @@ class Fetcher:
         self._stopping = False
         # The transfer running, for the screens.
         self.current: Optional[Transfer] = None
+        # The item being fetched, between its files too (current is None
+        # there), so the screens never show it as still on the seedbox.
+        self.item: Optional[str] = None
+        # Called with the files of each item once it is in the arrival.
+        self.on_arrived: Optional[Callable[[List[str]], None]] = None
 
     def stop(self) -> None:
         """Stop at the next chunk: the .part stays, the next pass resumes."""
@@ -465,41 +674,54 @@ class Fetcher:
     # ----------------------------------------------------------- the table
 
     def _seen(self) -> Dict[str, Tuple[int, int, int]]:
-        """path → (size, mtime, fetched) as at the pass before."""
-        with self._db.transaction() as conn:
-            rows = conn.execute(
-                "SELECT path, size, mtime, fetched FROM seedbox_files WHERE seedbox = ?",
-                (self.box.id,),
-            ).fetchall()
-        return {
-            row["path"]: (row["size"], row["mtime"], row["fetched"]) for row in rows
-        }
+        return seen_files(self._db, self.box.id)
 
     def _remember(
-        self, files: List[RemoteFile], seen: Dict[str, Tuple[int, int, int]]
+        self,
+        files: List[RemoteFile],
+        seen: Dict[str, Tuple[int, int, int]],
+        known: Dict[str, str],
     ) -> None:
-        """Keep the sizes of this pass; a file that changed is to fetch again."""
+        """Keep the sizes of this pass. The files of `known` (see
+        already_fetched) stay fetched or left, the others are to fetch."""
         with self._db.transaction() as conn:
-            for file in files:
-                before = seen.get(file.path)
-                fetched = (
-                    before[2]
-                    if before and (before[0], before[1]) == (file.size, file.mtime)
-                    else 0
-                )
-                conn.execute(
-                    "INSERT INTO seedbox_files (seedbox, path, size, mtime, fetched, date)"
-                    " VALUES (?, ?, ?, ?, ?, ?)"
-                    " ON CONFLICT (seedbox, path) DO UPDATE SET size = excluded.size,"
-                    " mtime = excluded.mtime, fetched = excluded.fetched",
-                    (self.box.id, file.path, file.size, file.mtime, fetched, _now()),
-                )
-            names = {file.path for file in files}
-            for path in set(seen) - names:
+            for path, old in known.items():
+                if path == old:
+                    continue
+                # Moved there: its row follows, with the date it was fetched.
                 conn.execute(
                     "DELETE FROM seedbox_files WHERE seedbox = ? AND path = ?",
                     (self.box.id, path),
                 )
+                conn.execute(
+                    "UPDATE seedbox_files SET path = ? WHERE seedbox = ? AND path = ?",
+                    (path, self.box.id, old),
+                )
+            for file in files:
+                old_path = known.get(file.path)
+                fetched = seen[old_path][2] if old_path is not None else TO_FETCH
+                conn.execute(
+                    "INSERT INTO seedbox_files (seedbox, path, size, mtime, fetched, date)"
+                    " VALUES (?, ?, ?, ?, ?, ?)"
+                    " ON CONFLICT (seedbox, path) DO UPDATE SET size = excluded.size,"
+                    " mtime = excluded.mtime, fetched = excluded.fetched,"
+                    " gone = NULL",
+                    (self.box.id, file.path, file.size, file.mtime, fetched, _now()),
+                )
+            # A fetched file gone from the list is kept a while: it may come
+            # back (a disk not mounted, a slow move). The others are not.
+            for path in set(seen) - {file.path for file in files}:
+                conn.execute(
+                    "UPDATE seedbox_files SET gone = coalesce(gone, ?)"
+                    " WHERE seedbox = ? AND path = ?",
+                    (_now(), self.box.id, path),
+                )
+            limit = _utc() - timedelta(days=REMEMBER_DAYS)
+            conn.execute(
+                "DELETE FROM seedbox_files WHERE seedbox = ? AND gone IS NOT NULL"
+                " AND (fetched = 0 OR gone < ?)",
+                (self.box.id, limit.isoformat(timespec="seconds")),
+            )
 
     def _mark_fetched(self, file: RemoteFile) -> None:
         with self._db.transaction() as conn:
@@ -594,28 +816,42 @@ class Fetcher:
             return report
         try:
             files = await client.list(self.box.remote_folder)
-            seen = self._seen()
-            self._remember(files, seen)
+            # No await from here to _remember(): a choice made meanwhile
+            # (choose(), on the same loop) would be lost.
+            seen = settle_leaving(files, self._seen())
+            known = already_fetched(files, seen)
+            self._remember(files, seen, known)
+            report.asking = self._asks(files)
             report.remote_count = len(files)
             items: Dict[str, List[RemoteFile]] = {}
             moving: set = set()
+            # Items with a file whose size or date changed since the pass
+            # before: they truly still move.
+            changed: set = set()
             for file in files:
+                if file.path in known:
+                    continue
                 before = seen.get(file.path)
                 stable = before is not None and (before[0], before[1]) == (
                     file.size,
                     file.mtime,
                 )
-                if stable and before is not None and before[2]:
-                    continue  # fetched already
                 report.to_fetch += 1
                 report.to_fetch_bytes += file.size
                 items.setdefault(self._item(file), []).append(file)
                 if not stable:
                     moving.add(self._item(file))
+                    if before is not None:
+                        changed.add(self._item(file))
             for name, item in items.items():
+                if report.asking:
+                    break
                 if name in moving:
-                    # One of its files still moves: the whole item waits.
+                    # One of its files still moves, or is new: the whole
+                    # item waits.
                     report.waiting.extend(f.path for f in item)
+                    if name not in changed:
+                        report.checking.extend(f.path for f in item)
                     continue
                 if self._stopping:
                     break
@@ -630,6 +866,18 @@ class Fetcher:
                 logger.debug("Seedbox close failed: %s", exc)
         return report
 
+    def _asks(self, files: List[RemoteFile]) -> bool:
+        """Whether the user must first say what to fetch of what is there: the
+        first time this place is listed, if it has files never fetched. Once
+        asked, only an answer ends it: an empty list may be a disk away."""
+        place = read_place(self._db, self.box.id)
+        if place is not None and place.same(self.box):
+            return not place.answered
+        rows = self._seen()
+        asks = any(rows[file.path][2] != FETCHED for file in files)
+        write_place(self._db, self.box.id, Place.of(self.box, answered=not asks))
+        return asks
+
     async def _fetch_item(
         self,
         client: Client,
@@ -638,14 +886,29 @@ class Fetcher:
         on_progress: Optional[Callable[[Optional[Transfer]], None]],
     ) -> None:
         """Fetch the files of an item, then move them out together."""
+        self.item = self._item(item[0])
+        try:
+            await self._fetch_files(client, item, report, on_progress)
+        finally:
+            self.item = None
+
+    async def _fetch_files(
+        self,
+        client: Client,
+        item: List[RemoteFile],
+        report: PassReport,
+        on_progress: Optional[Callable[[Optional[Transfer]], None]],
+    ) -> None:
         for file in item:
             if self._stopping:
                 return
             if not await self._fetch(client, file, report, on_progress):
                 return  # no room: the item waits, its files stay staged
+        arrived: List[str] = []
         for file in item:
             staged, target = self._staged(file), self._target(file)
             if not staged.exists():
+                arrived.append(str(target))
                 continue  # already in the arrival (see _fetch)
             try:
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -655,8 +918,11 @@ class Fetcher:
             except OSError as exc:
                 raise SeedboxError("arrival", str(exc)) from exc
             self._mark_fetched(file)
+            arrived.append(str(target))
             report.fetched.append(file.path)
             report.fetched_bytes += file.size
+        if self.on_arrived is not None:
+            self.on_arrived(arrived)
         _prune(self.box.arrival / STAGING)
 
     async def _fetch(
@@ -787,8 +1053,8 @@ class SeedboxRunner:
     """Fetch from the seedbox every few minutes, beside the jobs of the server.
 
     It never holds the slot of the analyses and renames: the files it fetches
-    land in the arrival, a source, where the automatic sorting finds them at
-    its next check (or the next analysis by hand). The events "seedbox" carry
+    land in the arrival, a source, where the automatic sorting, when it is
+    on, takes each item as soon as it is whole (or the next analysis by hand). The events "seedbox" carry
     its status, and the progress of a transfer once a second.
     """
 
@@ -816,6 +1082,9 @@ class SeedboxRunner:
         # Called after each pass with the host and the last report (the
         # notifications of the seedbox, server/notify.py).
         self.on_pass: Optional[Callable[[str, Dict[str, Any]], None]] = None
+        # Called with the files of each item that arrived (the automatic
+        # sorting, server/watcher.py).
+        self.on_arrived: Optional[Callable[[List[str]], None]] = None
 
     async def run(self) -> None:
         """Pass forever, every `minutes` of the seedbox (the task of the
@@ -850,6 +1119,7 @@ class SeedboxRunner:
         self.running = True
         self._last_pass = self._clock()
         self._fetcher = Fetcher(self._db, box, self._margin(), self.connect)
+        self._fetcher.on_arrived = self.on_arrived
         self._publish()
         try:
             report = await self._fetcher.run_pass(self._on_progress)
@@ -861,6 +1131,7 @@ class SeedboxRunner:
             "detail": report.detail,
             "fetched": report.fetched,
             "waiting": report.waiting,
+            "checking": report.checking,
             "no_room": [
                 {"path": path, "left": left, "free": free}
                 for path, left, free in report.no_room
@@ -874,6 +1145,10 @@ class SeedboxRunner:
             datetime.now(timezone.utc) + timedelta(minutes=minutes)
         ).isoformat(timespec="seconds")
         self._fetcher = None
+        now = self._settings.seedbox_box()
+        if now is not None and not Place.of(box).same(now):
+            # The place changed during the pass: list the new one at once.
+            self._last_pass = None
         if report.fetched:
             logger.info("Seedbox: %d files fetched", len(report.fetched))
         if report.error:
@@ -882,6 +1157,49 @@ class SeedboxRunner:
             self.on_pass(box.host, self._last)
         self._publish()
         return report
+
+    def choose(self, fetch: List[str], leave: List[str]) -> bool:
+        """Keep what the user chose to fetch and to leave, then pass. Called
+        on the loop of the server, never from a thread (see run_pass).
+
+        Returns:
+            False when the seedbox is off.
+        """
+        box = self._settings.seedbox_box()
+        if box is None:
+            return False
+        choose(self._db, box, fetch, leave)
+        # A pass runs: the next one comes right after it.
+        self._last_pass = None
+        self._publish()
+        if not self.running:
+            self.start_pass()
+        return True
+
+    def items(self) -> List[Dict[str, Any]]:
+        """What the user can choose to fetch (see items_to_choose)."""
+        box = self._settings.seedbox_box()
+        return items_to_choose(self._db, box) if box is not None else []
+
+    def _to_choose(self) -> Optional[Dict[str, Any]]:
+        """What waits for a choice, for the screens; None without any."""
+        box = self._settings.seedbox_box()
+        items = self.items()
+        if box is None or not items:
+            return None
+        try:
+            free: Optional[int] = max(
+                shutil.disk_usage(box.arrival).free - self._margin(), 0
+            )
+        except OSError:
+            free = None
+        return {
+            "asking": is_asking(self._db, box),
+            "items": len(items),
+            "files": sum(item["files"] for item in items),
+            "size": sum(item["size"] for item in items),
+            "free": free,
+        }
 
     def start_pass(self) -> None:
         """A pass now, in the background (the Pass now key)."""
@@ -954,6 +1272,8 @@ class SeedboxRunner:
                 "speed": round(transfer.speed),
                 "resumed_from": transfer.resumed_from,
             },
+            "fetching": fetcher.item if fetcher is not None else None,
+            "to_choose": self._to_choose(),
             "last": self._last,
             "next": self._next_date,
             "today": {"files": count, "bytes": size},

@@ -29,6 +29,7 @@ from sok.__version__ import __version__
 from sok.config.config_manager import data_dir, get_config_manager, log_dir
 from sok.core.history import LINK
 from sok.file_operations.comic_pdfs import use_folder as use_comic_pdfs_folder
+from sok.server.added_subtitles import SubtitleAdder
 from sok.server.api import (
     auth,
     events,
@@ -39,6 +40,8 @@ from sok.server.api import (
     scans,
     seedbox,
     settings,
+    sort_now,
+    subtitles,
     watch,
     web,
 )
@@ -54,6 +57,7 @@ from sok.server.renames import Renamer
 from sok.server.scans import Scans
 from sok.server.search import Searcher
 from sok.server.seedbox import SeedboxRunner
+from sok.server.subtitles import SubtitleFetcher
 from sok.server.settings import Settings
 from sok.server.watcher import Watcher
 
@@ -130,23 +134,38 @@ def create_app(folder: Optional[Path] = None) -> FastAPI:
         if auth_disabled():
             logger.warning("SOK_AUTH=none: the login is turned off")
         # The sound of the new FLAC, read after each comparison of copies.
-        app.state.flac = FlacReader(db, app.state.searcher, app.state.events)
+        # And that of the tracks sorted before it was read, for the History.
+        app.state.flac = FlacReader(
+            db, app.state.searcher, app.state.events, app.state.history
+        )
         app.state.flac.attach()
+        app.state.renamer.on_unread = app.state.flac.start
+        # The subtitles the sorted videos lack, downloaded beside the jobs.
+        app.state.subtitles = SubtitleFetcher(
+            db, app.state.settings, app.state.events, app.state.history
+        )
+        app.state.renamer.subtitles = app.state.subtitles
+        app.state.subtitle_adder = SubtitleAdder(
+            app.state.library, app.state.subtitles, app.state.history
+        )
         # The seedbox, fetched into its arrival folder beside the jobs.
         app.state.seedbox = SeedboxRunner(db, app.state.settings, app.state.events)
         app.state.seedbox.on_pass = app.state.notifier.seedbox_pass
+        app.state.seedbox.on_arrived = app.state.watcher.arrived
         app.state.library.on_checked = app.state.notifier.library_checked
         tasks = [
             asyncio.create_task(app.state.watcher.run()),
             asyncio.create_task(app.state.library.run()),
             asyncio.create_task(app.state.seedbox.run()),
             asyncio.create_task(app.state.notifier.run()),
+            asyncio.create_task(app.state.subtitles.run()),
         ]
         try:
             yield
         finally:
             await app.state.flac.stop()
             await app.state.seedbox.stop()
+            await app.state.library.close()
             for task in tasks:
                 task.cancel()
             for task in tasks:
@@ -169,8 +188,10 @@ def create_app(folder: Optional[Path] = None) -> FastAPI:
     app.include_router(renames.router)
     app.include_router(events.router)
     app.include_router(watch.router)
+    app.include_router(sort_now.router)
     app.include_router(library.router)
     app.include_router(seedbox.router)
+    app.include_router(subtitles.router)
     folder_web = web.web_dir()
     if folder_web is not None:
         # Last: every other path is a page of the interface.

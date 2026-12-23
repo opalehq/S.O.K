@@ -28,7 +28,7 @@ S.O.K/
 | `apis/`            | One module per online database, by media type (`video/`, `music/`, `books/`, `games/`, `images/`)                                                                                                            |
 | `media/`           | Data classes: `Movie`, `Series`, `Episode`, `Album`, `Track`, `Artist`, `Playlist`, `Book`, `Ebook`, `Audiobook`, `Comic`, `Game`, `DLC`; `factory.py` builds them from search results (`create_media_item`) |
 | `file_operations/` | Name parsing, renaming and moving, by media type, with shared mixins                                                                                                                                         |
-| `library/`         | The check of the library: missing items, duplicates, names, season folders, empty folders, suspect FLAC, better version (see [The check of the library](/architecture/library-check/))                       |
+| `library/`         | The check of the library: missing items, duplicates, names, season folders, empty folders, suspect FLAC, better version, the list of what it holds, renaming by hand (see [The check of the library](/architecture/library-check/))                       |
 | `config/`          | Settings and folders, keys and sessions, service registry, OAuth providers                                                                                                                                   |
 | `server/`          | S.O.K Server, the FastAPI application (see [S.O.K Server](/server/overview/))                                                                                                                                |
 | `ui/`              | The PySide6 interface (see [Architecture](/architecture/overview/#interface-sokui))                                                                                                                          |
@@ -57,6 +57,8 @@ folder meant for the code generated from them. Neither is used by the app.
 | `scripts/bump_version.py`      | Writes the version everywhere; `--check` fails if a file is out of sync                          |
 | `scripts/build_docs.py`        | Builds or previews this documentation (see [Writing this documentation](/guides/documentation/)) |
 | `scripts/make_macos_assets.py` | Draws the macOS icon and disk image background                                                   |
+| `scripts/make_theme_tokens.py` | Generates the color tokens of the desktop app (`src/sok/ui/tokens.py`)                           |
+| `scripts/record_demo.py`       | Records the data of the demo of S.O.K Server (`web/src/demo/data.json`)                          |
 | `scripts/check.py`             | Runs ruff, mypy, ty and pytest in a row                                                          |
 | `tools/verify_i18n.py`         | Compares the `tr()` keys of the code and the `t()` keys of `web/src` with the translation files  |
 
