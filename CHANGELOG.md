@@ -1,3 +1,44 @@
+# [1.8.0](https://github.com/opalehq/S.O.K/compare/v1.7.0...v1.8.0) (2026-12-23)
+
+### Bug Fixes
+
+* **apis:** send the OpenSubtitles key to that service only ([f9cb50f](https://github.com/opalehq/S.O.K/commit/f9cb50f736d9cc2b32cb7560f027b3752465b721))
+* **books:** sort the comics to the folder picked on the page ([fa3ae39](https://github.com/opalehq/S.O.K/commit/fa3ae39adf826ebf0d423e9cd2cec3fbc5fa5161))
+* **core:** keep movie editions and one series title in proposed names ([d97ae45](https://github.com/opalehq/S.O.K/commit/d97ae452a8f46664267588be02d63d3d4dd95fb3))
+* **file-ops:** never give two files of a sort the same name ([718f55e](https://github.com/opalehq/S.O.K/commit/718f55e975f8ed26b136c60c267a80774af8ff38))
+* **file-ops:** tell apart two series of one title ([e0a3cd9](https://github.com/opalehq/S.O.K/commit/e0a3cd9d419a51776db2ad6109f6a6a22ef46a37))
+* **i18n:** write the space French puts before a colon ([47a9c59](https://github.com/opalehq/S.O.K/commit/47a9c595966c95a0ca60736de2686f15fc4fdec7))
+* **movies:** keep the part of a movie in several files ([b2a01a6](https://github.com/opalehq/S.O.K/commit/b2a01a62d7d976796381505f89ea87651b77bfcc))
+* **server:** encrypt the notification secrets in the database ([4479606](https://github.com/opalehq/S.O.K/commit/4479606384343e8b1363ee585e572b860680de9b))
+* **server:** never fetch a moved or touched seedbox file twice ([72d3331](https://github.com/opalehq/S.O.K/commit/72d3331c670f4556025c3596f48e0e24ad5af65f))
+* **server:** never tell a library check is ahead of its report ([8dbd6c7](https://github.com/opalehq/S.O.K/commit/8dbd6c75ecf351c20fc30da2571d768b423dc9e1))
+* **server:** tell at once that a port speaks SFTP ([f33e775](https://github.com/opalehq/S.O.K/commit/f33e775c80578d8a7462aa034aa23a04e7cb2bb1))
+* **server:** tell new seedbox files from moving ones and resend status ([bdd1bbd](https://github.com/opalehq/S.O.K/commit/bdd1bbdb822cb9ab5856530b4e4f75e6fcb69f47))
+* **server:** write the French colon in the notifications ([18c4086](https://github.com/opalehq/S.O.K/commit/18c4086aab5cb6e1d01170192dfd81de080ec771))
+* **server:** write the sizes of a notification in its language ([a5f3140](https://github.com/opalehq/S.O.K/commit/a5f314015cfdd31ee286f5a2fa2a4e653e8ffe30))
+* **ui:** free the worker runner after every task ([e5c6af9](https://github.com/opalehq/S.O.K/commit/e5c6af982629a8f5fafd78c9bebea298574e9ee6))
+* **web:** show the answer of the seedbox test on a phone ([ad1c807](https://github.com/opalehq/S.O.K/commit/ad1c807fcb6957115c44204d601f8670c99fd0b3))
+* **web:** tidy the home, empty screens, history and folder texts ([1ad7e24](https://github.com/opalehq/S.O.K/commit/1ad7e2447f0b640616bb98e4ff8d13e6aafb2552))
+
+### Features
+
+* **file-ops:** take a subtitle track out of an mkv ([dc073cc](https://github.com/opalehq/S.O.K/commit/dc073cc89b9c0acb418784197c4c0796abfc0700))
+* **file-ops:** write subtitles into an mkv ([4ccd311](https://github.com/opalehq/S.O.K/commit/4ccd3119be84be2d75789249f5652ef2b8df00eb))
+* **music:** replace a FLAC with one of a higher real resolution ([9fe7963](https://github.com/opalehq/S.O.K/commit/9fe796361f90c8728625c1ef880778afafc812c5)), references [#231](https://github.com/opalehq/S.O.K/issues/231)
+* **music:** show the suspect FLAC of a sort in the history ([bf6627c](https://github.com/opalehq/S.O.K/commit/bf6627c1f82ae5b5e559aac7bdc209b484ba0692))
+* **organize:** leave a copy the library has, or send it to the trash ([84f2395](https://github.com/opalehq/S.O.K/commit/84f2395c80b51edefe8d53d0e0730faee5247736))
+* **server:** add subtitles to a video of the library ([a7a7f79](https://github.com/opalehq/S.O.K/commit/a7a7f7938cae9b11ff66775315690d9632883fd7))
+* **server:** ask what to fetch when a seedbox is first connected ([8a66db8](https://github.com/opalehq/S.O.K/commit/8a66db8c8dc3eb150631160a9d65c1794eb91af5))
+* **server:** convert avi videos to mkv ([ac72148](https://github.com/opalehq/S.O.K/commit/ac721481dab9232b45ee5cb416ae111985db88b9))
+* **server:** download the subtitles the sorted videos lack ([ba0f4e5](https://github.com/opalehq/S.O.K/commit/ba0f4e542ea988302cc90fe049cc7a8b8b0b1648))
+* **server:** keep a list of everything the library holds ([8fb88ae](https://github.com/opalehq/S.O.K/commit/8fb88ae122a43320e0800298d3822445d53b330c))
+* **server:** put the subtitles in the mkv of their video ([5d9d6e6](https://github.com/opalehq/S.O.K/commit/5d9d6e6e402701d9cd0a432f05424c6586803fee))
+* **server:** rename files by hand ([d7862f6](https://github.com/opalehq/S.O.K/commit/d7862f6988e3e1f14d20600fd58740bbcb81e4d1))
+* **server:** sort a download as soon as it is finished ([12f8c95](https://github.com/opalehq/S.O.K/commit/12f8c95cd539a57e541f3d84dbdce21c651049da))
+* **video:** name the episodes without a code from TMDB ([a720a91](https://github.com/opalehq/S.O.K/commit/a720a91d679167e997b642b9b809070d33354883))
+* **web:** add subtitles from the library page ([1e8c64a](https://github.com/opalehq/S.O.K/commit/1e8c64a0717b091fedc2e55b8aafb4fc77ab5b05))
+* **web:** show the whole library as posters ([ddbdaeb](https://github.com/opalehq/S.O.K/commit/ddbdaeb962cc0035d7ac05978dc47d9ec0861660))
+
 # [1.7.0](https://github.com/opalehq/S.O.K/compare/v1.6.1...v1.7.0) (2026-12-12)
 
 ### Bug Fixes
