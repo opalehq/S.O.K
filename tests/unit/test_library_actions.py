@@ -206,7 +206,7 @@ def test_a_new_file_being_written_is_not_moved(tmp_path):
     write(tmp_path, "Heat (1995).mkv")
     write(tmp_path, "Heat (1995).fr.srt")
     write(tmp_path, "Heat (1995).mkv.sok-subs-1a2b3c4d")
-    found = actions._side_files(tmp_path / "Heat (1995).mkv")
+    found = actions.side_files(tmp_path / "Heat (1995).mkv")
     assert [path.name for path in found] == ["Heat (1995).fr.srt"]
 
 

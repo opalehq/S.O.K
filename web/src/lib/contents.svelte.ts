@@ -77,6 +77,20 @@ export function loadItem(id: string): Promise<ItemDetails> {
   return api<ItemDetails>(`/api/library/items/${id}`);
 }
 
+let asked: { type: ItemType; id: string } | null = null;
+
+/** The Library page opens on this item the next time it shows. */
+export function openLater(item: { id: string; media_type: ItemType }): void {
+  asked = { type: item.media_type, id: item.id };
+}
+
+/** The item of openLater(), once. */
+export function askedItem(): { type: ItemType; id: string } | null {
+  const found = asked;
+  asked = null;
+  return found;
+}
+
 // ------------------------------------------------------------- Order
 
 export type SortKey = "title" | "by" | "year" | "size" | "quality";

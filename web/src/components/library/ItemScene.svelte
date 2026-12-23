@@ -20,6 +20,7 @@
   import { languageNames } from "../../lib/format";
   import { i18n, t } from "../../lib/i18n.svelte";
   import type { Finding } from "../../lib/library.svelte";
+  import { follow, href } from "../../lib/router.svelte";
   import { analysis } from "../../lib/scan.svelte";
   import { loadSubtitles, subtitles } from "../../lib/subtitles.svelte";
   import Facts, { type Fact } from "../scene/Facts.svelte";
@@ -309,10 +310,17 @@
   {#if item.by}<p class="mt-1.5 text-center text-[15px] text-muted">{item.by}</p>{/if}
   {#if item.year}<p class="mt-1.5 font-mono text-[13px] text-muted">{item.year}</p>{/if}
   <div class="mt-[18px] w-full"><Facts {facts} /></div>
-  {#if canAdd && copies.length}
-    <button type="button" class="key key-sm mt-5" onclick={() => openAdd(copies)}>
-      {t("web_add_subtitles", "Add subtitles")}
-    </button>
+  {#if item.media_type === "movies" || item.media_type === "tv"}
+    <div class="mt-5 flex flex-wrap justify-center gap-2.5">
+      {#if canAdd && copies.length}
+        <button type="button" class="key key-sm" onclick={() => openAdd(copies)}>
+          {t("web_add_subtitles", "Add subtitles")}
+        </button>
+      {/if}
+      <a class="key key-sm" href={href(`/library/rename/${id}`)} onclick={follow}>
+        {t("web_by_hand", "Rename by hand")}
+      </a>
+    </div>
   {/if}
 
   {#if paths.length}

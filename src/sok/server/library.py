@@ -53,7 +53,8 @@ from sok.library.actions import (
     purge_trash,
     remember_choice,
 )
-from sok.library.checks import ID_TAG
+from sok.library.by_hand import followers, rename_by_hand
+from sok.library.checks import ID_TAG, SEASON_FOLDER
 from sok.library.choices import CHOICES_FILE, LibraryChoices
 from sok.library.contents import Content, HeldFile, list_contents, names_before
 from sok.library.counts import counts_of, history_mark
@@ -69,7 +70,17 @@ from sok.library.online import (
     search_candidates,
     tmdb_id_of,
 )
-from sok.library.report import MOVIES, TV, UNIDENTIFIED, LibraryReport
+from sok.library.report import (
+    DUPLICATE,
+    MOVIES,
+    NAME_FORMAT,
+    TV,
+    UNIDENTIFIED,
+    WRONG_SEASON_FOLDER,
+    FileInfo,
+    Finding,
+    LibraryReport,
+)
 from sok.server.db import Database
 from sok.server.events import EventBus
 from sok.server.history import History
@@ -107,7 +118,8 @@ QUALITY = "quality"
 class LibraryError(Exception):
     """What cannot be done: already_running, scan_running, rename_running,
     no_destination, not_running, unknown_finding, not_unidentified,
-    unknown_candidate, empty_search, unknown_item."""
+    unknown_candidate, empty_search, unknown_item, unknown_file,
+    not_renamable."""
 
     def __init__(self, code: str) -> None:
         self.code = code
@@ -743,6 +755,123 @@ class Library:
             "left": {**{i: "unknown" for i in unknown}, **result.left},
             "operation": result.operation_id,
         }
+
+    def _renamable(self, item_id: str) -> Dict[str, Any]:
+        item = self.listed(item_id)
+        if item["media_type"] not in (MOVIES, TV):
+            raise LibraryError("not_renamable")
+        return item
+
+    def names(self, item_id: str) -> Dict[str, Any]:
+        """The files of a movie or a series, to rename them by hand: the
+        season of each one (the one of its folder when its name tells none),
+        and how many files take its name with it. Blocks: run it in a thread.
+
+        Raises:
+            LibraryError: unknown_item, not_renamable.
+        """
+        item = self._renamable(item_id)
+        by_folder: Dict[Path, List[Path]] = {}
+        for file in item["held"]:
+            path = Path(file["path"])
+            by_folder.setdefault(path.parent, []).append(path)
+        files = []
+        for file in item["held"]:
+            path = Path(file["path"])
+            season = file["season"]
+            if item["media_type"] == TV and season is None:
+                folder = SEASON_FOLDER.match(path.parent.name)
+                season = int(folder.group(1)) if folder else None
+            files.append(
+                {
+                    "path": str(path),
+                    "season": season,
+                    "follow": len(followers(path, by_folder[path.parent])),
+                }
+            )
+        return {
+            "id": item["id"],
+            "media_type": item["media_type"],
+            "title": item["title"],
+            "poster": item["poster"],
+            "files": files,
+        }
+
+    async def rename(self, item_id: str, names: Dict[str, str]) -> Dict[str, Any]:
+        """Give files of a movie or a series the names the user wrote, as one
+        operation of the history. These names are then left as they are by
+        the checks, even when they do not follow the format.
+
+        Args:
+            names: The new names, without the extension, by path.
+
+        Returns:
+            How many files were renamed, the problem of each name that
+            cannot be given (then nothing was renamed, but for "failed") and
+            the operation.
+
+        Raises:
+            LibraryError: unknown_item, not_renamable, unknown_file,
+                already_running, scan_running, rename_running.
+        """
+        try:
+            self._jobs.check(LIBRARY)
+        except Busy as exc:
+            raise LibraryError(exc.code) from exc
+        item = self._renamable(item_id)
+        held = [file["path"] for file in item["held"]]
+        if not set(names) <= set(held):
+            raise LibraryError("unknown_file")
+
+        self._changes += 1
+        result = await self._jobs.run(
+            LIBRARY, asyncio.to_thread(rename_by_hand, names, held, self._history)
+        )
+        if result.renamed:
+            # In two steps: files may have exchanged their names.
+            self._shelves.moved(
+                [(old, f"{old}\0") for old in result.renamed]
+                + [(f"{old}\0", new) for old, new in result.renamed.items()]
+            )
+            self._changes += 1
+            self._keep_names(item["media_type"], result.renamed)
+            self._publish()
+        return {
+            "renamed": len(result.renamed),
+            "problems": result.problems,
+            "operation": result.operation_id,
+        }
+
+    def _keep_names(self, media_type: str, renamed: Dict[str, str]) -> None:
+        """Leave the names given by hand as they are, and drop from the report
+        what it said of the old ones: the next check reads them again."""
+
+        def ids(path: str) -> List[str]:
+            files = [FileInfo(path, 0, 0)]
+            return [
+                Finding(kind, media_type, "", files=files).id
+                for kind in (NAME_FORMAT, WRONG_SEASON_FOLDER)
+            ]
+
+        choices = self._choices()
+        for old in renamed:
+            for finding_id in ids(old):
+                choices.show_again(finding_id)
+        for new in renamed.values():
+            for finding_id in ids(new):
+                choices.leave(finding_id, os.path.basename(new))
+        choices.save()
+        if self._stored() is None:
+            return
+        report = self._report()
+        about = (NAME_FORMAT, WRONG_SEASON_FOLDER, DUPLICATE)
+        report.findings = [
+            finding
+            for finding in report.findings
+            if finding.kind not in about
+            or not any(file.path in renamed for file in finding.files)
+        ]
+        self._save_report(report)
 
     def leave(self, finding_ids: List[str], left: bool = True) -> None:
         """Leave findings as they are (or show them again): the next checks

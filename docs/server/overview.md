@@ -175,6 +175,8 @@ JSON under `/api`. FastAPI's own `/docs` page is turned off.
 | `GET /api/library/items/{id}`          | Yes   | One item with its files (`held`) and, for a movie, its `languages`; `404` `unknown_item`                                         |
 | `GET /api/library/items/{id}/subtitles` | Yes  | `?path=&language=`: the subtitles a movie or an episode can get (see [Added by hand](#added-by-hand))                            |
 | `POST /api/library/items/{id}/subtitles` | Yes | `{path, language, file_id, hearing_impaired?}`: downloads one; answers `{operation, place}`                                      |
+| `GET /api/library/items/{id}/names`    | Yes   | The files of a movie or a series, to rename them by hand; `422` `not_renamable` for another type                                 |
+| `POST /api/library/items/{id}/names`   | Yes   | `{names}`: the new names, without the extension, by path; answers `{renamed, problems, operation}`                               |
 | `POST /api/library/check`              | Yes   | Starts a check (`202`); `409` with `already_running`, `scan_running`, `rename_running` or `no_destination`                       |
 | `POST /api/library/stop`               | Yes   | Stops the running check; the report before it stays (`409` `not_running`)                                                        |
 | `POST /api/library/fix`                | Yes   | `{ids, keep?}`: fixes findings as one operation of the history; answers `{fixed, left, operation}`                               |
@@ -1357,6 +1359,17 @@ read (a disk unplugged) stay listed.
   `no_choice`, `not_fixable`, `failed`, or `unknown` for an id the report no
   longer has or a finding left as it is) and `operation`. The fixed findings
   leave the report.
+- **Rename by hand.** `POST /api/library/items/{id}/names` gives files of a
+  movie or a series the names the user wrote (`rename_by_hand()`, see
+  [Library check](../architecture/library-check.md#names-by-hand)), in the slot:
+  one operation of the history, kind `by_hand`. `problems` says why a name
+  cannot be given, by path (`empty`, `forbidden`, `too_long`, `same_name`,
+  `taken`, `gone`): nothing is renamed then. `failed` is a file the system
+  refused while the others were renamed. The points of the last report about
+  the names renamed go, and the new names are left as they are
+  (`LibraryChoices.leave()`): "Fix" never changes them. `GET` on the same route
+  gives each file with its season (the one of its folder when its name tells
+  none) and how many files follow it.
 - **Leave as is.** `POST /api/library/leave` keeps the id in
   `library-choices.json` of the data folder; the next checks still find the
   point, marked `left`, until `{"left": false}`.
@@ -1391,6 +1404,13 @@ series" and "Leave this series", and the same for the points of a season.
 "Add subtitles" of a movie, or a click on an episode, opens
 `components/library/SubtitleAdd` in its place (see
 [Added by hand](#added-by-hand)); without a key of OpenSubtitles, neither does.
+
+"Rename by hand" of a movie or a series opens `RenameByHand.svelte`
+(`/library/rename/<id>`): each name is a field of the list, one season at a
+time, and the scene replaces a text or numbers the files of the list, as the
+filter leaves them. `src/lib/byHand.ts` finds the problems it can tell while
+the user types; the server looks again, at what else the folders hold. The names
+not given yet stay when the page is left, until it is loaded again.
 
 "To look at" shows the last report, by media type, with the words of each
 action (To the trash, Rename, Move, Delete, To pick, To identify, For info,
@@ -1754,7 +1774,8 @@ S.O.K trash was emptied of it: it can no longer be put back). An operation of
 the library check (kind `library`, no `media_type`) also gives
 `removed_folders` (the empty folders it removed) and `folders_back` (undoing
 made them again). An operation of kind `discard` (a left row sent to the trash
-of its source) has no `media_type` either, nor one of kind `subtitle` (see
+of its source) has no `media_type` either, nor one of kind `by_hand` (files of
+the library renamed by hand), nor one of kind `subtitle` (see
 [Added by hand](#added-by-hand)), whose file has `removal`. The scene says "moved,
 converted to MKV", the track languages written and the videos whose
 languages were not, and the videos whose information was written or not.

@@ -19,6 +19,7 @@
   import { clueText } from "../lib/flac";
   import { posterColor } from "../lib/color";
   import {
+    askedItem,
     contents,
     ITEM_TYPES,
     loadItems,
@@ -58,18 +59,20 @@
   type Status = "ready" | "pick" | "ident" | "info" | "left";
   type Filter = "all" | Status;
 
+  // Back from the names of an item: it is open again.
+  const back = askedItem();
   // The posters of a media type, or what to look at.
   let view = $state<"items" | "look">("items");
-  let type = $state<ItemType>("movies");
+  let type = $state<ItemType>(back?.type ?? "movies");
   let sort = $state<SortKey>("title");
   let wanted = $state("");
-  let itemId = $state<string | null>(null);
+  let itemId = $state<string | null>(back?.id ?? null);
   // The finding opened from the scene of its item.
   let pointId = $state<string | null>(null);
 
   let filter = $state<Filter>("all");
   let openId = $state<string | null>(null);
-  let sceneOpen = $state(false);
+  let sceneOpen = $state(!!back);
   // The copy kept of each duplicate, when the user changed it.
   let keep = $state<Record<string, number>>({});
   let error = $state("");

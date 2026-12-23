@@ -13,6 +13,7 @@
 An error gives a code in "detail": already_running, scan_running,
 rename_running, no_destination, not_running (409); unknown_finding,
 unknown_item (404);
+not_renamable (422);
 not_unidentified, unknown_candidate, empty_search (422). For a subtitle:
 unknown_file (404); no_episode, unknown_language (422); unavailable, quota,
 account_needed, wrong_account, refused, unreachable, not_subtitle,
@@ -36,6 +37,7 @@ STATUS_OF = {
     "not_unidentified": status.HTTP_422_UNPROCESSABLE_CONTENT,
     "unknown_candidate": status.HTTP_422_UNPROCESSABLE_CONTENT,
     "empty_search": status.HTTP_422_UNPROCESSABLE_CONTENT,
+    "not_renamable": status.HTTP_422_UNPROCESSABLE_CONTENT,
     "unknown_file": status.HTTP_404_NOT_FOUND,
     "no_episode": status.HTTP_422_UNPROCESSABLE_CONTENT,
     "unknown_language": status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -83,6 +85,11 @@ class SubtitleRequest(BaseModel):
     hearing_impaired: bool = False
 
 
+class NamesRequest(BaseModel):
+    # The new names, without the extension, by path: files of the item.
+    names: Dict[str, str]
+
+
 def library(request: Request) -> Library:
     return request.app.state.library
 
@@ -112,6 +119,26 @@ def item(item_id: str, request: Request) -> dict:
     """An item with its files, and the languages of a movie."""
     try:
         return library(request).item(item_id)
+    except LibraryError as exc:
+        raise _error(exc)
+
+
+@router.get("/library/items/{item_id}/names")
+def names(item_id: str, request: Request) -> dict:
+    """The files of a movie or a series, to rename them by hand."""
+    try:
+        return library(request).names(item_id)
+    except LibraryError as exc:
+        raise _error(exc)
+
+
+@router.post("/library/items/{item_id}/names")
+async def rename(item_id: str, new: NamesRequest, request: Request) -> dict:
+    """Rename files of a movie or a series by hand, as one operation of the
+    history; "problems" says why a name cannot be given, and then nothing is
+    renamed."""
+    try:
+        return await library(request).rename(item_id, new.names)
     except LibraryError as exc:
         raise _error(exc)
 
