@@ -1534,15 +1534,15 @@ wheels = [
 
 [[package]]
 name = "trueflac"
-version = "0.2.0"
+version = "0.2.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy" },
     { name = "soundfile" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/4f/72/483579b5f73edf974c7577e04b71ea0f9a37229d60feec0b1ddee1875dad/trueflac-0.2.0.tar.gz", hash = "sha256:e3d19c4175465c84b0a9f6c82f0738dee84d1cab2acb6941a86e1fb54934258c", size = 30421, upload-time = "2026-12-20T22:53:52.926Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/46/19/0e513c75be53cf9b0d752aecc447f3f31e768721716571e4421235cf659b/trueflac-0.2.1.tar.gz", hash = "sha256:294374eee86ec47ac96729ffbd2565519b5bc32a461b865a8b532b6af7e8a939", size = 32215, upload-time = "2026-12-23T15:17:38.174Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/8c/49/65ac1c5b841be3b11a9b39fd151b87873db64afb1d1e9f16746360c283da/trueflac-0.2.0-py3-none-any.whl", hash = "sha256:55db1b093f0af9aa38e00db4aaa470d01f5f618525dc11e0413e09203e22293c", size = 28082, upload-time = "2026-12-20T22:53:52.015Z" },
+    { url = "https://files.pythonhosted.org/packages/0b/88/9703d74d0bfb1e3505c227ae0c7ccbe48df8d526c7ae0e00c74878d1d2a1/trueflac-0.2.1-py3-none-any.whl", hash = "sha256:f182d9bb602f869735851894d94e9a062e2c5e12a9352b1fe847323aa5f6dde8", size = 29000, upload-time = "2026-12-23T15:17:37.189Z" },
 ]
 
 [[package]]
