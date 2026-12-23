@@ -92,7 +92,7 @@ the HTTP session and the error handling:
 
 | Folder    | Services                                        |
 | --------- | ----------------------------------------------- |
-| `video/`  | TMDB, TVDB, OMDb (`imdb_api.py`)                |
+| `video/`  | TMDB, TVDB, OMDb (`imdb_api.py`), OpenSubtitles |
 | `music/`  | Last.fm, Spotify, Deezer, MusicBrainz           |
 | `books/`  | Google Books, Open Library, AniList, Comic Vine |
 | `games/`  | IGDB, RAWG                                      |

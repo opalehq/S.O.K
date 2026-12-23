@@ -13,8 +13,9 @@ Only the latest released version receives security fixes.
 ## What S.O.K protects
 
 - **API keys** of the services are encrypted (Fernet) in `config.json` with a key made for each
-  installation, `.local.key`; the seedbox and notification secrets of S.O.K Server are encrypted the
-  same way. The server never sends a saved secret back: its API only says whether one is set.
+  installation, `.local.key`; the seedbox, notification and OpenSubtitles secrets of S.O.K Server are
+  encrypted the same way. The server never sends a saved secret back: its API only says whether one
+  is set.
 - **S.O.K Server account**: one account, its password hashed with Argon2. A session is a random
   token in an `HttpOnly`, `SameSite=Strict` cookie (`Secure` over HTTPS); the database only keeps
   its SHA-256, so a copy of `sok.db` opens no session. After 5 failed logins, the next attempts wait
