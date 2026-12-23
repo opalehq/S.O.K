@@ -511,7 +511,7 @@ def _videos(folder: Path) -> List[Path]:
     ]
 
 
-def _movie_key(stem: str) -> Tuple[str, Optional[str], Optional[str], str]:
+def _movie_key(stem: str) -> Tuple[str, Optional[str], Optional[int], str]:
     """(title, year, part, edition) of a movie name: "Dune (2021)" and
     "Dune.2021.1080p.BluRay" are the same movie; "Heat (1995) - Director's
     Cut" is another one than "Heat (1995)"."""
@@ -526,7 +526,7 @@ def _movie_key(stem: str) -> Tuple[str, Optional[str], Optional[str], str]:
             words = words[: found.start()]
             break
     title = normalize_title(words.strip(" -[("))
-    return title, year, part and part.group(1), edition
+    return title, year, part and int(part.group(1)), edition
 
 
 def _tracks(folder: Path) -> List[Path]:

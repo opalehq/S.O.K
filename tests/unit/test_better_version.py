@@ -288,6 +288,14 @@ def test_another_movie_of_the_folder_is_not_a_copy(tmp_path, name):
     assert find_existing(tmp_path / "Films" / "Dune (2021).mkv") is None
 
 
+def test_a_part_is_a_copy_of_the_same_part_only(tmp_path):
+    first = touch(tmp_path / "Dune.2021.DVDRip.CD01.avi")
+    touch(tmp_path / "Dune (2021) - cd2.avi")
+
+    assert find_existing(tmp_path / "Dune (2021) - cd1.mkv") == first
+    assert find_existing(tmp_path / "Dune (2021) - cd3.mkv") is None
+
+
 def test_the_same_edition_is_the_existing_copy(tmp_path):
     folder = tmp_path / "Heat (1995)"
     touch(folder / "Heat (1995).mkv")

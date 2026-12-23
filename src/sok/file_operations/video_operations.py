@@ -19,7 +19,7 @@ This module handles:
 """
 
 from pathlib import Path
-from sok.core.editions import edition_of
+from sok.core.editions import edition_of, part_of
 from sok.core.utils import format_name
 from sok.core.interfaces import MediaItem
 from sok.core.name_patterns import EPISODE, MOVIE, match_user_pattern
@@ -409,6 +409,10 @@ class VideoFileOperations(FileParsingMixin, FileValidationMixin):
             edition = edition_of(Path(original_filename).stem)
             if edition:
                 new_name = f"{new_name} - {edition}"
+            # The part of a movie in several files comes last: "- cd1".
+            part = part_of(Path(original_filename).stem)
+            if part:
+                new_name = f"{new_name} - {part}"
 
             return format_name(f"{new_name}{extension}")
 

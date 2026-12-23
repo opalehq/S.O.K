@@ -8,7 +8,8 @@
 # See LICENSE for license information
 #
 # ===----------------------------------------------------------------------=== #
-"""The edition of a movie: "Director's Cut", "Theatrical", "Extended"...
+"""The edition of a movie: "Director's Cut", "Theatrical", "Extended"... and
+its parts: "CD1", "Part 2".
 
 Two editions of one movie are two movies to keep, not a duplicate, and a
 sorted movie keeps its edition after the name of its format:
@@ -17,6 +18,10 @@ and Kodi read " - <edition>" as a version of the same movie.
 
 An edition is read only after the year of the name: before it, the words
 belong to the title ("The Final Cut (2004)" is a movie, not an edition).
+
+A movie split into several files keeps the part of each file at the very end
+of its name, "Dune (2021) - Director's Cut - cd1.mkv": Jellyfin and Plex then
+play the parts as one movie.
 """
 
 import re
@@ -37,6 +42,19 @@ _EDITION = re.compile(
     r")(?![a-z0-9])",
     re.IGNORECASE,
 )
+
+# "CD1", "Disc 2": a part of a movie wherever it is. "Part 2" is one only after
+# the year ("Dune Part 2 (2024)" is a title), and "pt" only with its number
+# ("PT.10bit" is a language and a quality).
+_DISC = re.compile(
+    r"(?<![a-z0-9])(?P<word>cd|dis[ck])[\s._\-]*(?P<number>\d{1,2})(?![0-9])",
+    re.IGNORECASE,
+)
+_PART = re.compile(
+    r"(?<![a-z0-9])(?P<word>part[\s._\-]*|pt)(?P<number>\d{1,2})(?![a-z0-9])",
+    re.IGNORECASE,
+)
+_WRITTEN_PART = re.compile(r" - (?P<part>(?:cd|disc|part)[1-9]\d?)$")
 
 # How a word is written in an edition: the apostrophe of "Director's".
 _WORDS = {
@@ -101,3 +119,37 @@ def split_edition(stem: str) -> Tuple[str, Optional[str]]:
         if edition and _label(tail) == edition:
             return head, edition
     return stem, None
+
+
+def part_of(stem: str) -> Optional[str]:
+    """The part a movie name tells, as it is written in a name ("cd1",
+    "disc2", "part3"), or None."""
+    found = _DISC.search(stem)
+    if found is None:
+        years = list(_YEAR.finditer(stem))
+        found = _PART.search(stem, years[-1].end()) if years else None
+    if found is None or not int(found.group("number")):
+        return None
+    word = found.group("word").lower()
+    kind = "cd" if word == "cd" else "disc" if word.startswith("dis") else "part"
+    return f"{kind}{int(found.group('number'))}"
+
+
+def with_part(name: str, part: Optional[str]) -> str:
+    """ "Heat (1995).mkv" with "cd1" is "Heat (1995) - cd1.mkv". A name that
+    already ends with it is left as it is."""
+    if not part or not name:
+        return name
+    stem, dot, extension = name.rpartition(".")
+    if not dot:
+        stem, extension = name, ""
+    if stem.endswith(f" - {part}"):
+        return name
+    return f"{stem} - {part}" + (f".{extension}" if dot else "")
+
+
+def split_part(stem: str) -> Tuple[str, Optional[str]]:
+    """A stem written by S.O.K with its part, "Heat (1995) - cd1", is "Heat
+    (1995)" and the part; any other stem is left whole."""
+    found = _WRITTEN_PART.search(stem)
+    return (stem[: found.start()], found.group("part")) if found else (stem, None)

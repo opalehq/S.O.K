@@ -184,6 +184,8 @@ IMAX, Remastered, and any "<word> Cut" or "<word> Edition" ("Coda Cut",
 edition spelled two ways is one (`edition_key()`). A proposed name keeps the
 edition after the format, `Heat (1995) - Director's Cut.mkv`, and a name
 written so follows the format (`split_edition()`).
+The part of a movie in several files is kept the same way, after the edition:
+`Heat (1995) - Director's Cut - cd1.avi` (`part_of()`, `split_part()`).
 
 The words after the episode number lose the release words: those never in
 a title (`RELEASE_WORD`: MULTi, VOSTFR, PROPER, REPACK…) end the title where

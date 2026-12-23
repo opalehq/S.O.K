@@ -528,6 +528,12 @@ format: `The.Matrix.1999.Directors.Cut.1080p.mkv` is
 `sok/core/editions.py`), a version of the same movie for Jellyfin, Plex and
 Kodi.
 
+A movie split into several files keeps the part of each one, last:
+`Dune.2021.DVDRip.CD1.avi` is `Dune (2021) - cd1.avi`, which Jellyfin and Plex
+play with the others as one movie (`part_of()`). "CD" and "Disc" are read
+anywhere in the name, "Part" only after the year: "Dune Part 2 (2024)" is a
+title.
+
 **Books and comics** (`BookFileOperations.batch_target`). A `/` in
 `book_format` makes a folder, as in `music_format`. Without one, a book gets
 its own folder, `Author/Author - Title (Year)/`. A new install gets

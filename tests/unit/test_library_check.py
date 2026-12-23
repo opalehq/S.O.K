@@ -88,6 +88,19 @@ def test_movie_duplicates_and_names(tmp_path):
     assert report.counts.movies == 4
 
 
+def test_the_parts_of_a_movie_keep_their_part(tmp_path):
+    write(tmp_path, "Heat (1995) - cd1.avi")
+    write(tmp_path, "Heat (1995) - cd2.avi")
+    write(tmp_path, "Heat (1995) - Director's Cut - cd1.avi")
+    write(tmp_path, "old/alien.1979.dvdrip.xvid.cd2.avi")
+
+    report = check_library({MOVIES: [tmp_path]}, {})
+
+    assert findings(report, DUPLICATE) == []
+    [wrong] = findings(report, NAME_FORMAT)
+    assert Path(wrong.target).name == "Alien (1979) - cd2.avi"
+
+
 def test_two_editions_of_a_movie_are_no_duplicate(tmp_path):
     # The names of a real library: two cuts of each movie.
     write(tmp_path, "Star Trek II The Wrath of Khan (1982) Directors Cut.mkv")
