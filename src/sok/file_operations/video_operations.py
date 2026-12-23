@@ -31,13 +31,18 @@ from sok.file_operations.base_operations import (
 )
 from sok.core.history import LINK, MOVE, Journal, current_journal
 from sok.file_operations.track_languages import read_tracks
+from sok.file_operations.organize import (
+    SAME_NAME_IN_BATCH,
+    name_key,
+    names_given,
+)
 from sok.file_operations.remux import MKV, convert_to_mkv, convertible
 from sok.file_operations.subtitles import move_subtitles, plan_subtitles
 
 import os
 import re
 import logging
-from typing import Dict, Any, List, Optional, Callable
+from typing import Any, Callable, Dict, List, Optional, Set
 from sok.config.config_manager import get_config_manager
 from sok.media.video.series import Series
 from sok.media.video.movie import Movie
@@ -606,6 +611,8 @@ class VideoFileOperations(FileParsingMixin, FileValidationMixin):
             "total_files": len(files),
             "total_moved": 0,
         }
+        # Two files of one operation never get the same name.
+        placed: Set[str] = names_given()
 
         folder_structure = media_item.get_folder_structure()
 
@@ -649,6 +656,13 @@ class VideoFileOperations(FileParsingMixin, FileValidationMixin):
             new_filename = self.generate_new_filename(media_item, file, to_mkv)
             dest_file = os.path.join(dest_folder, new_filename)
 
+            if name_key(dest_file) in placed:
+                report["skipped"].append(
+                    {"file": source_file, "reason": SAME_NAME_IN_BATCH}
+                )
+                logger.warning("Same new name in one batch: %s", source_file)
+                continue
+
             old_copy = (replacing or {}).get(source_file)
             if not old_copy and skip_duplicates and os.path.exists(dest_file):
                 report["skipped"].append(
@@ -684,6 +698,7 @@ class VideoFileOperations(FileParsingMixin, FileValidationMixin):
                     if backup_path and log_operations:
                         logger.info("Backup created: %s", backup_path)
                     report["moved"].append({"from": source_file, "to": dest_file})
+                    placed.add(name_key(dest_file))
                     report["total_moved"] += 1
                     if log_operations:
                         logger.info("Moved: %s -> %s", source_file, dest_file)
@@ -697,6 +712,7 @@ class VideoFileOperations(FileParsingMixin, FileValidationMixin):
                     continue
             else:
                 report["moved"].append({"from": source_file, "to": dest_file})
+                placed.add(name_key(dest_file))
                 report["total_moved"] += 1
             self._move_subtitles(source_file, dest_file, report, dry_run)
 
@@ -745,6 +761,8 @@ class VideoFileOperations(FileParsingMixin, FileValidationMixin):
             "total_files": len(mappings),
             "total_moved": 0,
         }
+        # Two files of one operation never get the same name.
+        placed: Set[str] = names_given()
 
         for idx, (file_path, movie) in enumerate(mappings):
             file = file_path.name
@@ -768,6 +786,13 @@ class VideoFileOperations(FileParsingMixin, FileValidationMixin):
             new_filename = self.generate_new_filename(movie, file, to_mkv)
             dest_file = os.path.join(dest_path, new_filename)
 
+            if name_key(dest_file) in placed:
+                report["skipped"].append(
+                    {"file": source_file, "reason": SAME_NAME_IN_BATCH}
+                )
+                logger.warning("Same new name in one batch: %s", source_file)
+                continue
+
             old_copy = (replacing or {}).get(source_file)
             if not old_copy and skip_duplicates and os.path.exists(dest_file):
                 report["skipped"].append(
@@ -779,6 +804,7 @@ class VideoFileOperations(FileParsingMixin, FileValidationMixin):
 
             if dry_run:
                 report["moved"].append({"from": source_file, "to": dest_file})
+                placed.add(name_key(dest_file))
                 report["total_moved"] += 1
                 self._move_subtitles(source_file, dest_file, report, dry_run)
                 continue
@@ -797,6 +823,7 @@ class VideoFileOperations(FileParsingMixin, FileValidationMixin):
                     logger.info("Backup created: %s", backup_path)
 
                 report["moved"].append({"from": source_file, "to": dest_file})
+                placed.add(name_key(dest_file))
                 report["total_moved"] += 1
                 if log_operations:
                     logger.info("Moved: %s -> %s", source_file, dest_file)

@@ -640,6 +640,11 @@ network shares). When it fails, `move_file` raises `HardLinkError`: the file is
 an error of the report, never copied instead. A file already at its destination
 (the same file) is left as it is.
 
+Two files of one operation never get the same name: the first is sorted, the
+next stays where it is, `skipped` with `SAME_NAME_IN_BATCH`, even with
+`skip_duplicates` and the backup off (`names_given()` and `name_key()` in
+`sok/file_operations/organize.py`, case ignored).
+
 S.O.K Server can also convert the videos to MKV while renaming them, in
 `move` or `copy` mode only (`to_mkv` of the video batches, see
 [Conversion to MKV](/server/overview/#conversion-to-mkv)), and fill in the
