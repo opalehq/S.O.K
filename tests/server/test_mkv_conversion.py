@@ -19,7 +19,6 @@ from fastapi.testclient import TestClient
 from sok.server import renames
 from sok.server.app import create_app
 from sok.server.renames import GB
-from tests.conftest import make_avi
 
 Usage = namedtuple("Usage", "total used free")
 
@@ -180,7 +179,7 @@ def test_a_conversion_on_the_same_disk_needs_room(client, monkeypatch):
     "sound, name", [(100, "Dune (2021).mkv"), (90, "Dune (2021).avi")]
 )
 def test_an_avi_is_converted_only_with_its_sound_in_sync(
-    client, downloads, tmp_path, sound, name
+    client, downloads, tmp_path, sound, name, make_avi
 ):
     (downloads / "Dune.2021.1080p.mp4").unlink()
     make_avi(downloads / "Dune.2021.DVDRip.XviD.avi", sounds=(sound,))
@@ -194,7 +193,7 @@ def test_an_avi_is_converted_only_with_its_sound_in_sync(
 
 
 def test_the_parts_of_an_avi_are_converted_or_kept_one_by_one(
-    client, downloads, tmp_path
+    client, downloads, tmp_path, make_avi
 ):
     (downloads / "Dune.2021.1080p.mp4").unlink()
     # The sound of the second part is out of sync.

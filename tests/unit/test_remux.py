@@ -24,7 +24,6 @@ from sok.file_operations.remux import (
 )
 from sok.file_operations.video_operations import VideoFileOperations
 from sok.media.video.movie import Movie
-from tests.conftest import make_avi
 
 
 @pytest.fixture
@@ -298,7 +297,7 @@ def avi(tmp_path):
     return source
 
 
-def test_the_durations_of_an_avi_are_read_from_its_headers(avi):
+def test_the_durations_of_an_avi_are_read_from_its_headers(avi, make_avi):
     make_avi(avi, video=100, sounds=(100, 99.5))
 
     streams = read_avi(str(avi))
@@ -309,7 +308,7 @@ def test_the_durations_of_an_avi_are_read_from_its_headers(avi):
     assert mkv_name(str(avi)) == "Dune.2021.DVDRip.XviD.mkv"
 
 
-def test_a_large_avi_counts_the_frames_of_all_its_parts(avi):
+def test_a_large_avi_counts_the_frames_of_all_its_parts(avi, make_avi):
     make_avi(avi, sounds=(7200,), first_part=50_000, total=180_000)
 
     assert read_avi(str(avi)).video == 7200 * 1_000_000_000
@@ -327,19 +326,19 @@ def test_a_large_avi_counts_the_frames_of_all_its_parts(avi):
     ],
     ids=["short", "second-sound", "delayed", "subtitles", "no-duration"],
 )
-def test_an_avi_whose_streams_do_not_agree_keeps_its_format(avi, streams):
+def test_an_avi_whose_streams_do_not_agree_keeps_its_format(avi, streams, make_avi):
     make_avi(avi, **streams)
 
     assert not convertible(str(avi))
 
 
-def test_an_avi_without_sound_is_converted(avi):
+def test_an_avi_without_sound_is_converted(avi, make_avi):
     make_avi(avi, sounds=())
 
     assert convertible(str(avi))
 
 
-def test_a_damaged_avi_keeps_its_format(avi):
+def test_a_damaged_avi_keeps_its_format(avi, make_avi):
     data = make_avi(avi).read_bytes()
     for damaged in (b"", data[:20], data[:150], b"\0" * 2000, data[:12] + data[40:]):
         avi.write_bytes(damaged)
@@ -347,7 +346,9 @@ def test_a_damaged_avi_keeps_its_format(avi):
         assert remux.source_duration(str(avi)) is None
 
 
-def test_the_movie_batch_converts_an_avi(fake_mkvmerge, avi, tmp_path, monkeypatch):
+def test_the_movie_batch_converts_an_avi(
+    fake_mkvmerge, avi, tmp_path, monkeypatch, make_avi
+):
     make_avi(avi)
 
     report = movie_batch(avi, tmp_path, MOVE, monkeypatch)
@@ -357,7 +358,7 @@ def test_the_movie_batch_converts_an_avi(fake_mkvmerge, avi, tmp_path, monkeypat
 
 
 def test_the_movie_batch_moves_an_avi_out_of_sync_as_it_is(
-    fake_mkvmerge, avi, tmp_path, monkeypatch
+    fake_mkvmerge, avi, tmp_path, monkeypatch, make_avi
 ):
     data = make_avi(avi, sounds=(90,)).read_bytes()
 
@@ -370,7 +371,7 @@ def test_the_movie_batch_moves_an_avi_out_of_sync_as_it_is(
 
 @pytest.mark.parametrize("measured", ["00:01:38.900000000", None])
 def test_an_avi_whose_sound_changed_in_the_mkv_is_moved_as_it_is(
-    fake_mkvmerge, avi, tmp_path, monkeypatch, measured
+    fake_mkvmerge, avi, tmp_path, monkeypatch, measured, make_avi
 ):
     data = make_avi(avi).read_bytes()
     fake_mkvmerge.sound_duration = measured
@@ -385,7 +386,9 @@ def test_an_avi_whose_sound_changed_in_the_mkv_is_moved_as_it_is(
     assert [p.name for p in target.parent.iterdir()] == [target.name]
 
 
-def test_an_avi_kept_never_replaces_a_file(fake_mkvmerge, avi, tmp_path, monkeypatch):
+def test_an_avi_kept_never_replaces_a_file(
+    fake_mkvmerge, avi, tmp_path, monkeypatch, make_avi
+):
     make_avi(avi)
     fake_mkvmerge.sound_duration = None
     other = tmp_path / "movies" / "Dune (2021).avi"
@@ -398,7 +401,7 @@ def test_an_avi_kept_never_replaces_a_file(fake_mkvmerge, avi, tmp_path, monkeyp
 
 
 def test_a_sound_out_of_sync_is_an_error_of_the_conversion(
-    fake_mkvmerge, avi, tmp_path
+    fake_mkvmerge, avi, tmp_path, make_avi
 ):
     make_avi(avi)
     fake_mkvmerge.sound_duration = "00:01:41.000000000"

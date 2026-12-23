@@ -178,7 +178,7 @@ def _chunk(name, content):
     return name + struct.pack("<I", len(content)) + content + b"\0" * (len(content) % 2)
 
 
-def make_avi(
+def _write_avi(
     path, video=100.0, sounds=(100.0,), start=0, others=0, total=None, first_part=None
 ):
     """Write the headers of an AVI at 25 images a second with MP3 sounds, and
@@ -223,6 +223,12 @@ def make_avi(
     body = b"AVI " + _chunk(b"LIST", content) + _chunk(b"LIST", b"movi" + b"x" * 1000)
     path.write_bytes(_chunk(b"RIFF", body))
     return path
+
+
+@pytest.fixture
+def make_avi():
+    """A function that writes the headers of an AVI (_write_avi)."""
+    return _write_avi
 
 
 class FakeMkvmerge:
