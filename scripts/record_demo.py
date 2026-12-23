@@ -320,6 +320,11 @@ def for_the_demo(data: dict) -> dict:
                     if file["index"] == 1
                     else {"status": "ok"}
                 )
+        for file in operation["files"]:
+            # The server had no OpenSubtitles key: one subtitle is said
+            # downloaded, to show it.
+            if "Interstellar" in file["source"]:
+                file["subtitles"] = {"fr": "downloaded"}
     dates = {operation["id"]: operation["date"] for operation in data["history"]}
     for file in data["processed"]:
         file["date"] = dates[file["operation"]]
