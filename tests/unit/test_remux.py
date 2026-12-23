@@ -14,9 +14,17 @@ import pytest
 
 from sok.core.history import COPY, LINK, MOVE, OCCUPIED, record
 from sok.file_operations import remux, video_operations
-from sok.file_operations.remux import RemuxError, convert_to_mkv, mkv_name
+from sok.file_operations.avi import read_avi
+from sok.file_operations.remux import (
+    RemuxError,
+    SoundError,
+    convert_to_mkv,
+    convertible,
+    mkv_name,
+)
 from sok.file_operations.video_operations import VideoFileOperations
 from sok.media.video.movie import Movie
+from tests.conftest import make_avi
 
 
 @pytest.fixture
@@ -32,7 +40,7 @@ def test_the_formats_converted_get_mkv():
     assert mkv_name("Dune (2021).mp4") == "Dune (2021).mkv"
     for name in ("a.M4V", "a.mov", "a.ts"):
         assert mkv_name(name) == "a.mkv"
-    # AVI is never converted: its sound often goes out of sync.
+    # An AVI that cannot be read keeps its format.
     for name in ("a.avi", "a.mkv", "a.webm"):
         assert mkv_name(name) == name
 
@@ -277,3 +285,124 @@ def test_no_duration_for_a_file_that_is_not_a_video(tmp_path):
         path = tmp_path / name
         path.write_bytes(b"not a video" * 100)
         assert remux.source_duration(str(path)) is None
+
+
+# ------------------------------------------------------------------ AVI
+
+
+@pytest.fixture
+def avi(tmp_path):
+    source = tmp_path / "downloads" / "Dune.2021.DVDRip.XviD.avi"
+    source.parent.mkdir()
+    (tmp_path / "movies").mkdir()
+    return source
+
+
+def test_the_durations_of_an_avi_are_read_from_its_headers(avi):
+    make_avi(avi, video=100, sounds=(100, 99.5))
+
+    streams = read_avi(str(avi))
+
+    assert streams.video == 100_000_000_000
+    assert [round(s / 1e9, 1) for s in streams.sounds] == [100.0, 99.5]
+    assert remux.source_duration(str(avi)) == 100_000_000_000
+    assert mkv_name(str(avi)) == "Dune.2021.DVDRip.XviD.mkv"
+
+
+def test_a_large_avi_counts_the_frames_of_all_its_parts(avi):
+    make_avi(avi, sounds=(7200,), first_part=50_000, total=180_000)
+
+    assert read_avi(str(avi)).video == 7200 * 1_000_000_000
+    assert convertible(str(avi))
+
+
+@pytest.mark.parametrize(
+    "streams",
+    [
+        {"sounds": (95,)},
+        {"sounds": (100, 104)},
+        {"start": 12},
+        {"others": 1},
+        {"video": 0},
+    ],
+    ids=["short", "second-sound", "delayed", "subtitles", "no-duration"],
+)
+def test_an_avi_whose_streams_do_not_agree_keeps_its_format(avi, streams):
+    make_avi(avi, **streams)
+
+    assert not convertible(str(avi))
+
+
+def test_an_avi_without_sound_is_converted(avi):
+    make_avi(avi, sounds=())
+
+    assert convertible(str(avi))
+
+
+def test_a_damaged_avi_keeps_its_format(avi):
+    data = make_avi(avi).read_bytes()
+    for damaged in (b"", data[:20], data[:150], b"\0" * 2000, data[:12] + data[40:]):
+        avi.write_bytes(damaged)
+        assert not convertible(str(avi))
+        assert remux.source_duration(str(avi)) is None
+
+
+def test_the_movie_batch_converts_an_avi(fake_mkvmerge, avi, tmp_path, monkeypatch):
+    make_avi(avi)
+
+    report = movie_batch(avi, tmp_path, MOVE, monkeypatch)
+
+    assert report["moved"][0]["to"] == str(tmp_path / "movies" / "Dune (2021).mkv")
+    assert fake_mkvmerge.conversions and not avi.exists()
+
+
+def test_the_movie_batch_moves_an_avi_out_of_sync_as_it_is(
+    fake_mkvmerge, avi, tmp_path, monkeypatch
+):
+    data = make_avi(avi, sounds=(90,)).read_bytes()
+
+    report = movie_batch(avi, tmp_path, MOVE, monkeypatch)
+
+    target = tmp_path / "movies" / "Dune (2021).avi"
+    assert report["moved"] == [{"from": str(avi), "to": str(target)}]
+    assert target.read_bytes() == data and not fake_mkvmerge.conversions
+
+
+@pytest.mark.parametrize("measured", ["00:01:38.900000000", None])
+def test_an_avi_whose_sound_changed_in_the_mkv_is_moved_as_it_is(
+    fake_mkvmerge, avi, tmp_path, monkeypatch, measured
+):
+    data = make_avi(avi).read_bytes()
+    fake_mkvmerge.sound_duration = measured
+
+    report = movie_batch(avi, tmp_path, MOVE, monkeypatch)
+
+    target = tmp_path / "movies" / "Dune (2021).avi"
+    assert fake_mkvmerge.conversions
+    assert report["errors"] == []
+    assert report["moved"] == [{"from": str(avi), "to": str(target)}]
+    assert target.read_bytes() == data
+    assert [p.name for p in target.parent.iterdir()] == [target.name]
+
+
+def test_an_avi_kept_never_replaces_a_file(fake_mkvmerge, avi, tmp_path, monkeypatch):
+    make_avi(avi)
+    fake_mkvmerge.sound_duration = None
+    other = tmp_path / "movies" / "Dune (2021).avi"
+    other.write_text("another")
+
+    report = movie_batch(avi, tmp_path, MOVE, monkeypatch)
+
+    assert report["moved"] == [] and "in sync" in report["errors"][0]["error"]
+    assert avi.exists() and other.read_text() == "another"
+
+
+def test_a_sound_out_of_sync_is_an_error_of_the_conversion(
+    fake_mkvmerge, avi, tmp_path
+):
+    make_avi(avi)
+    fake_mkvmerge.sound_duration = "00:01:41.000000000"
+
+    with pytest.raises(SoundError):
+        convert_to_mkv(str(avi), str(tmp_path / "movies" / "a.mkv"))
+    assert avi.exists() and not list((tmp_path / "movies").iterdir())

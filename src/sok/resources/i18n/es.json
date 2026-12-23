@@ -995,7 +995,7 @@
     "batch_consoles_known_other": "{n} consolas reconocidas",
     "back_to_list": "Lista",
     "web_convert_mkv": "Convertir los vídeos a MKV",
-    "web_convert_mkv_hint": "Los vídeos MP4, M4V, MOV y TS pasan a un archivo MKV, sin perder calidad. Al mover, el original solo se borra cuando el MKV está comprobado.",
+    "web_convert_mkv_hint": "Los vídeos MP4, M4V, MOV, TS y AVI pasan a un archivo MKV, sin perder calidad. Al mover, el original solo se borra cuando el MKV está comprobado. Un AVI cuyo sonido podría desincronizarse se queda en AVI.",
     "web_convert_mkv_link": "No con enlaces duros: el MKV sería un archivo nuevo y el torrent conservaría el antiguo. Elige Copiar o Mover.",
     "web_convert_mkv_missing": "mkvmerge (MKVToolNix) no está instalado en este servidor. La imagen Docker lo incluye.",
     "web_transfer_converted": "{transfer}, luego convertir a MKV",

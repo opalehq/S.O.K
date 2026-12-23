@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 from sok.server import renames
 from sok.server.app import create_app
 from sok.server.renames import GB
+from tests.conftest import make_avi
 
 Usage = namedtuple("Usage", "total used free")
 
@@ -173,3 +174,41 @@ def test_a_conversion_on_the_same_disk_needs_room(client, monkeypatch):
     # A move on the same disk takes no room, but the MKV is a new file.
     assert answer.status_code == 409
     assert answer.json()["detail"]["needed"] == "1000"
+
+
+@pytest.mark.parametrize(
+    "sound, name", [(100, "Dune (2021).mkv"), (90, "Dune (2021).avi")]
+)
+def test_an_avi_is_converted_only_with_its_sound_in_sync(
+    client, downloads, tmp_path, sound, name
+):
+    (downloads / "Dune.2021.1080p.mp4").unlink()
+    make_avi(downloads / "Dune.2021.DVDRip.XviD.avi", sounds=(sound,))
+    client.post("/api/scans")
+    wait(client, "/api/scans/current", "scan")
+    convert(client)
+
+    assert new_names(client) == [name]
+    assert rename(client)["result"]["renamed"] == 1
+    assert (tmp_path / "movies" / name).exists()
+
+
+def test_the_parts_of_an_avi_are_converted_or_kept_one_by_one(
+    client, downloads, tmp_path
+):
+    (downloads / "Dune.2021.1080p.mp4").unlink()
+    # The sound of the second part is out of sync.
+    for part, sound in ((1, 100), (2, 90), (3, 100)):
+        path = downloads / f"Dune (2021) Part {part}.avi"
+        make_avi(path, sounds=(sound,))
+    client.post("/api/scans")
+    wait(client, "/api/scans/current", "scan")
+    convert(client)
+
+    assert rename(client)["result"]["renamed"] == 3
+    videos = [p.name for p in (tmp_path / "movies").iterdir() if p.suffix != ".srt"]
+    assert sorted(videos) == [
+        "Dune (2021) - part1.mkv",
+        "Dune (2021) - part2.avi",
+        "Dune (2021) - part3.mkv",
+    ]

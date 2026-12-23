@@ -84,7 +84,7 @@ from sok.file_operations.comic_pdfs import (
 from sok.file_operations.game_operations import GameFileOperations
 from sok.file_operations.music_operations import MusicFileOperations
 from sok.file_operations.organize import FileListOrganizerMixin
-from sok.file_operations.remux import mkvmerge_path
+from sok.file_operations.remux import convertible, mkvmerge_path
 from sok.file_operations.tags_summary import describe as describe_tags
 from sok.file_operations.video_operations import VideoFileOperations
 from sok.library import copies as rules
@@ -1176,7 +1176,9 @@ class Searcher:
         to_mkv = self._settings.to_mkv()
         if media_type == "movies":
             return [
-                self._video.generate_new_filename(item, Path(f).name, to_mkv)
+                self._video.generate_new_filename(
+                    item, Path(f).name, to_mkv and convertible(f)
+                )
                 for f in files
             ]
         if media_type == "tv":
@@ -1190,7 +1192,9 @@ class Searcher:
                 )
                 path = os.path.join(
                     os.path.relpath(folder, root) if root else folder,
-                    self._video.generate_new_filename(item, name, to_mkv),
+                    self._video.generate_new_filename(
+                        item, name, to_mkv and convertible(file)
+                    ),
                 )
                 names.append(Path(path).as_posix())
             return names

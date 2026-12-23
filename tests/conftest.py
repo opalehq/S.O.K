@@ -8,6 +8,7 @@
 # See LICENSE for license information
 #
 # ===----------------------------------------------------------------------=== #
+import struct
 import os
 import shutil
 import tempfile
@@ -173,13 +174,65 @@ def rename_history(tmp_path, monkeypatch):
     return store
 
 
+def _chunk(name, content):
+    return name + struct.pack("<I", len(content)) + content + b"\0" * (len(content) % 2)
+
+
+def make_avi(
+    path, video=100.0, sounds=(100.0,), start=0, others=0, total=None, first_part=None
+):
+    """Write the headers of an AVI at 25 images a second with MP3 sounds, and
+    the durations of its streams in seconds.
+
+    start: when the sounds start; others: subtitle streams; total: the frames
+    of the OpenDML extension; first_part: those the picture header says.
+    """
+
+    def stream(kind, scale, rate, begin, length):
+        header = struct.pack(
+            "<4s4s3I4I3I8s",
+            kind,
+            b"",
+            0,
+            0,
+            0,
+            scale,
+            rate,
+            begin,
+            length,
+            0,
+            0,
+            0,
+            b"",
+        )
+        inner = _chunk(b"strh", header) + _chunk(b"strf", b"\0" * 40)
+        return _chunk(b"LIST", b"strl" + inner)
+
+    frames = first_part if first_part is not None else round(video * 25)
+    # The main header counts the frames of the first part only.
+    content = b"hdrl" + _chunk(b"avih", struct.pack("<14I", 40000, *[0] * 13))
+    content += stream(b"vids", 1, 25, 0, frames)
+    for length in sounds:
+        content += stream(b"auds", 1152, 48000, start, round(length * 48000 / 1152))
+    for _ in range(others):
+        content += stream(b"txts", 1, 25, 0, 10)
+    if total is not None:
+        content += _chunk(
+            b"LIST", b"odml" + _chunk(b"dmlh", struct.pack("<I", total) + b"\0" * 244)
+        )
+    body = b"AVI " + _chunk(b"LIST", content) + _chunk(b"LIST", b"movi" + b"x" * 1000)
+    path.write_bytes(_chunk(b"RIFF", body))
+    return path
+
+
 class FakeMkvmerge:
     """mkvmerge of MKVToolNix without the program: subprocess.run of
     remux.py answers as it would. The MKV is a copy of the original.
 
     fail: the conversion stops with an error; tracks / duration: what the
     MKV made has (the original: a video and an audio track, 100 s);
-    source_duration: what source_duration() reads of the original.
+    source_duration: what source_duration() reads of the original;
+    sound_duration: what the statistics of the MKV say of its sounds.
     """
 
     SOURCE_TRACKS = ["video", "audio"]
@@ -190,6 +243,7 @@ class FakeMkvmerge:
         self.tracks = list(self.SOURCE_TRACKS)
         self.duration = self.DURATION
         self.source_duration = self.DURATION
+        self.sound_duration = "00:01:40.000000000"
         self.outputs = set()
         self.conversions = []
 
@@ -214,7 +268,18 @@ class FakeMkvmerge:
                     "type": kind,
                     "properties": {"duration": duration},
                 },
-                "tracks": [{"id": i, "type": t} for i, t in enumerate(tracks)],
+                "tracks": [
+                    {
+                        "id": i,
+                        "type": t,
+                        "properties": (
+                            {"tag_duration": self.sound_duration}
+                            if t == "audio" and self.sound_duration
+                            else {}
+                        ),
+                    }
+                    for i, t in enumerate(tracks)
+                ],
             }
             import json
 

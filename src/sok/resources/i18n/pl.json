@@ -1095,7 +1095,7 @@
     "batch_consoles_known_other": "{n} rozpoznawanych konsol",
     "back_to_list": "Lista",
     "web_convert_mkv": "Konwertuj filmy do MKV",
-    "web_convert_mkv_hint": "Filmy MP4, M4V, MOV i TS trafiają do pliku MKV, bez utraty jakości. Przy przenoszeniu oryginał jest usuwany dopiero po sprawdzeniu pliku MKV.",
+    "web_convert_mkv_hint": "Filmy MP4, M4V, MOV, TS i AVI trafiają do pliku MKV, bez utraty jakości. Przy przenoszeniu oryginał jest usuwany dopiero po sprawdzeniu pliku MKV. Plik AVI, którego dźwięk mógłby się rozjechać z obrazem, pozostaje w AVI.",
     "web_convert_mkv_link": "Nie z twardymi dowiązaniami: MKV byłby nowym plikiem, a torrent zachowałby stary. Wybierz Kopiuj lub Przenieś.",
     "web_convert_mkv_missing": "mkvmerge (MKVToolNix) nie jest zainstalowany na tym serwerze. Obraz Dockera go zawiera.",
     "web_transfer_converted": "{transfer}, potem konwertuj do MKV",

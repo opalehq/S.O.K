@@ -64,8 +64,8 @@ SERVER_SETTINGS: Dict[str, Any] = {
     "auto_sort_minutes": 5,
     # The room a rename leaves free on each disk it copies to, in GB.
     "free_space_margin_gb": 1,
-    # Convert the MP4, M4V, MOV and TS videos to MKV while renaming them,
-    # in copy or move mode only (file_operations/remux.py).
+    # Convert the MP4, M4V, MOV, TS and AVI videos to MKV while renaming
+    # them, in copy or move mode only (file_operations/remux.py).
     "convert_to_mkv": False,
     # Write the languages S.O.K is sure of into the audio and subtitle
     # tracks without one, in copy or move mode only

@@ -10,8 +10,8 @@
 # ===----------------------------------------------------------------------=== #
 """Put a video in an MKV file while renaming it, without losing quality.
 
-S.O.K Server can convert the MP4, M4V, MOV and TS videos it renames (the
-convert_to_mkv setting). Only the container changes ("remux"): mkvmerge, of
+S.O.K Server can convert the MP4, M4V, MOV, TS and AVI videos it renames
+(the convert_to_mkv setting). Only the container changes ("remux"): mkvmerge, of
 MKVToolNix, copies the image, the sound and the subtitles as they are, in
 about the time of a copy. It is a new file, so never with hard links: a
 hard link would leave the torrent file the old one and take twice the room.
@@ -20,10 +20,15 @@ The MKV is written next to its destination under a temporary name, checked
 (the same tracks of each kind, the same duration), then put in place. Only
 then does a move delete the original; a copy keeps it. mkvmerge gives the
 duration of an MKV only: the original's is read by mutagen (MP4, M4V, MOV)
-or from the timestamps of its first and last packets (TS); a move whose
+from the timestamps of its first and last packets (TS) or from its headers
+(AVI, avi.py); a move whose
 original has no duration that can be read is refused. A conversion that
 fails or is not right leaves the original untouched and raises RemuxError.
-AVI files are not converted: their sound often goes out of sync.
+
+The sound of an AVI often goes out of sync. One whose headers cannot be read,
+or whose sounds do not last as long as its picture, is not converted and keeps
+its format (convertible). Once converted, each sound of the MKV must last what
+the AVI said: else SoundError, and the caller moves the AVI as it is.
 """
 
 import glob
@@ -38,6 +43,7 @@ import uuid
 from collections import Counter
 from typing import Any, Dict, List, Optional, Tuple
 
+from sok.file_operations.avi import AVI, read_avi, sound_in_sync
 from sok.core.history import LINK, MOVE, current_journal
 
 logger = logging.getLogger(__name__)
@@ -46,6 +52,7 @@ __all__ = [
     "CONVERTIBLE_EXTENSIONS",
     "MKV",
     "RemuxError",
+    "SoundError",
     "convertible",
     "find_mkvmerge",
     "mkvmerge_path",
@@ -54,20 +61,26 @@ __all__ = [
     "convert_to_mkv",
 ]
 
-# The videos converted; AVI is left out (sound out of sync).
-CONVERTIBLE_EXTENSIONS = (".mp4", ".m4v", ".mov", ".ts")
+# The videos converted; an AVI only when its sound is in sync (convertible).
+CONVERTIBLE_EXTENSIONS = (".mp4", ".m4v", ".mov", ".ts", AVI)
 MKV = ".mkv"
 
 # mkvmerge: 0 done, 1 done with warnings, 2 failed.
 _WARNINGS = 1
 # The duration of the MKV may differ from the original's by this much.
 DURATION_TOLERANCE_NS = 2_000_000_000
+# A sound of an AVI may differ from what its header says by this much.
+SOUND_TOLERANCE_NS = 500_000_000
 # Below this share of the original's size, the MKV lost something.
 MIN_SIZE_RATIO = 0.5
 
 
 class RemuxError(OSError):
     """A video could not be converted to MKV; the original is untouched."""
+
+
+class SoundError(RemuxError):
+    """The sound of an AVI would not be in sync in the MKV."""
 
 
 def mkvmerge_path() -> Optional[str]:
@@ -166,14 +179,18 @@ def mkvmerge_version(program: str) -> Optional[str]:
 
 
 def convertible(path: str) -> bool:
-    """Whether a video is of a format converted to MKV."""
-    return os.path.splitext(path)[1].lower() in CONVERTIBLE_EXTENSIONS
+    """Whether a video is converted to MKV: its format is, and the sound of an
+    AVI (read from the file) is in sync."""
+    extension = os.path.splitext(path)[1].lower()
+    if extension == AVI:
+        return sound_in_sync(path)
+    return extension in CONVERTIBLE_EXTENSIONS
 
 
-def mkv_name(filename: str) -> str:
-    """The name of a video once converted: .mkv for the formats converted."""
-    stem, extension = os.path.splitext(filename)
-    return f"{stem}{MKV}" if extension.lower() in CONVERTIBLE_EXTENSIONS else filename
+def mkv_name(path: str) -> str:
+    """The name of a video once converted: .mkv for those converted."""
+    name = os.path.basename(path)
+    return f"{os.path.splitext(name)[0]}{MKV}" if convertible(path) else name
 
 
 def _identify(program: str, path: str) -> Dict[str, Any]:
@@ -289,6 +306,9 @@ def source_duration(path: str) -> Optional[int]:
     try:
         if path.lower().endswith(".ts"):
             return _ts_duration(path)
+        if path.lower().endswith(AVI):
+            streams = read_avi(path)
+            return streams.video if streams else None
         from mutagen.mp4 import MP4
 
         length = getattr(MP4(path).info, "length", 0)
@@ -308,6 +328,41 @@ def _readable(source: str, info: Dict[str, Any]) -> None:
     if not _tracks(info).get("video"):
         raise RemuxError(
             f"MKV conversion failed: {os.path.basename(source)} has no video track"
+        )
+
+
+def _track_duration(track: Dict[str, Any]) -> Optional[int]:
+    """The duration of a track of an MKV in nanoseconds, from the statistics
+    mkvmerge writes ("01:52:03.520000000"), or None."""
+    value = (track.get("properties") or {}).get("tag_duration")
+    found = re.fullmatch(r"(\d+):(\d+):(\d+)(?:\.(\d{1,9}))?", str(value))
+    if not found:
+        return None
+    hours, minutes, seconds, rest = found.groups()
+    whole = int(hours) * 3600 + int(minutes) * 60 + int(seconds)
+    return whole * 1_000_000_000 + int((rest or "0").ljust(9, "0"))
+
+
+def _check_sounds(source: str, after: Dict[str, Any]) -> None:
+    """Raises SoundError when a sound of an MKV does not last what the AVI
+    it comes from said."""
+    streams = read_avi(source)
+    expected = list(streams.sounds) if streams else None
+    found = [
+        _track_duration(track)
+        for track in after.get("tracks") or []
+        if track.get("type") == "audio"
+    ]
+    if (
+        expected is None
+        or len(expected) != len(found)
+        or any(
+            length is None or abs(length - said) > SOUND_TOLERANCE_NS
+            for length, said in zip(found, expected)
+        )
+    ):
+        raise SoundError(
+            "MKV conversion failed: the sound would not be in sync in the new file"
         )
 
 
@@ -343,6 +398,8 @@ def _check(
         )
     if os.path.getsize(partial) < os.path.getsize(source) * MIN_SIZE_RATIO:
         raise RemuxError("MKV conversion failed: the new file is too small")
+    if source.lower().endswith(AVI):
+        _check_sounds(source, after)
 
 
 def convert_to_mkv(
@@ -368,7 +425,7 @@ def convert_to_mkv(
 
     Raises:
         RemuxError: mkvmerge is missing, fails, or makes a file that is not
-            right. The original and the destination are left as they were.
+            right (SoundError: the sound of an AVI). The original and the destination are left as they were.
     """
     if mode == LINK:
         raise ValueError("A hard link cannot be converted to MKV")
