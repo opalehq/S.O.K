@@ -1886,5 +1886,19 @@
     "web_op_by_hand_one": "{n} file renamed by hand",
     "web_op_by_hand_other": "{n} files renamed by hand",
     "web_renamed_by": "Renamed by",
-    "web_undo_by_hand": "Put the old names back"
+    "web_undo_by_hand": "Put the old names back",
+    "web_phones": "Phones",
+    "web_phones_hint": "With the S.O.K app, see what has arrived, check it and sort it from your phone. Each phone has its own access.",
+    "web_phone_add": "Add a phone",
+    "web_phone_scan": "Scan this code in the app, or type it with the address.",
+    "web_phone_qr": "Code to scan with the app",
+    "web_phone_once": "It works once, for {time} more.",
+    "web_phone_expired": "This code has expired.",
+    "web_phone_new_code": "New code",
+    "web_phone_address_hint": "This page is open on the computer of the server. Give the address your phone will open, for example http://192.168.1.20:8080.",
+    "web_phone_name": "Name of the phone",
+    "web_phone_linked_on": "Linked on {date}. Once removed, it can no longer open S.O.K.",
+    "web_phone_remove": "Remove this phone",
+    "web_error_invalid_name": "Give a name of 60 characters or less.",
+    "web_error_unknown_phone": "This phone is already removed."
 }

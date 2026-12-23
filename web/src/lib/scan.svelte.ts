@@ -2,6 +2,7 @@
 // events of the server (GET /api/events).
 
 import { api, openEvents, type Events } from "./api";
+import { setPhones, type Phone } from "./phones.svelte";
 import { setRename, setRenameProgress, type Rename } from "./renames.svelte";
 import { setLibraryStatus, type LibraryStatus } from "./library.svelte";
 import { setSeedboxStatus, type SeedboxStatus } from "./seedbox.svelte";
@@ -174,6 +175,9 @@ function handle(source: Events): void {
     // The History says what became of each video: it is read again.
     if (subtitlesSeen !== null && seen !== subtitlesSeen) state.changes += 1;
     subtitlesSeen = seen;
+  });
+  source.addEventListener("phones", (event) => {
+    setPhones(JSON.parse((event as MessageEvent).data) as { phones: Phone[] });
   });
   source.addEventListener("progress", (event) => {
     const { type: _type, ...progress } = JSON.parse((event as MessageEvent).data);

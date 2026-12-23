@@ -63,6 +63,7 @@
   import { chooseTheme, theme, THEME_CHOICES, type ThemeChoice } from "../lib/theme.svelte";
   import { loadWatch, watch } from "../lib/watch.svelte";
   import { choice, loadSeedbox, seedbox, type SeedboxTest } from "../lib/seedbox.svelte";
+  import Phones from "../components/settings/Phones.svelte";
   import SortKey from "../components/settings/SortKey.svelte";
   import SeedboxChoice from "../components/scene/SeedboxChoice.svelte";
   import { screen } from "../lib/screen.svelte";
@@ -142,6 +143,7 @@
     | "names"
     | "sources"
     | "appearance"
+    | "phones"
     | "account"
     | "about";
 
@@ -158,6 +160,7 @@
     "names",
     "sources",
     "appearance",
+    "phones",
     "account",
     "about",
   ];
@@ -869,6 +872,7 @@
     auto: "auto",
     library: "library",
     notifications: "notify",
+    phones: "account",
     account: "account",
     about: "account",
   };
@@ -1799,6 +1803,21 @@
           {@render hint(
             t("web_language_text", "The interface and the names of the folders (“Season”)."),
           )}
+        </div>
+      </section>
+
+      <!-- Phones -->
+      <section
+        data-block="phones"
+        class="grid grid-cols-[200px_minmax(0,1fr)] gap-x-6 border-t border-line py-6 max-[699px]:grid-cols-1 max-[699px]:gap-y-3 max-[699px]:py-[18px]"
+      >
+        {@render head(t("web_phones", "Phones"))}
+        <div>
+          <Phones
+            {openLine}
+            ontoggle={toggle}
+            address={String(data.settings.public_url || location.origin)}
+          />
         </div>
       </section>
 

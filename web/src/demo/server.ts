@@ -117,6 +117,14 @@ let seedboxItems: SeedboxItem[] = [
 let seedboxAsks = true;
 
 let sortKeyCreated: string | null = null;
+let phones = [
+  {
+    id: 1,
+    name: "iPhone",
+    created: new Date(Date.now() - 6 * 86_400_000).toISOString(),
+    last_seen: new Date().toISOString(),
+  },
+];
 
 const seedboxSettings: SeedboxSettings = {
   enabled: false,
@@ -929,6 +937,17 @@ async function answer(method: string, path: string, query: URLSearchParams, body
     case "DELETE /api/sort-key":
       sortKeyCreated = null;
       return { created: null };
+    case "GET /api/phones":
+      return { phones };
+    case "POST /api/phones/code":
+      // The app cannot link to the demo: no server answers behind it.
+      return {
+        code: "DEMXSXKA",
+        expires: new Date(Date.now() + 300_000).toISOString(),
+        seconds: 300,
+      };
+    case "DELETE /api/phones/code":
+      return undefined;
     case "GET /api/watch":
       return clone(watch);
     case "GET /api/subtitles":
@@ -1002,6 +1021,17 @@ async function answer(method: string, path: string, query: URLSearchParams, body
       search(row, String((body as { query: string }).query));
       return clone(row);
     }
+  }
+
+  match = path.match(/^\/api\/phones\/(\d+)$/);
+  if (match) {
+    const id = Number(match[1]);
+    if (method === "DELETE") phones = phones.filter((phone) => phone.id !== id);
+    const { name } = (body ?? {}) as { name?: string };
+    if (name) {
+      phones = phones.map((phone) => (phone.id === id ? { ...phone, name: name.trim() } : phone));
+    }
+    return { phones };
   }
 
   match = path.match(/^\/api\/history\/(\w+)\/undo$/);

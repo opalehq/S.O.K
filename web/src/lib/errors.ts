@@ -20,6 +20,10 @@ export function errorText(error: unknown): string {
       );
     case "wrong_login":
       return t("web_error_wrong_login", "Wrong user name or password.");
+    case "invalid_name":
+      return t("web_error_invalid_name", "Give a name of 60 characters or less.");
+    case "unknown_phone":
+      return t("web_error_unknown_phone", "This phone is already removed.");
     case "invalid_folder":
       return t(
         "web_error_invalid_folder",

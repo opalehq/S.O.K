@@ -1886,5 +1886,19 @@
     "web_op_by_hand_one": "{n} ficheiro com o nome mudado à mão",
     "web_op_by_hand_other": "{n} ficheiros com o nome mudado à mão",
     "web_renamed_by": "Nome mudado por",
-    "web_undo_by_hand": "Repor os nomes antigos"
+    "web_undo_by_hand": "Repor os nomes antigos",
+    "web_phones": "Telemóveis",
+    "web_phones_hint": "Com a app S.O.K, vê o que chegou, verifica e organiza a partir do teu telemóvel. Cada telemóvel tem o seu próprio acesso.",
+    "web_phone_add": "Adicionar um telemóvel",
+    "web_phone_scan": "Lê este código na app, ou escreve-o com o endereço.",
+    "web_phone_qr": "Código para ler com a app",
+    "web_phone_once": "Só serve uma vez, durante mais {time}.",
+    "web_phone_expired": "Este código expirou.",
+    "web_phone_new_code": "Novo código",
+    "web_phone_address_hint": "Esta página está aberta no computador do servidor. Indica o endereço que o teu telemóvel vai abrir, por exemplo http://192.168.1.20:8080.",
+    "web_phone_name": "Nome do telemóvel",
+    "web_phone_linked_on": "Ligado a {date}. Depois de removido, já não pode abrir o S.O.K.",
+    "web_phone_remove": "Remover este telemóvel",
+    "web_error_invalid_name": "Indica um nome com 60 caracteres no máximo.",
+    "web_error_unknown_phone": "Este telemóvel já foi removido."
 }

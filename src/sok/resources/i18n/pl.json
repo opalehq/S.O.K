@@ -2073,5 +2073,19 @@
     "web_op_by_hand_few": "{n} pliki z nazwami zmienionymi ręcznie",
     "web_op_by_hand_many": "{n} plików z nazwami zmienionymi ręcznie",
     "web_renamed_by": "Nazwy zmienione przez",
-    "web_undo_by_hand": "Przywróć stare nazwy"
+    "web_undo_by_hand": "Przywróć stare nazwy",
+    "web_phones": "Telefony",
+    "web_phones_hint": "W aplikacji S.O.K zobaczysz, co przyszło, sprawdzisz to i posortujesz z telefonu. Każdy telefon ma własny dostęp.",
+    "web_phone_add": "Dodaj telefon",
+    "web_phone_scan": "Zeskanuj ten kod w aplikacji albo wpisz go razem z adresem.",
+    "web_phone_qr": "Kod do zeskanowania w aplikacji",
+    "web_phone_once": "Działa raz, jeszcze przez {time}.",
+    "web_phone_expired": "Ten kod wygasł.",
+    "web_phone_new_code": "Nowy kod",
+    "web_phone_address_hint": "Ta strona jest otwarta na komputerze serwera. Podaj adres, który otworzy twój telefon, na przykład http://192.168.1.20:8080.",
+    "web_phone_name": "Nazwa telefonu",
+    "web_phone_linked_on": "Połączony {date}. Po usunięciu nie otworzy już S.O.K.",
+    "web_phone_remove": "Usuń ten telefon",
+    "web_error_invalid_name": "Podaj nazwę o długości do 60 znaków.",
+    "web_error_unknown_phone": "Ten telefon jest już usunięty."
 }
