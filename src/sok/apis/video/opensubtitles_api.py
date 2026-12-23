@@ -60,6 +60,21 @@ class OpenSubtitlesApi(BaseAPI):
     def __init__(self, api_key: str):
         super().__init__(api_key, f"https://api.{HOST}/api/v1/")
         self.token: Optional[str] = None
+        self._middlewares = (self._only_to_the_service,)
+
+    async def _only_to_the_service(
+        self, request: aiohttp.ClientRequest, handler: aiohttp.ClientHandlerType
+    ) -> aiohttp.ClientResponse:
+        """Refuse to follow a redirection that takes the key elsewhere:
+        aiohttp would send it along, and the password with a login."""
+        url = request.url
+        base = urlsplit(self.base_url)
+        ours = str(url.origin()) == f"{base.scheme}://{base.netloc}" or (
+            url.scheme == "https" and f".{url.host}".endswith(f".{HOST}")
+        )
+        if "Api-Key" in request.headers and not ours:
+            raise aiohttp.ClientError(f"redirected to {url.host}")
+        return await handler(request)
 
     @property
     def supported_media_types(self) -> List[MediaType]:
