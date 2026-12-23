@@ -77,6 +77,13 @@ or a home server.
   <tr>
     <td colspan="2" align="center"><sub>S.O.K Server: what each file is, and a series with its episodes</sub></td>
   </tr>
+  <tr>
+    <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/server-library-dark.png"><img src="docs/assets/screenshots/server-library-light.png" alt="S.O.K Server: the Library, with every movie as a poster"></picture></td>
+    <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/server-rename-dark.png"><img src="docs/assets/screenshots/server-rename-light.png" alt="S.O.K Server: renaming the episodes of a series by hand, with the old and the new names"></picture></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><sub>S.O.K Server: your library as posters, and files renamed by hand</sub></td>
+  </tr>
 </table>
 <!-- markdownlint-enable MD013 -->
 
@@ -102,6 +109,8 @@ Rename a whole folder of movies in one go.
   of them before renaming.
 - **Your format**: `Dune (2021).mkv` by default, or add the quality with
   `{quality}` to get `Inception (2010) [1080p].mkv`.
+- **Editions and parts kept**: `Heat (1995) - Director's Cut.mkv`, and
+  `Dune (2021) - cd1.avi` for a movie in several files.
 - **Source**: TMDB.
 
 ### 🎵 Music
@@ -116,7 +125,8 @@ Rediscover your audio library.
   genre and cover of the album found are written into MP3, FLAC, M4A, OGG
   and Opus tracks; the empty fields only, unless you ask for all of them.
 - **Suspect FLAC**: S.O.K reads the sound of each FLAC and flags the ones
-  likely made from an MP3, so they never replace a real one.
+  likely made from an MP3, so they never replace a real one. The History
+  marks them too.
 - **Sources**: Deezer, MusicBrainz, Spotify and Last.fm.
 
 ### 📚 Books & Comics
@@ -151,11 +161,13 @@ For ROM and ISO collectors.
   the right page. The home page counts what is ready, and sorts all of it in
   one go (⇧⌘R / Ctrl+Shift+R).
 - **A library check**: missing episodes, tracks and volumes, duplicates,
-  files that do not follow your names, empty folders. Nothing moves before
-  you say, and a removed file waits in a S.O.K trash on the same disk.
+  files that do not follow your names, empty folders. An episode without a
+  number gets its name from TMDB. Nothing moves before you say, and a removed
+  file waits in a S.O.K trash on the same disk.
 - **A better version**: when your library already has a movie or an episode,
   S.O.K compares the resolution, the codec and the source, and replaces it
-  only when the new file is surely better.
+  only when the new file is surely better. For music, when you turn it on, a
+  FLAC replaces an MP3, or a FLAC of a lower real resolution.
 - **Only sure matches are Ready**: the title and the year (or the author, the
   artist) must match. The others wait for you to pick.
 - **Undo**: every rename can be undone from the History page, all at once or
@@ -213,13 +225,20 @@ light and dark themes, and works on phones too.
 
 A new season goes into the folder the series already has in your library,
 even when it is named differently. In copy or move mode, it can also convert
-the videos to MKV without losing quality, fill in the languages of their
-audio and subtitle tracks, and write their title, year and poster into them.
-Before anything moves, it checks that the disks keep enough free room.
+the videos to MKV without losing quality, AVI included, fill in the languages
+of their audio and subtitle tracks, and write their title, year and poster into
+them. Before anything moves, it checks that the disks keep enough free room.
+
+The **Library** page shows everything you have as posters, with its quality and
+what is missing. From there, **rename files by hand**, one by one or many at
+once, or **add subtitles** to a movie or an episode. S.O.K Server can also
+**download the missing subtitles** after each sort, from OpenSubtitles, next to
+the video or inside the MKV.
 
 Turn on the **automatic sorting** and it does it alone: every few minutes it
 looks at your download folders, waits for each download to finish, and
-renames what is Ready; the rest waits for you in the tables. It can also
+renames what is Ready; the rest waits for you in the tables. Your torrent
+client can also tell it that a download is finished, to sort it at once. It can
 **fetch your downloads from a seedbox** over SFTP, FTPS or FTP, check the
 library each week, and replace a movie or an episode with a surely better
 version.
@@ -259,8 +278,8 @@ and API keys in the settings. The image runs on Intel/AMD and ARM (`amd64`,
 > its own.
 
 The [user guide](https://sok.opalehq.dev/guide/server) explains the
-installation, the folders, the keys, the renaming, the automatic sorting, the
-seedbox and the notifications.
+installation, the folders, the keys, the renaming, the subtitles, the automatic
+sorting, the seedbox and the notifications.
 
 ---
 
@@ -332,9 +351,9 @@ database, translations and building the Windows, macOS and Linux packages.
 - A live demo of S.O.K Server on the website
 - Subtitles: their language read from their text, and those of a `Subs`
   folder renamed with their video
-- S.O.K Server: new seasons join the series already in your library; videos
-  converted to MKV, with their track languages and their information written
-  in
+- S.O.K Server: new seasons join the series already in your library; videos,
+  AVI included, converted to MKV, with their track languages and their
+  information written in
 - A library check: missing episodes, tracks and volumes, duplicates, files
   that do not follow your names, empty folders, suspect FLAC; nothing moves
   before you say
@@ -347,17 +366,22 @@ database, translations and building the Windows, macOS and Linux packages.
 - S.O.K Server: fetch downloads from a seedbox over SFTP, FTPS or FTP
 - S.O.K Server: notifications to ntfy, Gotify, Telegram, e-mail and the
   services of Apprise, with summaries and quiet hours
+- S.O.K Server: missing subtitles downloaded, or added from the library, next
+  to the video or inside the MKV
+- S.O.K Server: your whole library as posters, and files renamed by hand
+- S.O.K Server: a download sorted as soon as your torrent client says it is
+  finished
+- A FLAC replaced by one of a higher real resolution, and a suspect FLAC
+  marked on the History page
+- Movies: the editions and the parts of a movie kept in its name
 
 **➡️ Next**
 
 - A mobile app for S.O.K Server
-- Missing subtitles downloaded
 - Videos converted to 10-bit or AV1
-- AVI files converted to MKV
-- Music: a better version in the same format too (a higher bit rate)
+- Music: an MP3 replaced by the same track at a higher bit rate
 - S.O.K Server: a [Fret](https://github.com/opalehq/fret) delivery sorted as
   soon as it arrives
-- A suspect FLAC marked on the History page
 
 **🔭 Later**
 
