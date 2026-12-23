@@ -16,6 +16,9 @@ Only the latest released version receives security fixes.
   installation, `.local.key`; the seedbox, notification and OpenSubtitles secrets of S.O.K Server are
   encrypted the same way. The server never sends a saved secret back: its API only says whether one
   is set.
+- **OpenSubtitles key of the project**: the service wants one key per application, so the Docker image
+  ships it. It is encrypted there against a plain reading only, names S.O.K to the service and opens
+  no account. S.O.K sends it to OpenSubtitles alone.
 - **S.O.K Server account**: one account, its password hashed with Argon2. A session is a random
   token in an `HttpOnly`, `SameSite=Strict` cookie (`Secure` over HTTPS); the database only keeps
   its SHA-256, so a copy of `sok.db` opens no session. After 5 failed logins, the next attempts wait

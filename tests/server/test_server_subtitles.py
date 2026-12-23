@@ -290,6 +290,19 @@ def test_off_or_without_a_key_nothing_is_asked(client, api, monkeypatch):
     assert api.calls == [] and status(client)["waiting"] == 0
 
 
+def test_the_key_is_never_shown(client, api):
+    fields = {"username": "william", "password": "a-password"}
+    answers = [
+        client.post("/api/subtitles/test", json={"fields": fields}),
+        client.get("/api/subtitles"),
+        client.get("/api/settings"),
+    ]
+    assert api.key == "app-key"
+    for answer in answers:
+        assert answer.status_code == 200
+        assert "app-key" not in answer.text
+
+
 def test_the_settings(client, api):
     shown = client.get("/api/subtitles").json()
     assert shown["settings"] == {

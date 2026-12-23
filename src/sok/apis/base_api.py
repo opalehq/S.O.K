@@ -19,7 +19,7 @@ import threading
 import weakref
 
 import aiohttp
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, Tuple
 from sok.core.exceptions import (
     APIAuthenticationError,
     APIConnectionError,
@@ -72,6 +72,8 @@ class BaseAPI(MediaAPI):
         # must never close or reuse the session of another one.
         self._sessions: Dict[asyncio.AbstractEventLoop, aiohttp.ClientSession] = {}
         self._sessions_lock = threading.Lock()
+        # Around every request of a session, each redirection included.
+        self._middlewares: Tuple[aiohttp.ClientMiddlewareType, ...] = ()
         _CLIENTS.add(self)
 
     @staticmethod
@@ -119,7 +121,7 @@ class BaseAPI(MediaAPI):
                 del self._sessions[other]
             session = self._sessions.get(loop)
             if session is None or session.closed:
-                session = aiohttp.ClientSession()
+                session = aiohttp.ClientSession(middlewares=self._middlewares)
                 self._sessions[loop] = session
             return session
 

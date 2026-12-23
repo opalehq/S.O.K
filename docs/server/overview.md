@@ -60,7 +60,10 @@ docker run -p 8080:8080 -v ./config:/config -v /mnt/storage:/data sok-server
   encrypted, into `Constants` (`packaging/docker/embed_key.py`); the release
   takes it from the `OPENSUBTITLES_API_KEY` repository secret. Without it the
   image is built all the same, and [Missing subtitles](#missing-subtitles)
-  stay off. To try it: `docker build --secret
+  stay off. The encryption keeps the key out of a plain reading of the image; it
+  is no secret from someone who takes the image apart, as in every application
+  that ships its key. It only names S.O.K to the service and opens no account.
+  To try it: `docker build --secret
   id=opensubtitles_key,env=OPENSUBTITLES_API_KEY .`, or give the variable to the
   server.
 - **Variables set by the image.** `SOK_CONFIG_DIR=/config`,

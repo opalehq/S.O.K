@@ -763,8 +763,9 @@ another one is out of step with the picture:
 One said to be of another movie or episode is refused in every case. Among
 those that fit as well, one not for the hearing impaired comes first, then a
 trusted one, then the most downloaded. OpenSubtitles wants one key for the
-application, never one per user. Only S.O.K Server downloads them
-([Missing subtitles](/server/overview/#missing-subtitles)).
+application, never one per user. The client sends it, and the account, to
+OpenSubtitles only: a redirection to another site is refused. Only S.O.K Server
+downloads them ([Missing subtitles](/server/overview/#missing-subtitles)).
 
 **Subtitles in the MKV** (`sok.file_operations.embed_subtitles`, used by S.O.K
 Server only). `embed_subtitles()` has mkvmerge write a new MKV next to the video
