@@ -346,7 +346,7 @@
           )
         : t(
             "web_convert_mkv_hint",
-            "MP4, M4V, MOV and TS videos get an MKV file, without losing quality. When moving, the original is deleted only once the MKV is checked.",
+            "MP4, M4V, MOV, TS and AVI videos get an MKV file, without losing quality. When moving, the original is deleted only once the MKV is checked. An AVI whose sound could go out of sync stays an AVI.",
           ),
   );
 

@@ -36,13 +36,19 @@ from sok.file_operations.organize import (
     name_key,
     names_given,
 )
-from sok.file_operations.remux import MKV, convert_to_mkv, convertible
+from sok.file_operations.remux import (
+    CONVERTIBLE_EXTENSIONS,
+    MKV,
+    SoundError,
+    convert_to_mkv,
+    convertible,
+)
 from sok.file_operations.subtitles import move_subtitles, plan_subtitles
 
 import os
 import re
 import logging
-from typing import Any, Callable, Dict, List, Optional, Set
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from sok.config.config_manager import get_config_manager
 from sok.media.video.series import Series
 from sok.media.video.movie import Movie
@@ -346,8 +352,8 @@ class VideoFileOperations(FileParsingMixin, FileValidationMixin):
         Args:
             media_item: The media item.
             original_filename: Original filename.
-            to_mkv: The video is converted to MKV (remux.py): the formats
-                converted get .mkv.
+            to_mkv: The video is converted to MKV (remux.convertible, asked
+                with its path): the formats converted get .mkv.
 
         Returns:
             New filename.
@@ -356,7 +362,7 @@ class VideoFileOperations(FileParsingMixin, FileValidationMixin):
         config = get_config_manager()
         info = self.extract_info_from_filename(original_filename)
         extension = info["extension"]
-        if to_mkv and convertible(original_filename):
+        if to_mkv and str(extension).lower() in CONVERTIBLE_EXTENSIONS:
             extension = MKV
 
         if isinstance(media_item, Series):
@@ -586,7 +592,7 @@ class VideoFileOperations(FileParsingMixin, FileValidationMixin):
             media_item: The media item.
             dry_run: If True, simulate without making changes.
             progress_callback: Function called with (current, total, filename).
-            to_mkv: Convert the MP4, M4V, MOV and TS videos to MKV (S.O.K
+            to_mkv: Convert the MP4, M4V, MOV, TS and AVI videos to MKV (S.O.K
                 Server, never with hard links); see remux.py.
             replacing: Source file -> the copy of the library it replaces
                 (better_version.py): that copy goes to the S.O.K trash first.
@@ -653,7 +659,8 @@ class VideoFileOperations(FileParsingMixin, FileValidationMixin):
 
             dest_folder = self.episode_folder(media_item, file, base_path)
 
-            new_filename = self.generate_new_filename(media_item, file, to_mkv)
+            convert = to_mkv and convertible(source_file)
+            new_filename = self.generate_new_filename(media_item, file, convert)
             dest_file = os.path.join(dest_folder, new_filename)
 
             if name_key(dest_file) in placed:
@@ -688,12 +695,12 @@ class VideoFileOperations(FileParsingMixin, FileValidationMixin):
                             )
                             continue
 
-                    backup_path = _place(
+                    backup_path, dest_file = _place(
                         source_file,
                         dest_file,
                         backup_before_rename,
                         file_mode,
-                        to_mkv,
+                        convert,
                     )
                     if backup_path and log_operations:
                         logger.info("Backup created: %s", backup_path)
@@ -738,7 +745,7 @@ class VideoFileOperations(FileParsingMixin, FileValidationMixin):
             dest_path: Destination folder.
             dry_run: If True, simulate without making changes.
             progress_callback: Called with (current, total, filename).
-            to_mkv: Convert the MP4, M4V, MOV and TS videos to MKV (S.O.K
+            to_mkv: Convert the MP4, M4V, MOV, TS and AVI videos to MKV (S.O.K
                 Server, never with hard links); see remux.py.
             replacing: Source file -> the copy of the library it replaces
                 (better_version.py): that copy goes to the S.O.K trash first.
@@ -783,7 +790,8 @@ class VideoFileOperations(FileParsingMixin, FileValidationMixin):
                 )
                 continue
 
-            new_filename = self.generate_new_filename(movie, file, to_mkv)
+            convert = to_mkv and convertible(source_file)
+            new_filename = self.generate_new_filename(movie, file, convert)
             dest_file = os.path.join(dest_path, new_filename)
 
             if name_key(dest_file) in placed:
@@ -812,12 +820,12 @@ class VideoFileOperations(FileParsingMixin, FileValidationMixin):
             try:
                 if old_copy:
                     self._retire(old_copy, source_file, dest_file, dest_path)
-                backup_path = _place(
+                backup_path, dest_file = _place(
                     source_file,
                     dest_file,
                     backup_before_rename,
                     file_mode,
-                    to_mkv,
+                    convert,
                 )
                 if backup_path and log_operations:
                     logger.info("Backup created: %s", backup_path)
@@ -925,21 +933,31 @@ class VideoFileOperations(FileParsingMixin, FileValidationMixin):
 
 
 def _place(
-    source: str, destination: str, backup: bool, mode: str, to_mkv: bool
-) -> Optional[str]:
-    """Put a video at its new path: converted to MKV when asked and its
-    format is converted (never with a hard link), else moved, linked or
-    copied.
+    source: str, destination: str, backup: bool, mode: str, convert: bool
+) -> Tuple[Optional[str], str]:
+    """Put a video at its new path: converted to MKV when asked (never with a
+    hard link), else moved, linked or copied.
+
+    An AVI whose sound would not be in sync once converted keeps its format,
+    unless a file already has that name.
+
+    Returns:
+        The path of the backup made, or None, and the path of the video.
 
     Raises:
         OSError: As move_file, or RemuxError for a conversion that failed.
     """
     # The name kept its extension when no new name could be made.
-    if (
-        to_mkv
-        and mode != LINK
-        and convertible(source)
-        and destination.lower().endswith(MKV)
-    ):
-        return convert_to_mkv(source, destination, backup=backup, mode=mode)
-    return move_file(source, destination, backup=backup, mode=mode)
+    if convert and mode != LINK and destination.lower().endswith(MKV):
+        try:
+            return (
+                convert_to_mkv(source, destination, backup=backup, mode=mode),
+                destination,
+            )
+        except SoundError as exc:
+            kept = os.path.splitext(destination)[0] + os.path.splitext(source)[1]
+            if os.path.exists(kept):
+                raise
+            logger.warning("%s keeps its format: %s", source, exc)
+            destination = kept
+    return move_file(source, destination, backup=backup, mode=mode), destination

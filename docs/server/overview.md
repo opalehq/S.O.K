@@ -1008,8 +1008,8 @@ videos whose track languages were written), `warnings` (`{"file",
 
 With `convert_to_mkv` on, the `Renamer` passes `to_mkv` to the batches of
 movies and TV shows (`Settings.to_mkv()`: the setting, and a file mode other
-than `link`). The MP4, M4V, MOV and TS videos (`CONVERTIBLE_EXTENSIONS`; never
-AVI, whose sound goes out of sync) get `.mkv` in their new name, in the
+than `link`). The MP4, M4V, MOV, TS and AVI videos (`convertible()`; an AVI only
+when its sound is in sync, see below) get `.mkv` in their new name, in the
 preview too (`Searcher.new_names`), and `convert_to_mkv()` of
 `sok.file_operations.remux` puts them in place instead of `move_file`:
 
@@ -1029,6 +1029,20 @@ the error (`failed`), as a failed move. Without `mkvmerge` (the server run from
 source), the switch of Settings is greyed with why, and so is it in link mode:
 the MKV would be a new file, and the torrent would keep the old one.
 `SOK_MKVMERGE` can give the path of `mkvmerge`.
+
+An AVI has no timestamps, and its sound often drifts. `sok.file_operations.avi`
+reads the duration of each stream from the headers. The AVI is not converted,
+and is moved as an `.avi`, when:
+
+- its headers cannot be read, or it has more than one picture;
+- it has a stream that is neither picture nor sound (the subtitles of a DivX
+  file), or one that does not start with the file;
+- a sound and the picture end more than 2 seconds apart.
+
+Once converted, each sound of the MKV must last what the AVI said, half a second
+apart at most (the `tag_duration` statistics of `mkvmerge`). Else `SoundError`:
+the MKV is deleted and the batch moves the AVI as it is, unless a file already
+has that name. The preview then said `.mkv`; the result gives the real name.
 
 The history saves `converted` on the file. Undoing it deletes the MKV when the
 original is still there (a copy), else puts it back where the video was, with
