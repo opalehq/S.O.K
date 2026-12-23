@@ -4,7 +4,7 @@
 // operation to the history of the demo.
 
 import { ApiError } from "../lib/api";
-import type { ItemType } from "../lib/contents.svelte";
+import type { ItemDetails, ItemType } from "../lib/contents.svelte";
 import type { FoundSubtitles } from "../lib/addSubtitles";
 import type { Operation } from "../lib/history";
 import type { Candidate, Finding, LibrarySummary, Running } from "../lib/library.svelte";
@@ -349,6 +349,39 @@ export function createLibrary(context: DemoContext) {
     return { fixed: fixed.map((f) => f.id), left: {}, operation: operation.id };
   }
 
+  function renameByHand(one: ItemDetails, names: Record<string, string>) {
+    const renamed = new Map(
+      Object.entries(names).map(([path, name]) => [
+        path,
+        path.replace(/[^/]+(\.[^./]+)$/, (_, extension) => name + extension),
+      ]),
+    );
+    const id = `by-hand-${Date.now()}`;
+    context.history.unshift({
+      id,
+      date: context.local(new Date()),
+      kind: "by_hand",
+      media_type: "",
+      undone: false,
+      partly_undone: false,
+      auto: false,
+      covers: [],
+      files: [...renamed].map(([source, target], index) => ({
+        index,
+        source,
+        target,
+        mode: "move",
+        undone: false,
+        follows: null,
+      })),
+    });
+    const held = one.held.map((file) => ({ ...file, path: renamed.get(file.path) ?? file.path }));
+    items = items.map((other) => (other === one ? { ...one, held } : other));
+    findings = findings.filter((f) => !f.files.some((file) => renamed.has(file.path)));
+    context.publish("library", status());
+    return { renamed: renamed.size, problems: {}, operation: id };
+  }
+
   function choose(id: string, candidate: number | null, searched = false): string {
     const found = findings.find((f) => f.id === id);
     if (!found) throw new ApiError(404, "unknown_finding");
@@ -532,6 +565,15 @@ export function createLibrary(context: DemoContext) {
     if (path === "/api/library/items") {
       const type = query.get("media_type") as ItemType;
       return { items: of(type).map(listed) };
+    }
+    const naming = path.match(/^\/api\/library\/items\/([^/]+)\/names$/);
+    if (naming) {
+      const one = items.find(({ id }) => id === naming[1]);
+      if (!one) throw new ApiError(404, "unknown_item");
+      if (method === "POST") return renameByHand(one, body.names as Record<string, string>);
+      const { id, media_type, title, poster } = one;
+      const files = one.held.map((held) => ({ path: held.path, season: held.season, follow: 0 }));
+      return { id, media_type, title, poster, files };
     }
     const adding = path.match(/^\/api\/library\/items\/([^/]+)\/subtitles$/);
     if (adding && method === "GET") {

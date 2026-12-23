@@ -12,10 +12,13 @@
   import Analysis from "./Analysis.svelte";
   import History from "./History.svelte";
   import Library from "./Library.svelte";
+  import RenameByHand from "./RenameByHand.svelte";
   import MediaScreen from "./MediaScreen.svelte";
   import Settings from "./Settings.svelte";
 
   const page = $derived(pageOf(router.path));
+  // "/library/rename/<id>": the names of an item of the library.
+  const renaming = $derived(router.path.match(/^\/library\/rename\/([^/]+)$/)?.[1]);
 
   // The analysis and its progress, live, for every page.
   onMount(() => {
@@ -57,6 +60,8 @@
         <MediaScreen {page} />
       {:else if page.path === "/history"}
         <History />
+      {:else if renaming}
+        {#key renaming}<RenameByHand id={renaming} />{/key}
       {:else if page.path === "/library"}
         <Library />
       {:else}

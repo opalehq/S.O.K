@@ -22,7 +22,7 @@ from fastapi.testclient import TestClient
 from sok.core import name_patterns
 from sok.server import shelves
 from sok.server.app import create_app
-from sok.server.jobs import LIBRARY
+from sok.server.jobs import LIBRARY, Busy
 
 
 class Fake:
@@ -669,3 +669,122 @@ def test_a_renamed_file_is_not_read_again(client, folders, readings):
     check(client)
     check(client)
     assert readings == ["The Office S01E02.mkv"]
+
+
+# ------------------------------------------------------------- Names by hand
+
+
+@pytest.fixture
+def worlds(folders):
+    season = folders["tv"] / "Worlds" / "Saison 8 (2018)"
+    season.mkdir(parents=True)
+    for name in ("KT vs TL.mkv", "KT vs TL.fr.srt", "EDG vs MAD.mkv"):
+        (season / name).write_text(name)
+    return season
+
+
+def item_of(client, media_type, title):
+    items = client.get(f"/api/library/items?media_type={media_type}").json()["items"]
+    return next(item["id"] for item in items if item["title"] == title)
+
+
+def test_the_files_of_a_series_are_renamed_by_hand(client, worlds, readings):
+    check(client)
+    url = f"/api/library/items/{item_of(client, 'tv', 'Worlds')}/names"
+    kt, edg = worlds / "KT vs TL.mkv", worlds / "EDG vs MAD.mkv"
+
+    asked = client.get(url).json()
+    assert asked["title"] == "Worlds" and asked["media_type"] == "tv"
+    # The season is the one of the folder: the names tell none.
+    assert {(f["path"], f["season"], f["follow"]) for f in asked["files"]} == {
+        (str(kt), 8, 1),
+        (str(edg), 8, 0),
+    }
+
+    answer = client.post(url, json={"names": {str(kt): "KT 1-0 TL", str(edg): "EDG"}})
+    assert answer.status_code == 200, answer.json()
+    assert answer.json()["renamed"] == 2 and not answer.json()["problems"]
+    assert {p.name for p in worlds.iterdir()} == {
+        "KT 1-0 TL.mkv",
+        "KT 1-0 TL.fr.srt",
+        "EDG.mkv",
+    }
+    assert {f["path"] for f in client.get(url).json()["files"]} == {
+        str(worlds / "KT 1-0 TL.mkv"),
+        str(worlds / "EDG.mkv"),
+    }
+    operation = client.get("/api/history").json()["operations"][0]
+    assert (operation["id"], operation["kind"]) == (
+        answer.json()["operation"],
+        "by_hand",
+    )
+
+    client.post(f"/api/history/{operation['id']}/undo", json={})
+    assert {p.name for p in worlds.iterdir()} == {
+        "KT vs TL.mkv",
+        "KT vs TL.fr.srt",
+        "EDG vs MAD.mkv",
+    }
+
+
+def test_two_files_of_the_library_exchange_their_names(client, worlds, readings):
+    check(client)
+    url = f"/api/library/items/{item_of(client, 'tv', 'Worlds')}/names"
+    kt, edg = str(worlds / "KT vs TL.mkv"), str(worlds / "EDG vs MAD.mkv")
+    answer = client.post(url, json={"names": {kt: "EDG vs MAD", edg: "KT vs TL"}})
+    assert answer.json()["renamed"] == 2
+    assert {f["path"] for f in client.get(url).json()["files"]} == {kt, edg}
+    assert Path(kt).read_text() == "EDG vs MAD.mkv"
+
+
+def test_a_name_given_by_hand_is_left_by_the_checks(client, folders, readings):
+    summary = check(client)
+    dune = str(folders["movies"] / "dune.2021.1080p.web.mkv")
+    old = by_kind(summary)["name_format"]
+    assert old["ready"] and not old["left"]
+    url = f"/api/library/items/{item_of(client, 'movies', 'Dune')}/names"
+
+    client.post(url, json={"names": {dune: "dune.2021.my.cut"}})
+
+    # What the last check said of the old name is gone at once.
+    assert "name_format" not in by_kind(client.get("/api/library").json())
+    left = by_kind(check(client))["name_format"]
+    assert left["title"] == "dune.2021.my.cut.mkv" and left["left"]
+    # "Fix" does not touch it, even when asked.
+    answer = client.post("/api/library/fix", json={"ids": [left["id"]]}).json()
+    assert not answer["fixed"]
+    assert (folders["movies"] / "dune.2021.my.cut.mkv").exists()
+
+
+def test_wrong_names_by_hand(client, worlds, folders, readings):
+    check(client)
+    url = f"/api/library/items/{item_of(client, 'tv', 'Worlds')}/names"
+    kt, edg = str(worlds / "KT vs TL.mkv"), str(worlds / "EDG vs MAD.mkv")
+
+    answer = client.post(url, json={"names": {kt: "a/b", edg: "Good"}}).json()
+    assert answer == {"renamed": 0, "problems": {kt: "forbidden"}, "operation": None}
+    assert Path(edg).exists()
+
+    # Only the files of this series.
+    dune = str(folders["movies"] / "dune.2021.1080p.web.mkv")
+    answer = client.post(url, json={"names": {dune: "Mine"}})
+    assert (answer.status_code, answer.json()["detail"]) == (404, "unknown_file")
+    assert Path(dune).exists()
+
+    for method in ("get", "post"):
+        body = {"json": {"names": {}}} if method == "post" else {}
+        answer = getattr(client, method)("/api/library/items/nope/names", **body)
+        assert (answer.status_code, answer.json()["detail"]) == (404, "unknown_item")
+
+
+def test_names_by_hand_wait_for_the_other_jobs(client, worlds, readings, monkeypatch):
+    check(client)
+    url = f"/api/library/items/{item_of(client, 'tv', 'Worlds')}/names"
+    monkeypatch.setattr(client.app.state.jobs, "check", _busy)
+    answer = client.post(url, json={"names": {str(worlds / "KT vs TL.mkv"): "X"}})
+    assert (answer.status_code, answer.json()["detail"]) == (409, "scan_running")
+    assert (worlds / "KT vs TL.mkv").exists()
+
+
+def _busy(kind):
+    raise Busy("scan", kind)

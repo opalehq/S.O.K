@@ -120,6 +120,7 @@ export function lastRename(operations: Operation[], mediaType?: string): Operati
       (op) =>
         !op.undone &&
         op.kind !== "library" &&
+        op.kind !== "by_hand" &&
         op.kind !== "discard" &&
         op.kind !== "subtitle" &&
         (mediaType === undefined || op.media_type === mediaType),

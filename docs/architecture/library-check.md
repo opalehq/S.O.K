@@ -17,6 +17,7 @@ puts what it renames, and lists what to look at. It is the core of the
 | `sok/library/choices.py`        | `LibraryChoices`: the series and albums the user identified                          |
 | `sok/library/actions.py`        | `fix_findings()`, `purge_trash()`, `remember_choice()`: what the user validates      |
 | `sok/library/better_version.py` | `find_existing()`, `judge()`, `retire()`: a new copy against the one the library has |
+| `sok/library/by_hand.py`        | `rename_by_hand()`: the names the user writes                                        |
 | `sok/library/checks.py`         | `check_library()`: the inventory of each folder, then the checks                     |
 | `sok/library/contents.py`       | `list_contents()`: every movie, series, album and book held, with its quality        |
 | `sok/library/copies.py`         | The rules of a copy the library already has: its state, what a sort takes            |
@@ -375,6 +376,26 @@ Files are always moved, never copied or deleted, even when S.O.K hard
 links: a file of the library that is also the file of a torrent stays the
 torrent's, and a linked copy in the trash frees no space until it is
 emptied.
+
+## Names by hand
+
+`rename_by_hand()` gives files the names the user wrote (S.O.K Server), as one
+operation of the history (kind `by_hand`). A file keeps its folder and its
+extension; the files of the same name (`.srt`, `.nfo`) follow it, but never
+another video, nor when two videos share the name.
+
+- Every name is checked first, the ones of the files that follow too. With one
+  problem, nothing is renamed. The signs Windows refuses are refused on every
+  system, and two names that differ only by their capitals are one name: the
+  library may move to another disk.
+- Files can exchange their names, or shift their numbers by one: a file waits
+  until its place is free. In a circle, one file steps aside under another name,
+  which its move keeps (`Move.via`): undoing the operation steps aside the same
+  way. One file of an exchange cannot be undone alone, its place is taken.
+- Nothing is overwritten. When the system refuses a file, it stays, and so does
+  the one that waited for its place; the others are renamed.
+
+## The trash and the choices
 
 **The trash.** `.sok-trash/<date>/` in the destination folder of the file
 (or, for a new copy the user sent there, in its source folder), on the same

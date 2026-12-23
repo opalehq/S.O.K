@@ -91,7 +91,9 @@
   // The lead counts the renames only: not the fixes of the library check,
   // nor the copies sent to the trash, nor the subtitles added by hand.
   const renamesDone = $derived(
-    (operations ?? []).filter((op) => !["library", "discard", "subtitle"].includes(op.kind)),
+    (operations ?? []).filter(
+      (op) => !["library", "by_hand", "discard", "subtitle"].includes(op.kind),
+    ),
   );
   const oldest = $derived(
     renamesDone.reduce(
@@ -270,6 +272,9 @@
             "{n} empty folders removed",
           );
     }
+    if (op.kind === "by_hand") {
+      return tn("web_op_by_hand", n, "{n} file renamed by hand", "{n} files renamed by hand");
+    }
     if (op.kind === "discard") {
       return tn("web_op_discard", n, "{n} file put in the trash", "{n} files put in the trash");
     }
@@ -302,7 +307,7 @@
         folder: fromOf(op),
       });
     }
-    return op.kind === "library"
+    return op.kind === "library" || op.kind === "by_hand"
       ? t("web_op_library_in", "In {folder}", { folder: libraryFolder(op) })
       : t("web_from_to", "From {from} · to {to}", { from: fromOf(op), to: toOf(op) });
   }
@@ -361,7 +366,11 @@
   /** The facts of a fix of the library check. */
   function libraryFacts(op: Operation): Fact[] {
     const list: Fact[] = [
-      { label: t("web_fixed_by", "Fixed by"), value: t("web_by_you", "you") },
+      {
+        label:
+          op.kind === "by_hand" ? t("web_renamed_by", "Renamed by") : t("web_fixed_by", "Fixed by"),
+        value: t("web_by_you", "you"),
+      },
       { label: t("web_in", "In"), value: shortPath(libraryFolder(op)), title: libraryFolder(op) },
     ];
     const folders = op.removed_folders?.length ?? 0;
@@ -402,7 +411,7 @@
   const facts = $derived<Fact[]>(
     open && open.kind === "subtitle"
       ? addedFacts(open)
-      : open && open.kind === "library"
+      : open && (open.kind === "library" || open.kind === "by_hand")
         ? libraryFacts(open)
         : open && open.kind === "discard"
           ? [
@@ -610,7 +619,7 @@
 {#snippet fan(op: Operation, big: boolean)}
   {@const covers = op.covers?.length ? op.covers : [null]}
   {@const square = op.media_type === "music"}
-  {#if ["library", "discard", "subtitle"].includes(op.kind) && !op.covers?.length}
+  {#if ["library", "by_hand", "discard", "subtitle"].includes(op.kind) && !op.covers?.length}
     <!-- A fix of the library check: the drawing of the library; a subtitle
          added by hand: lines under a picture. -->
     <span
@@ -1140,11 +1149,13 @@
                 ? t("web_undo_rest", "Undo the rest")
                 : open.kind === "library"
                   ? t("web_undo_fix", "Undo this fix")
-                  : open.kind === "discard"
-                    ? t("web_undo_discard", "Put it back")
-                    : open.kind === "subtitle"
-                      ? t("web_undo_subtitle", "Remove this subtitle")
-                      : t("web_undo_this", "Undo this")}
+                  : open.kind === "by_hand"
+                    ? t("web_undo_by_hand", "Put the old names back")
+                    : open.kind === "discard"
+                      ? t("web_undo_discard", "Put it back")
+                      : open.kind === "subtitle"
+                        ? t("web_undo_subtitle", "Remove this subtitle")
+                        : t("web_undo_this", "Undo this")}
             </button>
           </div>
         {/if}

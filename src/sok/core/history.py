@@ -34,7 +34,7 @@ from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Union
 
 logger = logging.getLogger(__name__)
 
@@ -119,6 +119,9 @@ class Move:
     # "waiting", or why it could not be (MISSING, FAILED).
     track: Optional[int] = None
     removal: Optional[str] = None
+    # Two files renamed by hand exchanged their names: this one stepped aside
+    # under this path meanwhile, and does so again when they are undone.
+    via: Optional[str] = None
 
 
 @dataclass
@@ -204,6 +207,7 @@ class Journal:
         follows: Optional[str] = None,
         mode: str = MOVE,
         converted: bool = False,
+        via: Optional[str] = None,
     ) -> None:
         self.moves.append(
             Move(
@@ -213,6 +217,7 @@ class Journal:
                 follows=follows and str(follows),
                 mode=mode,
                 converted=converted,
+                via=via,
             )
         )
 
@@ -439,8 +444,12 @@ class HistoryStore:
                 ]
             # Last moved, first put back: a later file may have taken the
             # place of an earlier one.
+            aside: List[Move] = []
             for move in reversed(moves):
                 if move.undone:
+                    continue
+                if index is None and move.via and _step_aside(move):
+                    aside.append(move)
                     continue
                 original = os.path.exists(move.source)
                 if move.follows and move.embedded:
@@ -455,6 +464,15 @@ class HistoryStore:
                     if not move.follows:
                         gone = original and (move.mode != MOVE or move.converted)
                         self._added_follow(move, gone)
+            for move in aside:
+                reason = _come_back(move)
+                if reason:
+                    report.skipped.append((move, reason))
+                    continue
+                move.undone = True
+                report.restored.append(move)
+                if not move.follows:
+                    self._added_follow(move, False)
             if index is None and operation.removed_folders:
                 for folder in operation.removed_folders:
                     try:
@@ -542,6 +560,54 @@ def back_path(move: Move) -> str:
     return move.source
 
 
+def same_entry(path: Union[str, Path], other: Union[str, Path]) -> bool:
+    """Whether another path is this very file, on a disk that takes "heat" and
+    "Heat" for one name: renaming one into the other overwrites nothing."""
+    path, other = Path(path), Path(other)
+    if path == other or str(path).casefold() != str(other).casefold():
+        return False
+    try:
+        # Two hard links are one file too, but two names in the folder.
+        return os.path.samefile(path, other) and other.name not in os.listdir(
+            other.parent
+        )
+    except OSError:
+        return False
+
+
+def _step_aside(move: Move) -> bool:
+    """Free the place of a file that exchanged its name (Move.via), for the
+    one that goes back there."""
+    if not move.via or os.path.lexists(move.via) or not os.path.exists(move.source):
+        return False
+    try:
+        os.rename(move.target, move.via)
+    except OSError as exc:
+        logger.warning("Undo failed for %s: %s", move.target, exc)
+        return False
+    return True
+
+
+def _come_back(move: Move) -> Optional[str]:
+    """Put a file that stepped aside back at its source, or at its target
+    when the source is taken; return why, if so."""
+    assert move.via is not None
+    reason = OCCUPIED
+    for place in (move.source, move.target):
+        if os.path.lexists(place):
+            continue
+        try:
+            os.rename(move.via, place)
+        except OSError as exc:
+            logger.warning("Undo failed for %s: %s", move.via, exc)
+            reason = FAILED
+            continue
+        return None if place == move.source else reason
+    # Neither place is free: the history follows the file where it is.
+    move.target, move.via = move.via, None
+    return reason
+
+
 def _put_back(move: Move) -> Optional[str]:
     """Put a file back as it was; return why it could not be, if so.
 
@@ -571,7 +637,7 @@ def _put_back(move: Move) -> Optional[str]:
             remove = True
         elif os.path.exists(back):
             return OCCUPIED
-    elif os.path.exists(move.source):
+    elif os.path.exists(move.source) and not same_entry(move.target, move.source):
         if move.mode == MOVE or not _is_original(move):
             return OCCUPIED
         remove = True
