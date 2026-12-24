@@ -180,6 +180,7 @@ accepted it, which does not mean that the phone showed it.
 
 | Error                      | When                                                               |
 | -------------------------- | ------------------------------------------------------------------ |
+| `403` `https_only`         | The address of the relay starts with `http://`: it only takes `https://` |
 | `409` `push_off`           | The server has no relay                                            |
 | `409` `no_push_address`    | The phone gave no address, or it was forgotten: send it again      |
 | `410` `phone_gone`         | Apple or Google no longer knows this address; it is forgotten      |

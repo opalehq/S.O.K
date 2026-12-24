@@ -335,6 +335,7 @@ def test_a_wrong_relay_address(client):
 @pytest.mark.parametrize(
     "status, code, wait, given",
     [
+        (403, "https_only", None, None),
         (410, "phone_gone", None, None),
         (413, "too_large", None, None),
         (422, "invalid", None, None),
@@ -673,7 +674,12 @@ def test_unavailable_is_tried_once_more(client, relay):
 
 
 @pytest.mark.parametrize(
-    "refusal", [(501, "platform_off", None), (422, "invalid", None)]
+    "refusal",
+    [
+        (501, "platform_off", None),
+        (422, "invalid", None),
+        (403, "https_only", None),
+    ],
 )
 def test_other_refusals_are_not_tried_again(client, relay, refusal):
     link(client)

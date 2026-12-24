@@ -84,6 +84,8 @@ ADDED = ("sorted", "better_version")
 
 # The refusals of the relay: code -> status.
 REFUSALS = {
+    # The address of the relay starts with http://, and it wants https://.
+    "https_only": 403,
     "phone_gone": 410,
     "too_large": 413,
     "invalid": 422,
