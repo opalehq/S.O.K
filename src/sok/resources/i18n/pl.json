@@ -2087,5 +2087,7 @@
     "web_phone_linked_on": "Połączony {date}. Po usunięciu nie otworzy już S.O.K.",
     "web_phone_remove": "Usuń ten telefon",
     "web_error_invalid_name": "Podaj nazwę o długości do 60 znaków.",
+    "web_push_relay": "Przekaźnik powiadomień",
+    "web_push_relay_hint": "Przekazuje powiadomienia do aplikacji: co się stało i ile, nigdy tytuł ani nazwę pliku. Gdy pole jest puste, telefony ich nie dostają.",
     "web_error_unknown_phone": "Ten telefon jest już usunięty."
 }

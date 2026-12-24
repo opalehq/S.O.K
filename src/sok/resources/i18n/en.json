@@ -1900,5 +1900,7 @@
     "web_phone_linked_on": "Linked on {date}. Once removed, it can no longer open S.O.K.",
     "web_phone_remove": "Remove this phone",
     "web_error_invalid_name": "Give a name of 60 characters or less.",
+    "web_push_relay": "Notification relay",
+    "web_push_relay_hint": "It passes notifications on to the app: what happened and how many, never a title or a file name. Empty, the phones get none.",
     "web_error_unknown_phone": "This phone is already removed."
 }

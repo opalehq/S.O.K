@@ -1900,5 +1900,7 @@
     "web_phone_linked_on": "Vinculado el {date}. Una vez quitado, ya no puede abrir S.O.K.",
     "web_phone_remove": "Quitar este teléfono",
     "web_error_invalid_name": "Indica un nombre de 60 caracteres como máximo.",
+    "web_push_relay": "Relé de notificaciones",
+    "web_push_relay_hint": "Transmite las notificaciones a la app: qué ha pasado y cuánto, nunca un título ni un nombre de archivo. Vacío, los teléfonos no reciben ninguna.",
     "web_error_unknown_phone": "Este teléfono ya se ha quitado."
 }

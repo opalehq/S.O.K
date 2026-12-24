@@ -1900,5 +1900,7 @@
     "web_phone_linked_on": "Verbunden am {date}. Einmal entfernt, kann es S.O.K nicht mehr öffnen.",
     "web_phone_remove": "Dieses Telefon entfernen",
     "web_error_invalid_name": "Gib einen Namen mit höchstens 60 Zeichen an.",
+    "web_push_relay": "Relais für Mitteilungen",
+    "web_push_relay_hint": "Es leitet Mitteilungen an die App weiter: was passiert ist und wie viel, nie einen Titel oder Dateinamen. Ist es leer, bekommen die Telefone keine.",
     "web_error_unknown_phone": "Dieses Telefon ist schon entfernt."
 }

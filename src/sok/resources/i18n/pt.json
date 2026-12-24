@@ -1900,5 +1900,7 @@
     "web_phone_linked_on": "Ligado a {date}. Depois de removido, já não pode abrir o S.O.K.",
     "web_phone_remove": "Remover este telemóvel",
     "web_error_invalid_name": "Indica um nome com 60 caracteres no máximo.",
+    "web_push_relay": "Retransmissor de notificações",
+    "web_push_relay_hint": "Transmite as notificações à app: o que aconteceu e quanto, nunca um título nem um nome de ficheiro. Vazio, os telemóveis não recebem nenhuma.",
     "web_error_unknown_phone": "Este telemóvel já foi removido."
 }

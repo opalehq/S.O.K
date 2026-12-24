@@ -1900,5 +1900,7 @@
     "web_phone_linked_on": "Relié le {date}. Une fois retiré, il ne peut plus ouvrir S.O.K.",
     "web_phone_remove": "Retirer ce téléphone",
     "web_error_invalid_name": "Donne un nom de 60 caractères au plus.",
+    "web_push_relay": "Relais des notifications",
+    "web_push_relay_hint": "Il transmet les notifications à l'app : ce qui s'est passé et combien, jamais un titre ni un nom de fichier. Vide, les téléphones n'en reçoivent pas.",
     "web_error_unknown_phone": "Ce téléphone est déjà retiré."
 }

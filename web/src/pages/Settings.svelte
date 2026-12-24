@@ -498,6 +498,16 @@
     publicUrl = null;
   }
 
+  // The relay of the notifications of the phones, while typed.
+  let pushRelay = $state<string | null>(null);
+
+  async function savePushRelay() {
+    if (pushRelay !== null && pushRelay.trim() !== data?.settings.push_relay_url) {
+      await save({ settings: { push_relay_url: pushRelay.trim() } });
+    }
+    pushRelay = null;
+  }
+
   async function saveLowDisk() {
     const value = Number(lowDisk);
     if (lowDisk !== null && Number.isInteger(value) && value !== data?.settings.low_disk_gb) {
@@ -1818,6 +1828,25 @@
             ontoggle={toggle}
             address={String(data.settings.public_url || location.origin)}
           />
+          <div class="mt-4">
+            <Line label={t("web_push_relay", "Notification relay")}>
+              <input
+                type="url"
+                class="field h-7 w-[230px] min-w-0 px-2.5 font-mono text-[13px]"
+                value={pushRelay ?? data.settings.push_relay_url ?? ""}
+                placeholder="https://relay.example.com"
+                oninput={(event) => (pushRelay = event.currentTarget.value)}
+                onchange={savePushRelay}
+                aria-label={t("web_push_relay", "Notification relay")}
+              />
+            </Line>
+            {@render hint(
+              t(
+                "web_push_relay_hint",
+                "It passes notifications on to the app: what happened and how many, never a title or a file name. Empty, the phones get none.",
+              ),
+            )}
+          </div>
         </div>
       </section>
 
