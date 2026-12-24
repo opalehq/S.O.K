@@ -1539,7 +1539,7 @@
           <Line label={t("web_public_url", "Address of S.O.K Server")}>
             <input
               type="url"
-              class="field h-7 w-[230px] max-w-full px-2.5 font-mono text-[13px]"
+              class="field h-7 w-[230px] min-w-0 px-2.5 font-mono text-[13px]"
               value={publicUrl ?? data.settings.public_url ?? ""}
               placeholder="https://sok.example.com"
               oninput={(event) => (publicUrl = event.currentTarget.value)}
