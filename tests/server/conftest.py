@@ -12,6 +12,7 @@ import pytest
 
 from sok.config import config_manager
 from sok.config.api_registry import get_all_env_vars
+from sok.server.settings import SERVER_SETTINGS
 
 
 @pytest.fixture(autouse=True)
@@ -32,6 +33,8 @@ def config_folder(tmp_path, monkeypatch):
         monkeypatch.delenv(name, raising=False)
     # No interface, even when web/dist is built: a test gives its own.
     monkeypatch.setenv("SOK_WEB_DIR", str(tmp_path / "no-web"))
+    # Never the real relay: a test gives its own.
+    monkeypatch.setitem(SERVER_SETTINGS, "push_relay_url", "")
     config_manager.reset_config_manager()
     yield folder
     config_manager.reset_config_manager()

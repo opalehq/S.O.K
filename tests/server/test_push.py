@@ -12,6 +12,7 @@
 contract does not name."""
 
 import asyncio
+import contextlib
 import json
 import threading
 import time
@@ -24,7 +25,10 @@ from sok.library.better_version import BETTER, CHECKING, NOT_BETTER, Quality, Ve
 from sok.library.copies import verdict_to_dict
 from sok.server import push as pushing
 from sok.server.app import create_app
+from sok.server.settings import SERVER_SETTINGS
 
+# Read before conftest.py empties it for each test.
+DEFAULT_RELAY = SERVER_SETTINGS["push_relay_url"]
 TOKEN = "00fc13adff785122b4ad28809a3420982341241421348097878e577c991de8f0"
 OTHER = "ab" * 32
 ALL = ["sorted", "to_check", "problems", "library"]
@@ -323,6 +327,77 @@ def test_without_a_relay_nothing_goes(client, relay):
     assert (answer.status_code, answer.json()["detail"]) == (409, "push_off")
     send(client, {"event": "low_disk"}, sorted_files(1))
     assert relay.received == [] and client.waits.asked == []
+
+
+@pytest.fixture
+def new_server(tmp_path, monkeypatch):
+    """Start a server that nobody set up, with the real default, and what it
+    would send: nothing leaves this computer."""
+    monkeypatch.setitem(SERVER_SETTINGS, "push_relay_url", DEFAULT_RELAY)
+    sent = []
+
+    async def record(url, body):
+        sent.append((url, body["event"]))
+
+    @contextlib.contextmanager
+    def start():
+        with TestClient(create_app(tmp_path)) as client:
+            client.app.state.push._send = record
+            client.app.state.push._sleep = client.waits = Waits()
+            account = {"username": "william", "password": "correct horse"}
+            if client.post("/api/setup", json=account).status_code >= 400:
+                client.post("/api/login", json=account)
+            yield client
+
+    return start, sent
+
+
+def relay_of(client):
+    return client.get("/api/settings").json()["settings"]["push_relay_url"]
+
+
+def test_the_relay_of_opale_is_the_default(new_server):
+    start, sent = new_server
+    with start() as client:
+        assert relay_of(client) == "https://push.opalehq.dev"
+        phone = link(client)
+        assert phone("GET", "/api/phone").json()["push"] is True
+        assert phone("POST", "/api/phone/push/test").status_code == 204
+    assert sent == [("https://push.opalehq.dev/v1/push", "test")]
+
+
+def test_nothing_goes_until_a_phone_asks_for_it(new_server):
+    start, sent = new_server
+    with start() as client:
+        events = ({"event": "low_disk"}, sorted_files(1))
+        send(client, *events)
+        phone = link(client, topics=None)
+        row(client, "new", "ambiguous")
+        passed(client, set())
+        send(client, *events)
+        answer = phone("POST", "/api/phone/push/test")
+        assert answer.json()["detail"] == "no_push_address"
+        end_waits(client)
+        assert sent == []
+        # The same, once the phone gave its address: it goes.
+        phone("PUT", json=address())
+        send(client, {"event": "low_disk"})
+    assert [event for _url, event in sent] == ["low_disk"]
+
+
+def test_an_emptied_relay_stays_empty(new_server):
+    start, sent = new_server
+    with start() as client:
+        link(client)
+        client.patch("/api/settings", json={"settings": {"push_relay_url": " "}})
+        assert relay_of(client) == ""
+    with start() as client:
+        assert relay_of(client) == ""
+        # The phone kept its address: only the relay is missing.
+        assert len(client.app.state.push._addresses()) == 1
+        send(client, {"event": "low_disk"}, sorted_files(1))
+        assert client.waits.asked == []
+    assert sent == []
 
 
 def test_a_wrong_relay_address(client):

@@ -1834,7 +1834,7 @@
                 type="url"
                 class="field h-7 w-[230px] min-w-0 px-2.5 font-mono text-[13px]"
                 value={pushRelay ?? data.settings.push_relay_url ?? ""}
-                placeholder="https://relay.example.com"
+                placeholder="https://push.opalehq.dev"
                 oninput={(event) => (pushRelay = event.currentTarget.value)}
                 onchange={savePushRelay}
                 aria-label={t("web_push_relay", "Notification relay")}

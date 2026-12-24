@@ -11,7 +11,7 @@
 """The notifications of the linked phones, through the relay of Opale.
 
 Apple and Google only take what the publisher of the app signs: the relay
-(the push_relay_url setting, empty: nothing is sent) holds the keys. It gets
+(the push_relay_url setting; emptied, nothing is sent) holds the keys. It gets
 the address of the phone, an event and numbers, and writes the sentence
 itself: no title, file name or folder ever leaves the server.
 

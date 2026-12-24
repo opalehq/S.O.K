@@ -111,8 +111,9 @@ SERVER_SETTINGS: Dict[str, Any] = {
     # for the links of the notifications; empty: no links.
     "public_url": "",
     # The address of the relay that passes the notifications on to Apple and
-    # Google, for the linked phones (server/push.py); empty: none is sent.
-    "push_relay_url": "",
+    # Google, for the linked phones (server/push.py): the one of Opale, until
+    # the user gives another. Emptied, it stays empty and none is sent.
+    "push_relay_url": "https://push.opalehq.dev",
     # Tell when a disk of the folders has less free room than this, in GB;
     # 0: never (server/notify.py).
     "low_disk_gb": 50,

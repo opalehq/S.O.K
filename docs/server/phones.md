@@ -102,8 +102,9 @@ name has 1 to 60 characters.
 
 `language` is the one of the server's interface; `file_mode` is `move`, `copy`
 or `link` (a hard link), to say what a sort does to the original. `push` says
-whether the server can send [notifications](#notifications): it is `true` when
-the owner set a relay, and missing on a server that cannot.
+whether the server can send [notifications](#notifications): it is `true`
+unless the owner emptied the address of the relay, and missing on an older
+server.
 
 | Error                   | When                                                                        |
 | ----------------------- | --------------------------------------------------------------------------- |
@@ -131,10 +132,18 @@ goes through a relay, which holds the keys:
 app  --(its push address)-->  S.O.K Server  --(event, numbers)-->  relay  -->  Apple or Google  -->  phone
 ```
 
-The relay gets the push address, the language, an event and numbers, and writes
-the sentence itself. No title, file name, folder or server name leaves the
-server. The owner sets its address in Settings, Phones (`push_relay_url`);
-empty, which is the default, nothing is sent.
+The relay gets the push address of the phone and its platform, its language, an
+event, numbers and sometimes a media type (`movies`), and writes the sentence
+itself. No title, file name, folder or server name goes through it. Like any
+site, it sees the IP address of the server while it answers.
+
+- **Its address** is `push_relay_url`, in Settings, Phones. The default is the
+  relay of Opale, `https://push.opalehq.dev`: there is nothing to set.
+- **To turn the notifications off**, empty the field: it stays empty, after a
+  restart too, and nothing is sent to any phone. The field then shows the
+  default in grey, to type it again.
+- **Nothing is sent to the relay** until a linked phone turns its notifications
+  on in the app, which gives the server its push address.
 
 ### `PUT /api/phone/push`
 
@@ -181,7 +190,7 @@ accepted it, which does not mean that the phone showed it.
 | Error                      | When                                                               |
 | -------------------------- | ------------------------------------------------------------------ |
 | `403` `https_only`         | The address of the relay starts with `http://`: it only takes `https://` |
-| `409` `push_off`           | The server has no relay                                            |
+| `409` `push_off`           | The owner emptied the address of the relay                         |
 | `409` `no_push_address`    | The phone gave no address, or it was forgotten: send it again      |
 | `410` `phone_gone`         | Apple or Google no longer knows this address; it is forgotten      |
 | `413` `too_large`, `422` `invalid` | The relay refused the message                              |

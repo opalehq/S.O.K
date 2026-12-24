@@ -619,7 +619,8 @@ interface at each change and sends the `/api` requests to the server.
   default, `auto_sort_minutes`, 5 by default, from 1 to 1440, and
   `free_space_margin_gb`, 1 by default, from 0 to 10000, `public_url`, empty
   by default (`http://` or `https://`, without its last `/`),
-  `push_relay_url`, the same, `low_disk_gb`,
+  `push_relay_url`, `https://push.opalehq.dev` by default (empty: the phones are
+  not notified, see [Phones](/server/phones/#notifications)), `low_disk_gb`,
   50 by default, from 0 to 100000, and
   `convert_to_mkv`, `fill_track_languages` and `write_metadata`, off by
   default, `unsure_languages`, `sort` by default, `library_weekly`, on by
@@ -1761,7 +1762,9 @@ settings (`NOTIFY_EVENTS`):
 - **The linked phones** are not a target of the settings: each one chooses its
   topics in the app. `Notifier.send()` gives every event to `PhonePush`
   (`server/push.py`), which keeps those a phone is told of. What waits for an
-  answer (`to_check`) is told to the phones only (see
+  answer (`to_check`) is told to the phones only. The relay gets the push
+  address and the language of the phone, an event and numbers, never a title
+  nor a file name; an empty `push_relay_url` turns it off (see
   [Phones](/server/phones/#notifications)).
 
 ## History
