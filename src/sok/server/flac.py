@@ -31,7 +31,7 @@ import asyncio
 import json
 import logging
 from pathlib import Path
-from typing import Any, List, Optional, Set, Tuple
+from typing import Any, Callable, List, Optional, Set, Tuple
 
 from sok.server.db import Database
 from sok.server.events import EventBus
@@ -57,6 +57,8 @@ class FlacReader:
         self._again = False
         self._stopping = False
         self.progress: Optional[Tuple[int, int]] = None
+        # Called on the loop once rows were compared again, their sound read.
+        self.on_read: Optional[Callable[[], None]] = None
 
     def attach(self) -> None:
         """Listen to the comparisons of the searcher (from the event loop),
@@ -169,6 +171,8 @@ class FlacReader:
     def _compare(self, ids: List[int]) -> None:
         # Comparing calls on_copies: what it finds is read in the next round.
         self._searcher.refresh_copies(ids, release=True)
+        if self._loop is not None and self.on_read is not None:
+            self._loop.call_soon_threadsafe(self.on_read)
 
     def _publish_threadsafe(self, done: int, total: int) -> None:
         if self._loop is not None:

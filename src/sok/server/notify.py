@@ -46,6 +46,10 @@ With the address of the server (public_url), each event carries "url": the
 page of S.O.K Server it is about. What a message says, and how each
 service shows it, is in notify_render.py.
 
+The linked phones are not a target of the settings: each one chose its own
+topics in the app. send() gives each event to server/push.py too, which
+keeps those a phone is told of.
+
 A target that fails is logged and does not stop the others, nor the rename.
 """
 
@@ -68,6 +72,7 @@ from sok.server import notify_render as render
 from sok.config.config_manager import ConfigManager
 from sok.server.db import Database
 from sok.server.disks import disks
+from sok.server.push import PhonePush
 from sok.server.settings import (
     MEDIA_TYPES,
     NOTIFY_TARGETS,
@@ -249,6 +254,7 @@ class Notifier:
         mail: Callable[[Mail], None] = send_mail,
         apprise: Callable[..., bool] = apprise_notify,
         get_json: GetJson = http_get_json,
+        push: Optional[PhonePush] = None,
     ) -> None:
         self._settings = settings
         self._config = config
@@ -259,6 +265,7 @@ class Notifier:
         self._mail = mail
         self._apprise = apprise
         self._get_json = get_json
+        self._push = push
         self._disks_at: Optional[float] = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         # The notifications on their way: a task needs a reference.
@@ -337,6 +344,8 @@ class Notifier:
             it failed.
         """
         event = self._complete(event)
+        if self._push is not None:
+            self._push.event(event)
         prefs = self._settings.notify_prefs()
         now = self._now()
         results: Dict[str, Optional[str]] = {}
@@ -427,6 +436,9 @@ class Notifier:
                     items[item] = {"left": 0, "free": wait["free"]}
                 items[item]["left"] += wait["left"]
             told: List[str] = list(state.get("no_room") or [])
+            if self._push is not None and any(item not in told for item in items):
+                # A phone is told once, of all that wait.
+                self._push.no_room(len(items))
             for item, wait in items.items():
                 if item not in told:
                     events.append(

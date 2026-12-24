@@ -70,6 +70,9 @@ WITHOUT_LOGIN = {
     "POST /api/phone/link",
     "GET /api/phone",
     "DELETE /api/phone",
+    "PUT /api/phone/push",
+    "DELETE /api/phone/push",
+    "POST /api/phone/push/test",
 }
 
 
@@ -240,6 +243,7 @@ def test_the_app_reads_the_server_before_and_after_the_link(client):
         "app_api",
         "language",
         "file_mode",
+        "push",
     }
 
 

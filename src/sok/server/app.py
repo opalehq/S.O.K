@@ -55,6 +55,7 @@ from sok.server.jobs import Jobs
 from sok.server.library import Library
 from sok.server.notify import Notifier
 from sok.server.phones import Phones
+from sok.server.push import PhonePush
 from sok.server.renames import Renamer
 from sok.server.scans import Scans
 from sok.server.search import Searcher
@@ -93,7 +94,10 @@ def create_app(folder: Optional[Path] = None) -> FastAPI:
         app.state.history = History(db)
         app.state.searcher = Searcher(db, config, app.state.settings, app.state.history)
         app.state.jobs = Jobs()
-        app.state.notifier = Notifier(app.state.settings, config, db=db)
+        app.state.push = PhonePush(db, app.state.settings)
+        app.state.notifier = Notifier(
+            app.state.settings, config, db=db, push=app.state.push
+        )
         app.state.searcher.on_better = (
             lambda media_type, names, posters: app.state.notifier.better_version(
                 media_type, names, replaced=False, posters=posters
@@ -123,6 +127,7 @@ def create_app(folder: Optional[Path] = None) -> FastAPI:
             app.state.renamer,
             app.state.jobs,
             app.state.events,
+            push=app.state.push,
         )
         app.state.library = Library(
             db,
@@ -141,6 +146,7 @@ def create_app(folder: Optional[Path] = None) -> FastAPI:
         app.state.flac = FlacReader(
             db, app.state.searcher, app.state.events, app.state.history
         )
+        app.state.flac.on_read = app.state.push.sound_read
         app.state.flac.attach()
         app.state.renamer.on_unread = app.state.flac.start
         # The subtitles the sorted videos lack, downloaded beside the jobs.
@@ -169,6 +175,7 @@ def create_app(folder: Optional[Path] = None) -> FastAPI:
             await app.state.flac.stop()
             await app.state.seedbox.stop()
             await app.state.library.close()
+            await app.state.push.stop()
             for task in tasks:
                 task.cancel()
             for task in tasks:

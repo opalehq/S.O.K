@@ -49,6 +49,7 @@ from sok.server.db import Database
 from sok.server.events import EventBus
 from sok.server.history import unchanged
 from sok.server.jobs import Jobs
+from sok.server.push import PhonePush
 from sok.server.renames import RenameError, Renamer
 from sok.server.scans import ScanError, Scans
 from sok.server.settings import MEDIA_TYPES, Settings
@@ -169,7 +170,9 @@ class Watcher:
         jobs: Jobs,
         events: EventBus,
         clock: Callable[[], float] = time.monotonic,
+        push: Optional[PhonePush] = None,
     ) -> None:
+        self._push = push
         self._db = db
         self._settings = settings
         self._scans = scans
@@ -332,6 +335,7 @@ class Watcher:
             "renamed": 0,
             "errors": [],
         }
+        before = self._waiting()
         try:
             run["scan"] = self._scans.start(auto=True)
         except ScanError as exc:
@@ -345,6 +349,7 @@ class Watcher:
             run["errors"].append(error)
         await self._rename(run, {m: self._ready_rows(m, finished) for m in MEDIA_TYPES})
         self._save(run)
+        self._tell_phones(before)
 
     async def _sort_released(self, released: Dict[str, List[int]]) -> None:
         """Rename the rows the user made Ready since the last check, without
@@ -355,8 +360,19 @@ class Watcher:
             "renamed": 0,
             "errors": [],
         }
+        before = self._waiting()
         await self._rename(run, released)
         self._save(run)
+        self._tell_phones(before)
+
+    def _waiting(self) -> Set[str]:
+        """What waits for the user before a pass: seen or told already."""
+        return self._push.waiting() if self._push is not None else set()
+
+    def _tell_phones(self, before: Set[str]) -> None:
+        """Tell the phones what the pass left for the user."""
+        if self._push is not None:
+            self._push.passed(before)
 
     async def _rename(self, run: Dict[str, Any], rows: Dict[str, List[int]]) -> None:
         """Rename rows, tab by tab, into the run; each row is tried once:

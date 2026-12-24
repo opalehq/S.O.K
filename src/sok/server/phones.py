@@ -14,7 +14,8 @@ A logged-in user makes a code, shown as a QR code and as text, which works
 once and for CODE_MINUTES minutes. The app gives it back with the name of the
 phone, and gets a token of its own: valid until the phone is removed, here or
 by the app. The database only holds the SHA-256 of the token; the code stays
-in memory, so a restart forgets it.
+in memory, so a restart forgets it. Its row also holds where to notify it
+(server/push.py), gone with it.
 
 What a phone can do is decided by the routes (for_phones in api/auth.py).
 """

@@ -236,6 +236,10 @@ MIGRATIONS: List[str] = [
         last_seen TEXT NOT NULL
     );
     """,
+    # Where to notify a phone, and of what (server/push.py).
+    """
+    ALTER TABLE phones ADD COLUMN push TEXT;
+    """,
 ]
 
 

@@ -70,7 +70,7 @@ the page asks for an address the phone can open.
 Without a token.
 
 ```json
-{ "status": "ok", "version": "1.9.0", "db": 20, "app_api": 1 }
+{ "status": "ok", "version": "1.9.0", "db": 21, "app_api": 1 }
 ```
 
 `app_api` is missing before the phones existed (1.8.0 and older): the server is
@@ -95,12 +95,15 @@ name has 1 to 60 characters.
   "version": "1.9.0",
   "app_api": 1,
   "language": "fr",
-  "file_mode": "link"
+  "file_mode": "link",
+  "push": true
 }
 ```
 
 `language` is the one of the server's interface; `file_mode` is `move`, `copy`
-or `link` (a hard link), to say what a sort does to the original.
+or `link` (a hard link), to say what a sort does to the original. `push` says
+whether the server can send [notifications](#notifications): it is `true` when
+the owner set a relay, and missing on a server that cannot.
 
 | Error                   | When                                                                        |
 | ----------------------- | --------------------------------------------------------------------------- |
@@ -115,7 +118,112 @@ changed, since the owner can rename the phone in the settings.
 
 ### `DELETE /api/phone`
 
-"Forget this server": the phone removes its own access. `204`, without a body.
+"Forget this server": the phone removes its own access, and its push address
+with it. `204`, without a body.
+
+## Notifications
+
+The phone is told of what happened without its user, even with the app closed.
+Apple and Google only take what the publisher of the app signs, so the server
+goes through a relay, which holds the keys:
+
+```text
+app  --(its push address)-->  S.O.K Server  --(event, numbers)-->  relay  -->  Apple or Google  -->  phone
+```
+
+The relay gets the push address, the language, an event and numbers, and writes
+the sentence itself. No title, file name, folder or server name leaves the
+server. The owner sets its address in Settings, Phones (`push_relay_url`);
+empty, which is the default, nothing is sent.
+
+### `PUT /api/phone/push`
+
+Keeps the push address of the phone, or replaces it. `204`. Send it each time
+the app opens, and when Apple or Google changes it.
+
+```json
+{
+  "platform": "apple",
+  "token": "00fc13adff78...",
+  "language": "fr",
+  "topics": ["sorted", "to_check", "problems", "library"]
+}
+```
+
+- `platform`: `apple`, `apple_sandbox` (an app built for development) or
+  `google`.
+- `token`: what Apple or Google gave the app, 2048 characters at most, without
+  a space.
+- `language`: the one of the sentences, 35 characters at most. The relay reads
+  one it does not know as English.
+- `topics`: what the user wants to be told of. One that the server does not know
+  is ignored; an empty list sends nothing but the test.
+
+A wrong field answers `422`. The address is accepted without a relay too, and
+used once there is one.
+
+| Topic      | Events                                                                          |
+| ---------- | ------------------------------------------------------------------------------- |
+| `sorted`   | `sorted`: files sorted automatically, those of a minute together                |
+| `to_check` | `to_check`: new items need an answer; `better_version`: better copies wait for a choice |
+| `problems` | `no_space`, `low_disk`, `seedbox_problem`, `seedbox_back`, `seedbox_no_room`    |
+| `library`  | `library_checked`: the weekly check ended                                       |
+
+### `DELETE /api/phone/push`
+
+Forgets the address. `204`, also when there was none.
+
+### `POST /api/phone/push/test`
+
+Sends the `test` event now, whatever the topics. `204` when Apple or Google
+accepted it, which does not mean that the phone showed it.
+
+| Error                      | When                                                               |
+| -------------------------- | ------------------------------------------------------------------ |
+| `409` `push_off`           | The server has no relay                                            |
+| `409` `no_push_address`    | The phone gave no address, or it was forgotten: send it again      |
+| `410` `phone_gone`         | Apple or Google no longer knows this address; it is forgotten      |
+| `413` `too_large`, `422` `invalid` | The relay refused the message                              |
+| `429` `too_many`           | Too many notifications: wait for `Retry-After` seconds             |
+| `501` `platform_off`       | The relay does not serve this platform                             |
+| `503` `unavailable`        | The relay, Apple or Google does not answer; `Retry-After` in seconds |
+
+### What is sent, and when
+
+- **Only what happened without the user.** A sort, an analysis or a check of the
+  library started from the app or the web is not told. What waits for an answer
+  is looked at before and after each pass of the automatic sorting: only what is
+  new after it is told, so nothing goes with the automatic sorting off.
+- **`sorted`** counts the files. It has a `media` when they are all of one type.
+  New items to check in the same minute go with it, as `waiting`, to a phone
+  that follows both topics.
+- **`to_check`** counts all that waits, as the page To sort does, better copies
+  included. An item that only waits for its better copy does not send it.
+- **`better_version`** counts the files of the new better copies, a music track
+  once its sound is read. A copy replaced automatically is only part of
+  `sorted`.
+- **No summary and no quiet hours**: the settings of the other
+  [notifications](/server/overview/#notifications) do not apply to phones. iOS
+  and Android have their own.
+
+### The address
+
+- It is kept in `phones.push`, encrypted like the password of the seedbox. No
+  route gives it back, and the logs never hold it.
+- It is forgotten when the phone is removed or unlinked, and when the relay
+  answers `phone_gone`, unless the app replaced it meanwhile. A phone linked a
+  second time takes its address from the first one, not to be told twice.
+
+### When the relay refuses
+
+A notification is sent in the background, with 30 seconds to answer: it never
+stops a sort. After `429`, the phone waits for `Retry-After` seconds; meanwhile a
+newer state replaces the older one, files sorted are added up, and what waits
+for an answer is counted again before it goes. After `503`, or without a
+connection, it is tried once more. Any other refusal, and a relay that takes
+more than 30 seconds, loses the notification. An answer that is not one of the
+relay counts as `unavailable`, and a redirection is not followed. What waits is
+in memory only: a restart loses it.
 
 ## What a phone can call
 
@@ -321,6 +429,7 @@ in between.
 | --------------------------------------------- | --------------------------------------------------------------------- |
 | `server/phones.py`                            | `Phones`: the code, the tokens, the names; `APP_API`                  |
 | `server/api/phones.py`                        | The routes of the settings (`/api/phones`) and of the app (`/api/phone`) |
+| `server/push.py`                              | `PhonePush`: the push addresses, what each phone is told, the sending to the relay |
 | `server/api/auth.py`                          | `for_phones`, `require_phone`, and the refusal in `require_login`     |
 | `web/src/components/settings/Phones.svelte`   | Settings, Phones                                                      |
 | `web/src/lib/phones.svelte.ts`                | The list, kept live by the `phones` event, and the text of the QR code (drawn by [uqr](https://github.com/unjs/uqr)) |

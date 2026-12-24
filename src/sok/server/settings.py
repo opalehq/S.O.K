@@ -110,10 +110,15 @@ SERVER_SETTINGS: Dict[str, Any] = {
     # The address of S.O.K Server seen from outside (https://sok.example),
     # for the links of the notifications; empty: no links.
     "public_url": "",
+    # The address of the relay that passes the notifications on to Apple and
+    # Google, for the linked phones (server/push.py); empty: none is sent.
+    "push_relay_url": "",
     # Tell when a disk of the folders has less free room than this, in GB;
     # 0: never (server/notify.py).
     "low_disk_gb": 50,
 }
+# The addresses among them: http:// or https://, or empty.
+URL_SETTINGS = ("public_url", "push_relay_url")
 UNSURE_LANGUAGES = ("sort", "wait_audio", "wait_all")
 
 # The seedbox (server/seedbox.py), kept as one JSON object in the options
@@ -498,7 +503,7 @@ class Settings:
             }
         for field in NOTIFY_SECRETS:
             if field in values:
-                values[field] = self._decrypt(values[field])
+                values[field] = self.decrypt(values[field])
                 if not values[field]:
                     del values[field]
         return values
@@ -519,7 +524,7 @@ class Settings:
             for field, value in old:
                 db.execute(
                     "UPDATE options SET value = ? WHERE key = ?",
-                    (json.dumps(self._encrypt(value)), f"notify_{field}"),
+                    (json.dumps(self.encrypt(value)), f"notify_{field}"),
                 )
             if old:
                 db.execute(
@@ -708,7 +713,7 @@ class Settings:
                     and LOW_DISK_GB[0] <= value <= LOW_DISK_GB[1]
                 )
                 or (
-                    key == "public_url"
+                    key in URL_SETTINGS
                     and isinstance(value, str)
                     and (
                         not value.strip()
@@ -825,7 +830,7 @@ class Settings:
         cleaned = self._clean_folders(folders or {})
         for key, value in values.items():
             if key in SERVER_SETTINGS:
-                if key == "public_url":
+                if key in URL_SETTINGS:
                     value = value.strip().rstrip("/")
                 with self._db.transaction() as db:
                     db.execute(
@@ -856,7 +861,7 @@ class Settings:
                 )
                 if value:
                     if key in NOTIFY_SECRETS:
-                        value = self._encrypt(value)
+                        value = self.encrypt(value)
                     db.execute(
                         "INSERT OR REPLACE INTO options (key, value) VALUES (?, ?)",
                         (f"notify_{key}", json.dumps(value)),
@@ -899,7 +904,7 @@ class Settings:
             InvalidSetting: A field that cannot be saved.
         """
         merged = self._check_subtitles(fields or {})
-        password = self._decrypt(merged["password"])
+        password = self.decrypt(merged["password"])
         if not merged["username"] or not password:
             return "", ""
         return merged["username"], password
@@ -927,7 +932,7 @@ class Settings:
                 if value not in (BESIDE, IN_MKV):
                     raise InvalidSetting("invalid_value", key)
             elif key == "password":
-                value = self._encrypt(value)
+                value = self.encrypt(value)
             else:
                 value = value.strip()
             merged[key] = value
@@ -983,10 +988,8 @@ class Settings:
             protocol=raw["protocol"],
             port=raw["port"],
             username=raw["username"],
-            password=self._decrypt(raw["password"])
-            if raw["auth"] == "password"
-            else "",
-            key=self._decrypt(raw["key"]) if raw["auth"] == "key" else "",
+            password=self.decrypt(raw["password"]) if raw["auth"] == "password" else "",
+            key=self.decrypt(raw["key"]) if raw["auth"] == "key" else "",
             rate_mb=raw["rate_mb"],
         )
 
@@ -1001,7 +1004,7 @@ class Settings:
         saved = self._seedbox_raw()
         for secret in SEEDBOX_SECRETS:
             if secret in fields:
-                merged[secret] = self._encrypt(fields[secret].strip())
+                merged[secret] = self.encrypt(fields[secret].strip())
             else:
                 merged[secret] = saved[secret]
         from sok.server.seedbox import Seedbox
@@ -1015,19 +1018,21 @@ class Settings:
             protocol=merged["protocol"],
             port=merged["port"],
             username=merged["username"],
-            password=self._decrypt(merged["password"])
+            password=self.decrypt(merged["password"])
             if merged["auth"] == "password"
             else "",
-            key=self._decrypt(merged["key"]) if merged["auth"] == "key" else "",
+            key=self.decrypt(merged["key"]) if merged["auth"] == "key" else "",
             rate_mb=merged["rate_mb"],
         )
 
-    def _encrypt(self, value: str) -> str:
+    def encrypt(self, value: str) -> str:
+        """A secret as the database keeps it; "" stays empty."""
         if not value:
             return ""
         return "ENC:" + self._config.fernet.encrypt(value.encode()).decode()
 
-    def _decrypt(self, value: str) -> str:
+    def decrypt(self, value: str) -> str:
+        """A secret the database keeps, or "" when it cannot be read."""
         if not value.startswith("ENC:"):
             return value
         try:
@@ -1101,7 +1106,7 @@ class Settings:
         merged = self._check_seedbox(fields)
         for secret in SEEDBOX_SECRETS:
             if secret in fields:
-                merged[secret] = self._encrypt(fields[secret].strip())
+                merged[secret] = self.encrypt(fields[secret].strip())
         if "key" in fields:
             merged["key_type"] = (
                 _key_type(fields["key"]) if fields["key"].strip() else ""
